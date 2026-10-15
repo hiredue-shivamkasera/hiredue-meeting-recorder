@@ -1,0 +1,130 @@
+import os
+import tempfile
+
+import pytest
+
+from recorder_glue.config import Settings
+from recorder_glue.jobs import JobStore
+from recorder_glue.pipeline import RecordingPipeline, build_doc_html, human_attendees
+
+
+def settings(tmp):
+    return Settings(
+        attendee_base_url="http://a", attendee_api_key="k", attendee_webhook_secret="", attendee_calendar_id="cal_1",
+        recorder_email="recorder@hiredue.com", bot_name="B", no_rec_tag="[no-rec]", transcription_model="m",
+        google_client_id="", google_client_secret="", google_refresh_token="", youtube_playlist_id="PL1",
+        drive_root_folder_id="root", litellm_base_url="http://l", litellm_api_key="", notes_model="n",
+        email_from="recorder@hiredue.com", db_path=os.path.join(tmp, "j.sqlite3"), work_dir=os.path.join(tmp, "work"),
+    )
+
+
+class FakeAttendee:
+    def __init__(self):
+        self.deleted = []
+
+    def get_bot(self, bot_id):
+        return {"id": bot_id, "meeting_url": "https://meet.google.com/x", "metadata": {"title": "Standup", "start_time": "2026-10-20T03:30:00Z", "event_id": "evt_1"}}
+
+    def recording(self, bot_id):
+        return {"url": "https://blob/x.mp4"}
+
+    def transcript(self, bot_id):
+        return [{"speaker_name": "Shivam", "timestamp_ms": 0, "duration_ms": 1, "transcription": {"transcript": "hello"}}]
+
+    def calendar_events(self, calendar_id, updated_after=None):
+        yield {"id": "evt_1", "attendees": [{"email": "shivam.kasera@hiredue.com"}, {"email": "recorder@hiredue.com"}]}
+
+    def delete_data(self, bot_id):
+        self.deleted.append(bot_id)
+
+
+class FakeGoogle:
+    def __init__(self, fail_upload_once=False):
+        self.uploads = []
+        self.playlist = []
+        self.docs = []
+        self.emails = []
+        self.fail_upload_once = fail_upload_once
+
+    def upload_video(self, path, title, description):
+        if self.fail_upload_once:
+            self.fail_upload_once = False
+            raise RuntimeError("youtube down")
+        self.uploads.append((os.path.basename(path), title))
+        return "vid123"
+
+    def add_to_playlist(self, playlist_id, video_id):
+        self.playlist.append((playlist_id, video_id))
+
+    def ensure_folder(self, name, parent_id):
+        return f"folder:{parent_id}/{name}"
+
+    def create_doc_from_html(self, title, html, folder_id):
+        self.docs.append((title, folder_id, html))
+        return {"id": "doc1", "link": "https://docs.google.com/document/d/doc1"}
+
+    def share_with_domain(self, file_id, domain, role="reader"):
+        pass
+
+    def send_email(self, sender, to, subject, html):
+        self.emails.append((sender, to, subject))
+
+
+def fake_download(url, bot_id):
+    fd, path = tempfile.mkstemp(suffix=".mp4")
+    os.write(fd, b"mp4")
+    os.close(fd)
+    return path
+
+
+def test_pipeline_runs_every_step_once(tmp_path):
+    s = settings(str(tmp_path))
+    att, g = FakeAttendee(), FakeGoogle()
+    p = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, lines: "## Summary\n- hello\n## Decisions\n- (none)\n## Action items\n- (none)\n## Open questions\n- (none)", download=fake_download)
+    st = p.run("bot_1")
+    assert st["video_id"] == "vid123" and g.playlist == [("PL1", "vid123")]
+    assert g.docs[0][0] == "2026-10-20 Standup" and g.docs[0][1] == "folder:root/2026-10"
+    assert "<h1>Standup</h1>" in g.docs[0][2] and "[00:00:00] Shivam: hello" in g.docs[0][2]
+    assert g.emails == [("recorder@hiredue.com", ["shivam.kasera@hiredue.com"], "Notes: Standup")]
+    assert att.deleted == ["bot_1"]
+    assert JobStore(s.db_path).get("bot_1")["status"] == "done"
+
+
+def test_pipeline_resumes_after_failure_without_duplicate_upload(tmp_path):
+    s = settings(str(tmp_path))
+    att, g = FakeAttendee(), FakeGoogle(fail_upload_once=True)
+    jobs = JobStore(s.db_path)
+    p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, l: "## Summary\n- x", download=fake_download)
+    with pytest.raises(RuntimeError):
+        p.run("bot_2")
+    assert jobs.get("bot_2")["status"] == "failed" and "youtube down" in jobs.get("bot_2")["last_error"]
+    p.run("bot_2")
+    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 1
+    assert jobs.get("bot_2")["status"] == "done" and jobs.get("bot_2")["attempts"] == 2
+
+
+def test_rerun_of_done_job_does_nothing_twice(tmp_path):
+    s = settings(str(tmp_path))
+    att, g = FakeAttendee(), FakeGoogle()
+    jobs = JobStore(s.db_path)
+    p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, l: "## Summary\n- x", download=fake_download)
+    p.run("bot_3")
+    p.run("bot_3")
+    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 1 and att.deleted == ["bot_3"]
+
+
+def test_human_attendees_drops_bot_and_rooms():
+    att = [{"email": "A@hiredue.com"}, {"email": "recorder@hiredue.com"}, {"email": "room@resource.calendar.google.com"}, {"email": "a@hiredue.com"}]
+    assert human_attendees(att, "recorder@hiredue.com") == ["a@hiredue.com"]
+
+
+def test_doc_html_escapes_transcript():
+    html = build_doc_html("T <x>", "2026-10-20", "## Summary\n- ok", "https://youtu.be/v", ["[00:00:00] A: <script>"], "bot")
+    assert "&lt;script&gt;" in html and "<h1>T &lt;x&gt;</h1>" in html
+
+
+def test_webhook_dedupe(tmp_path):
+    jobs = JobStore(str(tmp_path / "j.sqlite3"))
+    assert not jobs.seen_before("k1")
+    assert jobs.seen_before("k1")
+    assert not jobs.seen_before("")

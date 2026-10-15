@@ -1,0 +1,53 @@
+"""Settings come from the environment, rendered by scripts/render-env.sh. Nothing here is a secret source itself."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Settings:
+    attendee_base_url: str
+    attendee_api_key: str
+    attendee_webhook_secret: str
+    attendee_calendar_id: str
+    recorder_email: str
+    bot_name: str
+    no_rec_tag: str
+    transcription_model: str
+    google_client_id: str
+    google_client_secret: str
+    google_refresh_token: str
+    youtube_playlist_id: str
+    drive_root_folder_id: str
+    litellm_base_url: str
+    litellm_api_key: str
+    notes_model: str
+    email_from: str
+    db_path: str
+    work_dir: str
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        e = os.environ.get
+        return cls(
+            attendee_base_url=e("ATTENDEE_BASE_URL", "http://attendee-app:8000").rstrip("/"),
+            attendee_api_key=e("ATTENDEE_API_KEY", ""),
+            attendee_webhook_secret=e("ATTENDEE_WEBHOOK_SECRET", ""),
+            attendee_calendar_id=e("ATTENDEE_CALENDAR_ID", ""),
+            recorder_email=e("RECORDER_EMAIL", "recorder@hiredue.com").lower(),
+            bot_name=e("BOT_NAME", "HireDue Recorder"),
+            no_rec_tag=e("NO_REC_TAG", "[no-rec]"),
+            transcription_model=e("TRANSCRIPTION_MODEL", "gpt-4o-mini-transcribe"),
+            google_client_id=e("GOOGLE_CLIENT_ID", ""),
+            google_client_secret=e("GOOGLE_CLIENT_SECRET", ""),
+            google_refresh_token=e("GOOGLE_REFRESH_TOKEN", ""),
+            youtube_playlist_id=e("YOUTUBE_PLAYLIST_ID", ""),
+            drive_root_folder_id=e("DRIVE_ROOT_FOLDER_ID", ""),
+            litellm_base_url=e("LITELLM_BASE_URL", "https://ai.hiredue.com/v1").rstrip("/"),
+            litellm_api_key=e("LITELLM_API_KEY", ""),
+            notes_model=e("NOTES_MODEL", "deepseek-v4-flash"),
+            email_from=e("EMAIL_FROM", "recorder@hiredue.com"),
+            db_path=e("DB_PATH", "/data/glue.sqlite3"),
+            work_dir=e("WORK_DIR", "/data/work"),
+        )

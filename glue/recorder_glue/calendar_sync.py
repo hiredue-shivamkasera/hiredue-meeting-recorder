@@ -1,0 +1,106 @@
+"""The recording rule and the reconcile loop.
+
+A calendar event gets a bot when recorder@ is an attendee, the event has a Google Meet link, its title does not carry the no-record tag, and it has not already started. Everything else is off. Deciding is a pure function so the rule is testable without Attendee.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .attendee import AttendeeClient
+
+log = logging.getLogger(__name__)
+
+ACTIVE_BOT_STATES = {"scheduled", "staged", "joining", "joined_not_recording", "joined_recording", "joined_recording_paused", "waiting_room", "leaving", "post_processing"}
+CANCELLABLE_BOT_STATES = {"scheduled", "staged"}
+
+
+@dataclass(frozen=True)
+class Rule:
+    recorder_email: str
+    no_rec_tag: str
+
+    def wants_bot(self, event: dict[str, Any], now: datetime | None = None) -> bool:
+        now = now or datetime.now(timezone.utc)
+        if event.get("is_deleted"):
+            return False
+        url = event.get("meeting_url") or ""
+        if "meet.google.com/" not in url:
+            return False
+        title = (event.get("name") or "")
+        if self.no_rec_tag.lower() in title.lower():
+            return False
+        if not self._recorder_invited(event):
+            return False
+        start = _parse_time(event.get("start_time"))
+        if start is None or start < now - timedelta(minutes=1):
+            return False
+        return True
+
+    def _recorder_invited(self, event: dict[str, Any]) -> bool:
+        attendees = event.get("attendees") or []
+        for a in attendees:
+            email = (a.get("email") if isinstance(a, dict) else a) or ""
+            if email.lower() == self.recorder_email:
+                return True
+        organizer = ((event.get("raw") or {}).get("organizer") or {}).get("email", "")
+        return organizer.lower() == self.recorder_email
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str) -> dict[str, Any]:
+    title = (event.get("name") or "Meeting")[:200]
+    return {
+        "meeting_url": event["meeting_url"],
+        "bot_name": bot_name,
+        "calendar_event_id": event["id"],
+        "deduplication_key": f"event:{event['id']}",
+        "metadata": {"event_id": event["id"], "title": title, "start_time": event.get("start_time") or ""},
+        "recording_settings": {"format": "mp4", "view": "speaker_view"},
+        "transcription_settings": {"openai": {"model": transcription_model}},
+        "google_meet_settings": {"use_login": True, "login_mode": "always"},
+        "automatic_leave_settings": {
+            "only_participant_in_meeting_timeout_seconds": 300,
+            "waiting_room_timeout_seconds": 900,
+            "silence_timeout_seconds": 1800,
+            "silence_activate_after_seconds": 1800,
+        },
+    }
+
+
+def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
+    return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
+
+
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None) -> dict[str, int]:
+    """Create or cancel bots so each event matches the rule. Returns counts for logging and tests."""
+    counts = {"created": 0, "cancelled": 0, "unchanged": 0}
+    for event in events:
+        wants = rule.wants_bot(event, now)
+        existing = active_bots(event)
+        if wants and not existing:
+            try:
+                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model))
+                log.info("bot %s scheduled for event %s (%s)", bot.get("id"), event["id"], event.get("name"))
+                counts["created"] += 1
+            except Exception:
+                log.exception("could not schedule bot for event %s", event["id"])
+        elif not wants and existing:
+            for bot in existing:
+                if bot.get("state") in CANCELLABLE_BOT_STATES:
+                    client.delete_bot(bot["id"])
+                    log.info("bot %s cancelled for event %s", bot["id"], event["id"])
+                    counts["cancelled"] += 1
+        else:
+            counts["unchanged"] += 1
+    return counts

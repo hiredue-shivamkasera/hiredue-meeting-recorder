@@ -1,0 +1,139 @@
+"""HTTP surface: Attendee webhooks in, operator endpoints for reruns and job lists. Work runs on a single background thread with persistent state, so Attendee always gets a fast 200."""
+from __future__ import annotations
+
+import json
+import logging
+import queue
+import threading
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Request
+
+from . import signature
+from .attendee import AttendeeClient
+from .calendar_sync import Rule, reconcile
+from .config import Settings
+from .google_clients import GoogleClients
+from .jobs import JobStore
+from .pipeline import RecordingPipeline
+
+logging.basicConfig(level=logging.INFO, format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":%(message)r}')
+log = logging.getLogger("recorder_glue")
+
+
+class Worker:
+    def __init__(self, settings: Settings):
+        self.s = settings
+        self.jobs = JobStore(settings.db_path)
+        self.attendee = AttendeeClient(settings.attendee_base_url, settings.attendee_api_key)
+        self.rule = Rule(settings.recorder_email, settings.no_rec_tag)
+        self._google: GoogleClients | None = None
+        self._q: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
+        self._last_sync: datetime | None = None
+
+    @property
+    def google(self) -> GoogleClients:
+        if self._google is None:
+            self._google = GoogleClients(self.s.google_client_id, self.s.google_client_secret, self.s.google_refresh_token)
+        return self._google
+
+    def start(self) -> None:
+        for bot_id in self.jobs.pending():
+            self._q.put(("recording", bot_id))
+        self._q.put(("sync", ""))
+        self._thread.start()
+
+    def enqueue(self, kind: str, ref: str = "") -> None:
+        if kind == "recording":
+            self.jobs.upsert(ref)
+        self._q.put((kind, ref))
+
+    def _loop(self) -> None:
+        while True:
+            kind, ref = self._q.get()
+            try:
+                if kind == "sync":
+                    self.sync()
+                elif kind == "recording":
+                    RecordingPipeline(self.s, self.attendee, self.google, self.jobs).run(ref)
+            except Exception:
+                log.exception("job %s %s failed", kind, ref)
+            finally:
+                self._q.task_done()
+
+    def sync(self) -> dict[str, int]:
+        if not self.s.attendee_calendar_id:
+            log.warning("ATTENDEE_CALENDAR_ID not set, skipping sync")
+            return {}
+        since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
+        events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model)
+        self._last_sync = datetime.now(timezone.utc)
+        log.info("calendar sync: %s", json.dumps(counts))
+        return counts
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = Settings.from_env()
+    app.state.settings = settings
+    app.state.worker = Worker(settings)
+    app.state.worker.start()
+    yield
+
+
+app = FastAPI(title="recorder-glue", lifespan=lifespan)
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/attendee/webhook")
+async def attendee_webhook(request: Request) -> dict[str, Any]:
+    payload = await request.json()
+    secret = request.app.state.settings.attendee_webhook_secret
+    if secret and not signature.verify(secret, payload, request.headers.get("X-Webhook-Signature")):
+        raise HTTPException(status_code=400, detail="bad signature")
+    worker: Worker = request.app.state.worker
+    if worker.jobs.seen_before(payload.get("idempotency_key", "")):
+        return {"status": "duplicate"}
+    trigger = payload.get("trigger")
+    data = payload.get("data") or {}
+    if trigger == "calendar.events_update":
+        worker.enqueue("sync")
+        return {"status": "sync queued"}
+    if trigger == "bot.state_change" and data.get("event_type") == "post_processing_completed":
+        worker.enqueue("recording", payload["bot_id"])
+        return {"status": "recording queued", "bot_id": payload["bot_id"]}
+    if trigger == "bot.state_change" and data.get("new_state") == "fatal_error":
+        log.error("bot %s fatal_error: %s", payload.get("bot_id"), json.dumps(data))
+    return {"status": "ignored"}
+
+
+@app.post("/reprocess/{bot_id}")
+def reprocess(bot_id: str, request: Request) -> dict[str, str]:
+    worker: Worker = request.app.state.worker
+    worker.jobs.upsert(bot_id)
+    worker.jobs.reset_for_retry(bot_id)
+    worker.enqueue("recording", bot_id)
+    return {"status": "queued", "bot_id": bot_id}
+
+
+@app.post("/sync")
+def sync_now(request: Request) -> dict[str, str]:
+    request.app.state.worker.enqueue("sync")
+    return {"status": "queued"}
+
+
+@app.get("/jobs")
+def jobs(request: Request) -> list[dict[str, Any]]:
+    rows = request.app.state.worker.jobs.recent()
+    for r in rows:
+        r["state"].pop("transcript_lines", None)
+        r["state"].pop("notes_md", None)
+    return rows

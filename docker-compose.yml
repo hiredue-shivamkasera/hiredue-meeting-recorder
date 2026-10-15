@@ -1,0 +1,120 @@
+# Everything for the meeting recorder on one VM. Attendee is built from the upstream commit in ATTENDEE_COMMIT (see scripts/deploy.sh). TLS terminates at Cloudflare; Caddy only speaks plain HTTP on port 80.
+x-attendee: &attendee
+  image: attendee:pinned
+  env_file: .env.attendee
+  environment:
+    DJANGO_SETTINGS_MODULE: attendee.settings.production
+    POSTGRES_HOST: postgres
+    POSTGRES_PORT: "5432"
+    POSTGRES_DB: attendee
+    POSTGRES_USER: attendee
+    REDIS_URL: redis://redis:6379/0
+    REDIS_SSL_REQUIREMENTS: none
+    POSTGRES_SSL_REQUIRE: "false"
+  restart: unless-stopped
+  depends_on:
+    postgres:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  networks: [recorder]
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: attendee
+      POSTGRES_USER: attendee
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+      PGDATA: /data/postgres
+    secrets: [pg_password]
+    volumes: [postgres:/data/postgres]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U attendee -d attendee"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+    networks: [recorder]
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+    networks: [recorder]
+
+  attendee-migrate:
+    <<: *attendee
+    entrypoint: []
+    command: ["python", "manage.py", "migrate", "--noinput"]
+    restart: "no"
+
+  attendee-app:
+    <<: *attendee
+    entrypoint: []
+    command: ["gunicorn", "attendee.wsgi", "-b", "0.0.0.0:8000", "--workers", "2", "--timeout", "120"]
+    depends_on:
+      attendee-migrate:
+        condition: service_completed_successfully
+    expose: ["8000"]
+
+  attendee-scheduler:
+    <<: *attendee
+    entrypoint: []
+    command: ["python", "manage.py", "run_scheduler"]
+    depends_on:
+      attendee-migrate:
+        condition: service_completed_successfully
+
+  # The worker runs the bots. One Chrome per meeting, so give it shared memory and the whole CPU.
+  attendee-worker:
+    <<: *attendee
+    command: ["celery", "-A", "attendee", "worker", "-l", "INFO", "--concurrency", "2"]
+    environment:
+      DJANGO_SETTINGS_MODULE: attendee.settings.production
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: attendee
+      POSTGRES_USER: attendee
+      REDIS_URL: redis://redis:6379/0
+      REDIS_SSL_REQUIREMENTS: none
+      POSTGRES_SSL_REQUIRE: "false"
+      ENABLE_CHROME_SANDBOX: "false"
+      IS_A_BOT_POD: "true"
+    shm_size: 2g
+    depends_on:
+      attendee-migrate:
+        condition: service_completed_successfully
+
+  recorder-glue:
+    build: ./glue
+    image: recorder-glue:local
+    env_file: .env.glue
+    environment:
+      ATTENDEE_BASE_URL: http://attendee-app:8000
+      DB_PATH: /data/glue.sqlite3
+      WORK_DIR: /data/work
+    volumes: [glue:/data]
+    expose: ["8080"]
+    restart: unless-stopped
+    depends_on: [attendee-app]
+    networks: [recorder]
+
+  caddy:
+    image: caddy:2-alpine
+    ports: ["80:80"]
+    volumes: [./caddy/Caddyfile:/etc/caddy/Caddyfile:ro]
+    restart: unless-stopped
+    depends_on: [attendee-app, recorder-glue]
+    networks: [recorder]
+
+secrets:
+  pg_password:
+    file: ./.pg_password
+
+volumes:
+  postgres:
+  glue:
+
+networks:
+  recorder:

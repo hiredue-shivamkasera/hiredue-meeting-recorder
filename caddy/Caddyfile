@@ -1,0 +1,10 @@
+# Cloudflare terminates TLS and only reaches us from its own IP ranges (NSG rule). Everything else is Attendee, except the glue's operator endpoints.
+:80 {
+	handle /glue/* {
+		uri strip_prefix /glue
+		reverse_proxy recorder-glue:8080
+	}
+	handle {
+		reverse_proxy attendee-app:8000
+	}
+}

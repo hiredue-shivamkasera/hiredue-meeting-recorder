@@ -1,0 +1,54 @@
+"""Thin client for the parts of Attendee's REST API the glue uses. Errors raise httpx.HTTPStatusError so callers can retry."""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Iterator
+
+import httpx
+
+
+class AttendeeClient:
+    def __init__(self, base_url: str, api_key: str, timeout: float = 60.0):
+        self._http = httpx.Client(base_url=f"{base_url}/api/v1", headers={"Authorization": f"Token {api_key}", "Content-Type": "application/json"}, timeout=timeout)
+
+    def calendar_events(self, calendar_id: str, updated_after: datetime | None = None) -> Iterator[dict[str, Any]]:
+        params: dict[str, str] = {"calendar_id": calendar_id}
+        if updated_after is not None:
+            params["updated_after"] = updated_after.isoformat()
+        url: str | None = "/calendar_events"
+        while url:
+            r = self._http.get(url, params=params if url == "/calendar_events" else None)
+            r.raise_for_status()
+            body = r.json()
+            yield from body.get("results", [])
+            url = body.get("next")
+
+    def create_bot(self, payload: dict[str, Any]) -> dict[str, Any]:
+        r = self._http.post("/bots", json=payload)
+        r.raise_for_status()
+        return r.json()
+
+    def delete_bot(self, bot_id: str) -> None:
+        r = self._http.delete(f"/bots/{bot_id}")
+        if r.status_code not in (200, 204, 404):
+            r.raise_for_status()
+
+    def get_bot(self, bot_id: str) -> dict[str, Any]:
+        r = self._http.get(f"/bots/{bot_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def recording(self, bot_id: str) -> dict[str, Any]:
+        r = self._http.get(f"/bots/{bot_id}/recording")
+        r.raise_for_status()
+        return r.json()
+
+    def transcript(self, bot_id: str) -> list[dict[str, Any]]:
+        r = self._http.get(f"/bots/{bot_id}/transcript")
+        r.raise_for_status()
+        return r.json()
+
+    def delete_data(self, bot_id: str) -> None:
+        r = self._http.post(f"/bots/{bot_id}/delete_data")
+        if r.status_code not in (200, 204):
+            r.raise_for_status()

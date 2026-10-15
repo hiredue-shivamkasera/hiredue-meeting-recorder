@@ -1,0 +1,8 @@
+.env.attendee
+.env.glue
+.pg_password
+*.sqlite3
+glue/.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
