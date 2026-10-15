@@ -9,7 +9,6 @@ x-attendee: &attendee
     POSTGRES_DB: attendee
     POSTGRES_USER: attendee
     REDIS_URL: redis://redis:6379/0
-    REDIS_SSL_REQUIREMENTS: none
     POSTGRES_SSL_REQUIRE: "false"
   restart: unless-stopped
   depends_on:
@@ -77,7 +76,6 @@ services:
       POSTGRES_DB: attendee
       POSTGRES_USER: attendee
       REDIS_URL: redis://redis:6379/0
-      REDIS_SSL_REQUIREMENTS: none
       POSTGRES_SSL_REQUIRE: "false"
       ENABLE_CHROME_SANDBOX: "false"
       IS_A_BOT_POD: "true"
