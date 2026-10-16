@@ -30,12 +30,11 @@ TOKEN_URI = "https://oauth2.googleapis.com/token"
 class GoogleClients:
     def __init__(self, client_id: str, client_secret: str, refresh_token: str, youtube_refresh_token: str = ""):
         """youtube_refresh_token belongs to the brand channel. Empty means YouTube calls use the account token, which only works if that account has a channel of its own."""
-        # Without a brand token, YouTube runs on the account token too, so the refresh must not downscope it (google-auth sends `scopes` on refresh).
-        account_scopes = ACCOUNT_SCOPES if youtube_refresh_token else ACCOUNT_SCOPES + YOUTUBE_SCOPES
-        self._creds = Credentials(None, refresh_token=refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret, scopes=account_scopes)
+        # No `scopes` on refresh: google-auth would send them and Google refuses a refresh that names a scope the token was never granted (invalid_scope). Asking for nothing returns the token with every scope it has, and a call that needs more fails on its own with a clear 403.
+        self._creds = Credentials(None, refresh_token=refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret)
         self._creds.refresh(Request())
         if youtube_refresh_token:
-            self._yt_creds = Credentials(None, refresh_token=youtube_refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret, scopes=YOUTUBE_SCOPES)
+            self._yt_creds = Credentials(None, refresh_token=youtube_refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret)
             self._yt_creds.refresh(Request())
         else:
             self._yt_creds = self._creds
