@@ -83,14 +83,4 @@
   </form>
 </div>
 
-{% from "_rows.html" import recorded_rows, recorded_cards %}
-<div class="card mt-6">
-  <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="card-title">Recent recordings</h2><p class="card-desc mt-1.5">The last five meetings you were part of.</p></div><a class="btn btn-outline btn-sm" href="{{ base }}/meetings">All {{ recorded_total }} meetings</a></div></div>
-  <div class="card-content px-0 pb-0">
-  {% if recorded %}
-  <div class="hidden md:block"><table class="table" id="rec">{{ recorded_rows(recorded, base, icon, badge) }}</table></div>
-  <div class="md:hidden divide-y">{{ recorded_cards(recorded, base, icon, badge) }}</div>
-  {% else %}<p class="px-6 pb-6 text-sm text-muted-foreground">Nothing yet. A recording appears here about ten minutes after a meeting you were in ends.</p>{% endif %}
-  </div>
-</div>
 {% endblock %}

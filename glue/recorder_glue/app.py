@@ -269,8 +269,6 @@ def home(request: Request):
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
         next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
-        recorded=dashboard.recorded_meetings(jobs, user, s.admin_emails)[:5],
-        recorded_total=len(dashboard.recorded_meetings(jobs, user, s.admin_emails)),
         last=dashboard.last_recording(jobs, user, s.admin_emails, now),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
         clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
