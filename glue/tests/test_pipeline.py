@@ -46,6 +46,9 @@ class FakeGoogle:
         self.emails = []
         self.fail_upload_once = fail_upload_once
 
+    def video_status(self, video_id):
+        return {"upload": "processed", "rejection": "", "failure": "", "processing": "succeeded"}
+
     def upload_video(self, path, title, description):
         if self.fail_upload_once:
             self.fail_upload_once = False
@@ -137,3 +140,15 @@ def test_human_attendees_puts_organizer_first_without_duplicates():
 
 def test_plain_bullets_strips_checkboxes():
     assert plain_bullets("## Summary\n- [ ] one\n  - [x] two\n- three") == "## Summary\n- one\n  - two\n- three"
+
+
+def test_video_removed_by_youtube_fails_before_attendee_delete(tmp_path):
+    s = settings(str(tmp_path))
+    att, g = FakeAttendee(), FakeGoogle()
+    g.video_status = lambda video_id: None
+    p = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, lines: "## Summary\n- hello", download=fake_download)
+    p.confirm_poll_seconds = 0
+    with pytest.raises(RuntimeError):
+        p.run("bot_1")
+    assert JobStore(s.db_path).get("bot_1")["status"] == "failed"
+    assert att.deleted == []

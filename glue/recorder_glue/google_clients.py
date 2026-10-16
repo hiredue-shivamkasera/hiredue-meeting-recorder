@@ -54,6 +54,14 @@ class GoogleClients:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
 
+    def video_status(self, video_id: str) -> dict[str, str] | None:
+        """None when YouTube no longer lists the video (deleted or removed), else upload, processing and rejection fields."""
+        items = self._svc("youtube", "v3").videos().list(part="status,processingDetails", id=video_id).execute().get("items", [])
+        if not items:
+            return None
+        v = items[0]
+        return {"upload": v["status"].get("uploadStatus", ""), "rejection": v["status"].get("rejectionReason", ""), "failure": v["status"].get("failureReason", ""), "processing": (v.get("processingDetails") or {}).get("processingStatus", "")}
+
     def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
         if not playlist_id:
             return

@@ -8,6 +8,7 @@ import html
 import logging
 import os
 import re
+import time
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
@@ -95,8 +96,11 @@ class RecordingPipeline:
         self.jobs = jobs
         self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines))
         self.download = download or self._download
+        self.confirm_poll_seconds = 30
+        self.confirm_max_seconds = 20 * 60
 
     def run(self, bot_id: str) -> dict[str, Any]:
+        self._purge_old_mp4s()
         self.jobs.upsert(bot_id)
         self.jobs.mark(bot_id, "running", bump_attempts=True)
         try:
@@ -123,13 +127,8 @@ class RecordingPipeline:
         if "video_id" not in st:
             rec = self.attendee.recording(bot_id)
             path = self.download(rec["url"], bot_id)
-            try:
-                video_id = self.google.upload_video(path, doc_title, f"Recorded by the HireDue meeting recorder on {date}. Notes are in Google Drive under Meeting Recordings/{month}.")
-            finally:
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
+            # The MP4 stays in work_dir for keep_mp4_days so a video YouTube rejects or removes after the fact can be re-uploaded.
+            video_id = self.google.upload_video(path, doc_title, f"Recorded by the HireDue meeting recorder on {date}. Notes are in Google Drive under Meeting Recordings/{month}.")
             self.google.add_to_playlist(self.s.youtube_playlist_id, video_id)
             st = self.jobs.save_state(bot_id, video_id=video_id)
         youtube_url = f"https://youtu.be/{st['video_id']}"
@@ -151,10 +150,39 @@ class RecordingPipeline:
             self.google.send_email(self.s.email_from, recipients, f"Notes: {title}", build_email_html(title, notes_mod.summary_section(st["notes_md"]), st["doc"]["link"], youtube_url))
             st = self.jobs.save_state(bot_id, emailed=recipients)
 
+        if "video_confirmed" not in st:
+            st = self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+
         if "attendee_deleted" not in st:
             self.attendee.delete_data(bot_id)
             st = self.jobs.save_state(bot_id, attendee_deleted=True)
         return st
+
+    def _confirm_video(self, video_id: str) -> str:
+        """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so Attendee's copy and the local MP4 survive and the alert fires."""
+        waited = 0
+        while True:
+            status = self.google.video_status(video_id)
+            if status is None:
+                raise RuntimeError(f"YouTube no longer lists video {video_id}; the MP4 is still in {self.s.work_dir}")
+            if status["upload"] in ("rejected", "failed") or status["processing"] == "failed":
+                raise RuntimeError(f"YouTube refused video {video_id}: {status}")
+            if status["processing"] == "succeeded" or status["upload"] == "processed":
+                return status["processing"] or status["upload"]
+            if waited >= self.confirm_max_seconds:
+                raise RuntimeError(f"YouTube still processing video {video_id} after {waited}s: {status}")
+            time.sleep(self.confirm_poll_seconds)
+            waited += self.confirm_poll_seconds
+
+    def _purge_old_mp4s(self) -> None:
+        cutoff = time.time() - self.s.keep_mp4_days * 86400
+        try:
+            for name in os.listdir(self.s.work_dir):
+                path = os.path.join(self.s.work_dir, name)
+                if name.endswith(".mp4") and os.path.getmtime(path) < cutoff:
+                    os.remove(path)
+        except OSError:
+            pass
 
     def _recipients(self, bot_id: str, st: dict[str, Any]) -> list[str]:
         event_id = st["meta"].get("event_id")

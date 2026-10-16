@@ -27,6 +27,7 @@ class Settings:
     db_path: str
     work_dir: str
     google_youtube_refresh_token: str = ""
+    keep_mp4_days: int = 3
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -52,4 +53,5 @@ class Settings:
             db_path=e("DB_PATH", "/data/glue.sqlite3"),
             work_dir=e("WORK_DIR", "/data/work"),
             google_youtube_refresh_token=e("GOOGLE_YOUTUBE_REFRESH_TOKEN", ""),
+            keep_mp4_days=int(e("KEEP_MP4_DAYS", "3")),
         )
