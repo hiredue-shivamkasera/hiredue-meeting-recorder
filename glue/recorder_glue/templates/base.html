@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Meeting recorder{% endblock %}</title>
+{% block head %}{% endblock %}
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 fill=%27%230B0D10%27/%3E%3Cg fill=%27%23FFD400%27%3E%3Crect x=%276%27 y=%276%27 width=%276%27 height=%276%27/%3E%3Crect x=%2713%27 y=%276%27 width=%276%27 height=%276%27/%3E%3Crect x=%2720%27 y=%276%27 width=%276%27 height=%276%27/%3E%3Crect x=%276%27 y=%2713%27 width=%276%27 height=%276%27/%3E%3Crect x=%2713%27 y=%2713%27 width=%276%27 height=%276%27/%3E%3Crect x=%2720%27 y=%2713%27 width=%276%27 height=%276%27/%3E%3Crect x=%276%27 y=%2720%27 width=%276%27 height=%276%27/%3E%3Crect x=%2713%27 y=%2720%27 width=%276%27 height=%276%27/%3E%3Crect x=%2720%27 y=%2720%27 width=%276%27 height=%276%27/%3E%3C/g%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -61,7 +62,7 @@
   .board td.t { font-family:var(--mono); font-weight:700; font-size:18px; white-space:nowrap; width:1%; line-height:1.2 } .board td.t small { display:block; font-weight:400; font-size:11px; letter-spacing:.08em; color:var(--steel); text-transform:uppercase; margin-top:2px }
   .board td.m .title { font-weight:600; font-size:15px } .board td.m .people { display:none; color:var(--steel); font-size:13px; margin-top:2px } .board td.m .title a { text-decoration:none } .board td.m .title a:hover { text-decoration:underline }
   .board td.s { white-space:nowrap } .board td.a { text-align:right; white-space:nowrap; width:1% }
-  .board td.n { white-space:nowrap; width:1% }
+  .board td.n { white-space:nowrap; width:1% } .board td.t.d { font-size:14px } .board a.go { font-family:var(--mono); font-size:12px; letter-spacing:.06em; text-transform:uppercase } .filter label { display:block; margin-bottom:5px }
   .board .mlink { font-family:var(--mono); font-size:11px; letter-spacing:.06em; text-transform:uppercase; margin-left:10px; color:var(--steel) }
   .status { font-family:var(--mono); font-size:12px; letter-spacing:.08em; text-transform:uppercase; display:inline-block; padding:2px 0 }
   .status.lit { background:var(--alert); color:var(--alert-ink); padding:2px 8px; margin-left:-8px; animation:light .6s var(--ease-out) both }

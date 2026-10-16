@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Recorder health{% endblock %}
+{% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
 <section class="panel strip" aria-label="Health">
   <div>
@@ -9,7 +10,6 @@
   <div><span class="lbl">How this works</span><div class="sub">Every row is checked live when the page loads, nothing is cached. The page reloads itself every minute, so it can stay open during a call.</div></div>
   <div><span class="lbl">When is a meeting recorded</span><div class="sub">recorder@hiredue.com on the invite, a Google Meet link, no [no-rec] in the title, not switched off on the Meetings page. The bot joins at the start and waits 20 minutes for the first person.</div></div>
 </section>
-<meta http-equiv="refresh" content="60">
 <section class="panel" aria-label="Checks">
   <div class="panel-head"><h2>Checks</h2><span class="meta">{{ health.checks|length }} live · {{ health.checked_at }}</span></div>
   <table class="board">

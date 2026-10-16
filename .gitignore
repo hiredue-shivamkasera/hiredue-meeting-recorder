@@ -11,3 +11,4 @@ __pycache__/
 .impeccable/serve.out
 .impeccable/answer.out
 .impeccable/review/
+.impeccable/detect.json
