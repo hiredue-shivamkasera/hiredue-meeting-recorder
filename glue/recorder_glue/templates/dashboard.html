@@ -3,7 +3,7 @@
 {% block body %}
 <div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
   <div><h1 class="text-2xl font-semibold tracking-tight">Meetings</h1><p class="text-sm text-muted-foreground">What the recorder is doing, what it will record next, and what it recorded.</p></div>
-  <p class="text-xs text-muted-foreground">Times in IST · {{ clock }}</p>
+  <p class="text-xs text-muted-foreground">{{ clock }}</p>
 </div>
 
 <div class="grid gap-4 md:grid-cols-3">
@@ -31,8 +31,8 @@
   <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-2"><div><h2 class="card-title">Upcoming</h2><p class="card-desc mt-1.5">Next 7 days with recorder@hiredue.com on the invite. Switch a meeting off to skip it.</p></div><span class="text-sm text-muted-foreground">{{ upcoming|length }} meeting{{ '' if upcoming|length == 1 else 's' }}</span></div></div>
   <div class="card-content px-0 pb-0">
   {% if now_list or upcoming %}
-  <div class="overflow-x-auto"><table class="table">
-    <thead><tr><th class="pl-6">When</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Recording</th><th class="pr-6 text-right">Record</th></tr></thead>
+  <div class="overflow-x-auto"><table class="table min-w-[640px]">
+    <thead><tr><th class="pl-6">When</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Recording</th><th class="pr-6 text-right">Switch</th></tr></thead>
     <tbody>
     {% for m in now_list %}<tr class="bg-emerald-50/40">
       <td class="pl-6 whitespace-nowrap"><div class="font-medium">Now</div><div class="text-xs text-muted-foreground">in call</div></td>
@@ -84,7 +84,7 @@
     <div class="relative w-full sm:w-72"><span class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground">{{ icon('search') }}</span><input class="input pl-8" type="search" placeholder="Filter by title, person or date" aria-label="Filter recorded meetings" oninput="var q=this.value.toLowerCase();document.querySelectorAll('#rec tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?'':'none'})"></div></div></div>
   <div class="card-content px-0 pb-0">
   {% if recorded %}
-  <div class="overflow-x-auto"><table class="table" id="rec">
+  <div class="overflow-x-auto"><table class="table min-w-[640px]" id="rec">
     <thead><tr><th class="pl-6">Date</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="pr-6 text-right">Actions</th></tr></thead>
     <tbody>
     {% for m in recorded %}<tr>

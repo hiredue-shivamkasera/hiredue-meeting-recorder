@@ -28,9 +28,9 @@ Google Workspace (Calendar, Meet, Drive, Docs), YouTube channel "HireDue Recorde
 - The bot joins at the start time, waits up to 20 minutes for the first person, leaves 5 minutes after the last person.
 - Outputs per meeting: Google Doc (Notes tab in the team template, Transcript tab), unlisted YouTube video with the Doc link in its description, Drive folder Meeting Recordings/YYYY-MM.
 - Access: each person sees only meetings they were invited to; admins see all. Docs are shared with invitees (colleagues edit, guests read). The video link is written into the Doc only when every invitee is a colleague; otherwise the Doc points staff to the dashboard.
-- Dashboard actions: record a running Meet link now; schedule a meeting on recorder@'s calendar (recorded or not); switch recording off/on per upcoming meeting.
+- Dashboard actions: record a running Meet link now; schedule a meeting on recorder@'s calendar (recorded or not); switch recording off/on per upcoming meeting; email a recording's notes as plain text to the invitees (plus the sender); retry a failed delivery.
 - Health: Attendee API and containers, calendar connection, Google tokens, AI models, disk, bots lined up for the next 24 hours, recent recordings.
-- No notes email is sent (decided 2026-10-16). Recordings are kept indefinitely.
+- No notes email is sent automatically (decided 2026-10-16); a person sends it from the Recorded table when wanted. Every Doc's header table carries the Meet link. Recordings are kept indefinitely.
 - Server-rendered HTML (FastAPI + Jinja2), no build step, no JavaScript framework. Must work without JavaScript except for the client-side filter box.
 - Undecided: who counts as admin beyond Shivam (ADMIN_EMAILS); a Calendly-style booking page (explicitly later).
 

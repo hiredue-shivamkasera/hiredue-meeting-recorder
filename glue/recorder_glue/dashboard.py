@@ -48,7 +48,7 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "people": ", ".join(pretty_name(e) for e in people) or "—",
             "attended": ", ".join(st.get("attended") or []),
             "doc": (st.get("doc") or {}).get("link", ""),
-            "video": f"https://youtu.be/{st['video_id']}" if st.get("video_id") else "",
+            "video": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",  # a link only once YouTube reported the upload processed
             "status": j.get("status", ""),
             "error": (j.get("last_error") or "")[:160],
             "meeting_url": meta.get("meeting_url", ""),

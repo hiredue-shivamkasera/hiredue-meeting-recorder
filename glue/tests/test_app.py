@@ -121,7 +121,7 @@ def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
             return [{"id": "bot_9", "state": "joined_recording", "metadata": {"title": "Live one"}, "meeting_url": "https://meet.google.com/z"}]
 
     worker.attendee = FakeAttendee()
-    worker.jobs.seed("bot_1", meta={"title": "Old sync", "date": "2026-10-10"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}]}, video_id="v1", doc={"link": "https://docs/d1"})
+    worker.jobs.seed("bot_1", meta={"title": "Old sync", "date": "2026-10-10"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}]}, video_id="v1", video_confirmed="succeeded", doc={"link": "https://docs/d1"})
     worker.jobs.mark("bot_1", "done")
     monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
     r = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "a@hiredue.com"})

@@ -42,9 +42,16 @@ def check_containers(containers: list[dict[str, str]]) -> dict[str, Any]:
     return ok(f"all {len(EXPECTED_CONTAINERS)} containers running, worker {worker['status'].lower()}")
 
 
+def _ist(iso: str | None) -> str:
+    try:
+        return datetime.fromisoformat((iso or "").replace("Z", "+00:00")).astimezone(IST).strftime("%d %b %Y %H:%M IST")
+    except ValueError:
+        return "never"
+
+
 def check_calendar(cal: dict[str, Any]) -> dict[str, Any]:
     state = cal.get("state")
-    synced = cal.get("last_successful_sync_at") or "never"
+    synced = _ist(cal.get("last_successful_sync_at"))
     if state != "connected":
         return fail(f"state {state}, failure: {cal.get('connection_failure_data')}")
     return ok(f"connected, last sync {synced}")

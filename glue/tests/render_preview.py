@@ -49,7 +49,7 @@ w = Worker()
 app.state.worker = w
 rows = [("b1", "Recorder test T3", "2026-10-16", 2.5, "done"), ("b2", "Recorder test T2", "2026-10-16", 4, "done"), ("b3", "Recorder test T1", "2026-10-16", 6, "done"), ("b4", "Hiring pipeline review", "2026-10-15", 30, "failed"), ("b5", "Campus ambassador kickoff", "2026-10-14", 50, "done")]
 for bot, title, date, hours, status in rows:
-    w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded", shared=[], notes_md="## Summary\n- x")
+    w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded" if status == "done" else None, shared=[], notes_md="## Summary\n- x")
     w.jobs.mark(bot, status, error="RuntimeError: YouTube refused video (uploadStatus rejected)" if status == "failed" else None)
     import sqlite3
     c = sqlite3.connect("/tmp/preview.sqlite3"); c.execute("UPDATE jobs SET updated_at=? WHERE bot_id=?", ((NOW - timedelta(hours=hours)).isoformat(), bot)); c.commit(); c.close()
@@ -57,7 +57,7 @@ from recorder_glue import status as status_mod  # noqa: E402
 
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
-    "calendar": status_mod.ok("connected, last sync 2026-10-16T13:33:44+05:30"), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["16 Oct 19:30 Weekly product sync: bot scheduled", "16 Oct 22:30 Candidate debrief: bot scheduled"]),
+    "calendar": status_mod.check_calendar({"state": "connected", "last_successful_sync_at": "2026-10-16T13:33:44+05:30"}), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["16 Oct 19:30 Weekly product sync: bot scheduled", "16 Oct 22:30 Candidate debrief: bot scheduled"]),
     "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("gpt-4o-mini-transcribe and deepseek-v4-flash available"),
     "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: Recorder test T3", "failed: Hiring pipeline review (RuntimeError: YouTube refused)"]), "recording_now": status_mod.ok("1 bot(s) in a call", rows=["GTM standup: joined recording"])}
 checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant: Token has been expired or revoked."))

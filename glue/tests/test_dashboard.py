@@ -12,7 +12,7 @@ NOW = datetime(2026, 10, 16, 6, 0, tzinfo=timezone.utc)
 
 
 def job(bot_id, title, people, video="vid", doc="https://docs/x", status="done", skipped=None):
-    st = {"meta": {"title": title, "date": "2026-10-16", "meeting_url": "https://meet.google.com/a"}, "event": {"people": [{"email": p, "name": p} for p in people]}, "video_id": video, "doc": {"link": doc}, "attended": []}
+    st = {"meta": {"title": title, "date": "2026-10-16", "meeting_url": "https://meet.google.com/a"}, "event": {"people": [{"email": p, "name": p} for p in people]}, "video_id": video, "video_confirmed": "succeeded" if status == "done" else None, "doc": {"link": doc}, "attended": []}
     if skipped:
         st["skipped"] = skipped
     return {"bot_id": bot_id, "status": status, "state": st, "created_at": "2026-10-16T06:00:00"}
@@ -92,7 +92,7 @@ def test_can_see():
 
 def test_last_recording_says_how_long_ago_and_whether_it_worked():
     jobs = [job("b1", "Standup", ["a@hiredue.com"]), job("b2", "Board", ["a@hiredue.com"], status="failed")]
-    jobs[0]["updated_at"] = (NOW - timedelta(hours=2)).isoformat(); jobs[0]["state"]["video_confirmed"] = "succeeded"; jobs[0]["state"]["shared"] = []
+    jobs[0]["updated_at"] = (NOW - timedelta(hours=2)).isoformat(); jobs[0]["state"]["shared"] = []
     jobs[1]["updated_at"] = (NOW - timedelta(minutes=5)).isoformat(); jobs[1]["last_error"] = "RuntimeError: YouTube refused"
     last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
     assert last["title"] == "Standup" and last["ago"] == "2 h ago" and last["verdict"] == "delivered: video, notes, shared" and not last["lit"]
