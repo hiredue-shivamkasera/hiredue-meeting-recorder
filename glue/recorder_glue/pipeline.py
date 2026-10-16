@@ -172,17 +172,32 @@ def first_names(people: list[dict[str, str]], limit: int = 4) -> str:
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def notes_email(title: str, date: str, people: list[dict[str, str]], notes_md: str, meeting_url: str = "", logo_cid: str = "hiredue-logo") -> tuple[str, str]:
-    """(html, text) for the notes email. Structured, inline styles only (mail clients), the HireDue wordmark referenced by Content-ID. No recording link and no Doc link by design."""
+EMAIL_SECTIONS = (("Notes", ("notes", "summary")), ("Decisions", ("decisions",)), ("Action items", ("action items",)), ("Open questions", ("open questions",)))
+
+
+def sections_from_md(notes_md: str) -> dict[str, list[str]]:
+    """Stored notes as the same shape doc_sections returns, for when the Doc cannot be read."""
     sec = notes_sections(notes_md)
+    out = {}
+    for key, body in sec.items():
+        lines = bullet_lines(body)
+        out[key] = [] if lines == "(none)" else lines.splitlines()
+    return out
+
+
+def notes_email(title: str, date: str, people: list[dict[str, str]], sections_in: dict[str, list[str]] | str, meeting_url: str = "", logo_cid: str = "hiredue-logo") -> tuple[str, str]:
+    """(html, text) for the notes email. sections_in is what doc_sections() read from the Doc, or a notes Markdown string as the fallback. Inline styles only (mail clients), the HireDue wordmark referenced by Content-ID. No recording link and no Doc link by design."""
+    sec = sections_from_md(sections_in) if isinstance(sections_in, str) else {k.lower(): v for k, v in sections_in.items()}
     hello = first_names(people)
     attendees = ", ".join(p.get("name") or pretty_name(p["email"]) for p in people) or "see the invite"
 
-    def items(key: str) -> list[str]:
-        body = bullet_lines(sec.get(key, ""))
-        return [] if body == "(none)" else body.splitlines()
+    def items(keys: tuple[str, ...]) -> list[str]:
+        for k in keys:
+            if sec.get(k):
+                return [x for x in sec[k] if x.strip() and x.strip() != "(none)"]
+        return []
 
-    sections = [("Notes", items("summary")), ("Decisions", items("decisions")), ("Action items", items("action items")), ("Open questions", items("open questions"))]
+    sections = [(heading, items(keys)) for heading, keys in EMAIL_SECTIONS]
     e = html.escape
     blocks = []
     for heading, rows in sections:

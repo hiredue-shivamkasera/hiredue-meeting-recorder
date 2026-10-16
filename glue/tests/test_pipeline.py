@@ -231,3 +231,10 @@ def test_notes_email_is_structured_without_recording_or_doc_links():
     assert "youtu" not in html_body and "docs.google" not in html_body and "HireDue Meeting Recorder" in html_body
     assert text.startswith("Hi Shivam and Sanglap,") and "ACTION ITEMS\n- Shivam: reach out to creators, Fri" in text
     assert first_names([]) == "team" and first_names([{"email": "a.b@hiredue.com"}]) == "A" and first_names([{"email": f"p{i}@x.com", "name": f"P{i}"} for i in range(5)]) == "team"
+
+
+def test_notes_email_reads_doc_sections_as_edited():
+    doc = {"agenda": ["Intro"], "notes": ["Edited by Sanglap after the call"], "decisions": ["Ship Friday"], "open questions": [], "action items": ["Trisha: send deck, Mon"], "transcript": []}
+    html_body, text = notes_email("Sync", "2026-10-16", [{"email": "a@hiredue.com", "name": "A B"}], doc, "")
+    assert "Edited by Sanglap after the call" in html_body and "Ship Friday" in html_body and "Trisha: send deck, Mon" in html_body and "Open questions" not in html_body and "Intro" not in html_body
+    assert "DECISIONS\n- Ship Friday" in text

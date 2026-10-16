@@ -31,7 +31,11 @@
   <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-2"><div><h2 class="card-title">Upcoming</h2><p class="card-desc mt-1.5">Next 7 days with recorder@hiredue.com on the invite. Switch a meeting off to skip it.</p></div><span class="text-sm text-muted-foreground">{{ upcoming|length }} meeting{{ '' if upcoming|length == 1 else 's' }}</span></div></div>
   <div class="card-content px-0 pb-0">
   {% if now_list or upcoming %}
-  <div class="overflow-x-auto"><table class="table min-w-[640px]">
+  <div class="md:hidden divide-y">
+    {% for m in now_list %}<div class="px-6 py-4"><div class="flex items-center justify-between gap-3"><div class="font-medium">{{ m.title }}</div>{{ badge('In call', 'success') }}</div>{% if m.meeting_url %}<a class="btn btn-outline btn-sm mt-2" href="{{ m.meeting_url }}" target="_blank">Open Meet</a>{% endif %}</div>{% endfor %}
+    {% for m in upcoming %}<div class="px-6 py-4"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground">{{ m.when }} · {{ m.people }}</div></div>{% if m.can_toggle %}<form method="post" action="{{ base }}/events/{{ m.key }}/record"><input type="hidden" name="record" value="{{ 'no' if m.record_switch else 'yes' }}"><button type="submit" role="switch" aria-checked="{{ 'true' if m.record_switch else 'false' }}" aria-label="Record {{ m.title }}" class="switch" data-state="{{ 'checked' if m.record_switch else 'unchecked' }}"><span class="switch-thumb"></span></button></form>{% endif %}</div><div class="mt-2 flex items-center gap-2">{% if m.will_record %}{{ badge('Will record', 'success') }}{% elif m.why == 'finished' %}{{ badge('Finished', 'muted') }}{% else %}{{ badge('Not recording', 'muted') }}{% endif %}<span class="text-xs text-muted-foreground">{{ m.why }}</span></div></div>{% endfor %}
+  </div>
+  <div class="hidden md:block"><table class="table">
     <thead><tr><th class="pl-6">When</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Recording</th><th class="pr-6 text-right">Switch</th></tr></thead>
     <tbody>
     {% for m in now_list %}<tr class="bg-emerald-50/40">
@@ -45,7 +49,7 @@
       <td class="pl-6 whitespace-nowrap"><div class="font-medium">{{ m.when[-5:] }}</div><div class="text-xs text-muted-foreground">{{ m.when[:-7] }}</div></td>
       <td><div class="font-medium">{% if m.calendar_link %}<a class="hover:underline underline-offset-4" href="{{ m.calendar_link }}" target="_blank">{{ m.title }}</a>{% else %}{{ m.title }}{% endif %}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.people }}</div>{% if m.meeting_url %}<a class="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" href="{{ m.meeting_url }}" target="_blank">Meet link{{ icon('external', 'h-3 w-3') }}</a>{% endif %}</td>
       <td class="hidden lg:table-cell text-muted-foreground">{{ m.people }}</td>
-      <td><div class="flex flex-wrap items-center gap-2">{% if m.will_record %}{{ badge('Will record', 'success') }}{% elif m.why == 'finished' %}{{ badge('Finished', 'muted') }}{% elif m.why == 'no bot was sent' %}{{ badge('No bot was sent', 'warning') }}{% else %}{{ badge('Not recording', 'muted') }}{% endif %}<span class="hidden text-xs text-muted-foreground sm:inline">{{ m.why }}</span></div></td>
+      <td><div class="flex flex-wrap items-center gap-2">{% if m.will_record %}{{ badge('Will record', 'success') }}{% elif m.why == 'finished' %}{{ badge('Finished', 'muted') }}{% elif m.why == 'no bot was sent' %}{{ badge('No bot was sent', 'warning') }}{% else %}{{ badge('Not recording', 'muted') }}{% endif %}<span class="text-xs text-muted-foreground">{{ m.why }}</span></div></td>
       <td class="pr-6 text-right">{% if m.can_toggle %}<form method="post" action="{{ base }}/events/{{ m.key }}/record" class="inline"><input type="hidden" name="record" value="{{ 'no' if m.record_switch else 'yes' }}"><button type="submit" role="switch" aria-checked="{{ 'true' if m.record_switch else 'false' }}" aria-label="Record {{ m.title }}" class="switch" data-state="{{ 'checked' if m.record_switch else 'unchecked' }}" title="{{ 'Switch off' if m.record_switch else 'Switch on' }}"><span class="switch-thumb"></span></button></form>{% endif %}</td>
     </tr>{% endfor %}
     </tbody>
@@ -79,28 +83,13 @@
   </form>
 </div>
 
+{% from "_rows.html" import recorded_rows, recorded_cards %}
 <div class="card mt-6">
-  <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="card-title">Recorded</h2><p class="card-desc mt-1.5">Meetings you were part of, newest first.</p></div>
-    <div class="relative w-full sm:w-72"><span class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground">{{ icon('search') }}</span><input class="input pl-8" type="search" placeholder="Filter by title, person or date" aria-label="Filter recorded meetings" oninput="var q=this.value.toLowerCase();document.querySelectorAll('#rec tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?'':'none'})"></div></div></div>
+  <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-3"><div><h2 class="card-title">Recent recordings</h2><p class="card-desc mt-1.5">The last five meetings you were part of.</p></div><a class="btn btn-outline btn-sm" href="{{ base }}/meetings">All {{ recorded_total }} meetings</a></div></div>
   <div class="card-content px-0 pb-0">
   {% if recorded %}
-  <div class="overflow-x-auto"><table class="table min-w-[640px]" id="rec">
-    <thead><tr><th class="pl-6">Date</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="pr-6 text-right">Actions</th></tr></thead>
-    <tbody>
-    {% for m in recorded %}<tr>
-      <td class="pl-6 whitespace-nowrap text-muted-foreground">{{ m.date_label }}</td>
-      <td><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.attended or m.people }}</div>{% if m.emailed %}<div class="mt-0.5 text-xs text-muted-foreground">Emailed to {{ m.emailed.to|length }} {{ 'person' if m.emailed.to|length == 1 else 'people' }}</div>{% endif %}</td>
-      <td class="hidden lg:table-cell text-muted-foreground">{{ m.attended or m.people }}</td>
-      <td>{% if m.status == 'done' %}{{ badge('Delivered', 'success') }}{% elif m.status == 'failed' %}<div class="flex flex-col items-start gap-1">{{ badge('Failed', 'destructive') }}<span class="hidden max-w-xs text-xs text-muted-foreground sm:inline">{{ m.error }}</span></div>{% else %}{{ badge(m.status|replace('_', ' ')|capitalize, 'info') }}{% endif %}</td>
-      <td class="pr-6 whitespace-nowrap"><div class="flex justify-end gap-2">
-        {% if m.doc %}<a class="btn btn-outline btn-sm" href="{{ m.doc }}" target="_blank">{{ icon('file', 'h-3.5 w-3.5') }}Notes</a>{% endif %}
-        {% if m.video %}<a class="btn btn-outline btn-sm" href="{{ m.video }}" target="_blank">{{ icon('play', 'h-3.5 w-3.5') }}Watch</a>{% endif %}
-        {% if m.has_notes %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/email" class="inline"><button class="btn btn-outline btn-sm" type="submit" title="Emails the notes as plain text to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
-        {% if m.status == 'failed' %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" class="inline"><button class="btn btn-destructive-outline btn-sm" type="submit" title="Reruns from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}Retry</button></form>{% endif %}
-      </div></td>
-    </tr>{% endfor %}
-    </tbody>
-  </table></div>
+  <div class="hidden md:block"><table class="table" id="rec">{{ recorded_rows(recorded, base, icon, badge) }}</table></div>
+  <div class="md:hidden divide-y">{{ recorded_cards(recorded, base, icon, badge) }}</div>
   {% else %}<p class="px-6 pb-6 text-sm text-muted-foreground">Nothing yet. A recording appears here about ten minutes after a meeting you were in ends.</p>{% endif %}
   </div>
 </div>

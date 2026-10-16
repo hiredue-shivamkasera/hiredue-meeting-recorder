@@ -1,0 +1,28 @@
+{% macro status_badge(m, badge) -%}
+{%- if m.status == 'done' %}{{ badge('Delivered', 'success') }}{% elif m.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% else %}{{ badge(m.status|replace('_', ' ')|capitalize, 'info') }}{% endif -%}
+{%- endmacro %}
+{% macro actions(m, base, icon) -%}
+{% if m.doc %}<a class="btn btn-outline btn-sm" href="{{ m.doc }}" target="_blank">{{ icon('file', 'h-3.5 w-3.5') }}Notes</a>{% endif %}
+{% if m.video %}<a class="btn btn-outline btn-sm" href="{{ m.video }}" target="_blank">{{ icon('play', 'h-3.5 w-3.5') }}Watch</a>{% endif %}
+{% if m.has_notes %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/email" class="inline"><button class="btn btn-outline btn-sm" type="submit" title="Emails the notes to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
+{% if m.status == 'failed' %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" class="inline"><button class="btn btn-destructive-outline btn-sm" type="submit" title="Reruns from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}Retry</button></form>{% endif %}
+{%- endmacro %}
+{% macro recorded_rows(rows, base, icon, badge) -%}
+<thead><tr><th class="pl-6">Date</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="pr-6 text-right">Actions</th></tr></thead>
+<tbody>
+{% for m in rows %}<tr>
+  <td class="pl-6 whitespace-nowrap text-muted-foreground">{{ m.date_label }}</td>
+  <td><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.attended or m.people }}</div>{% if m.emailed %}<div class="mt-0.5 text-xs text-muted-foreground">Emailed to {{ m.emailed.to|length }} {{ 'person' if m.emailed.to|length == 1 else 'people' }}</div>{% endif %}</td>
+  <td class="hidden lg:table-cell text-muted-foreground">{{ m.attended or m.people }}</td>
+  <td><div class="flex flex-col items-start gap-1">{{ status_badge(m, badge) }}{% if m.status == 'failed' %}<span class="max-w-xs text-xs text-muted-foreground">{{ m.error }}</span>{% endif %}</div></td>
+  <td class="pr-6"><div class="flex flex-wrap justify-end gap-2">{{ actions(m, base, icon) }}</div></td>
+</tr>{% endfor %}
+</tbody>
+{%- endmacro %}
+{% macro recorded_cards(rows, base, icon, badge) -%}
+{% for m in rows %}<div class="px-6 py-4">
+  <div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground">{{ m.date_label }} · {{ m.attended or m.people }}</div></div>{{ status_badge(m, badge) }}</div>
+  {% if m.status == 'failed' %}<div class="mt-1 text-xs text-muted-foreground">{{ m.error }}</div>{% endif %}
+  <div class="mt-3 flex flex-wrap gap-2">{{ actions(m, base, icon) }}</div>
+</div>{% endfor %}
+{%- endmacro %}

@@ -1,10 +1,14 @@
-# Cloudflare terminates TLS and only reaches us from its own IP ranges (NSG rule). Everything else is Attendee, except the glue's operator endpoints.
+# Cloudflare terminates TLS and only reaches us from its own IP ranges (NSG rule). The team's dashboard (recorder-glue) owns the root; Attendee keeps its own URL prefixes. /glue/* still works for old bookmarks.
 :80 {
+	@attendee path /accounts/* /admin/* /api/* /bot_sso/* /external_webhooks/* /health /health/* /projects/* /schema/* /version/* /static/*
+	handle @attendee {
+		reverse_proxy attendee-app:8000
+	}
 	handle /glue/* {
 		uri strip_prefix /glue
 		reverse_proxy recorder-glue:8080
 	}
 	handle {
-		reverse_proxy attendee-app:8000
+		reverse_proxy recorder-glue:8080
 	}
 }

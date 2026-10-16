@@ -140,7 +140,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="recorder-glue", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
+app.mount("/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="assets")  # /static belongs to Attendee behind the same hostname
 
 
 @app.get("/health")
@@ -226,7 +226,7 @@ def _health(request: Request) -> dict[str, Any]:
 
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
-    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/static", "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -236,6 +236,22 @@ def status(request: Request):
     if "text/html" in request.headers.get("accept", ""):
         return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS, clock=datetime.now(timezone.utc).astimezone(dashboard.IST).strftime("%H:%M IST"))
     return summary
+
+
+@app.get("/meetings")
+def meetings(request: Request):
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    now = datetime.now(timezone.utc)
+    qp = request.query_params
+    filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
+    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90)
+    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails)
+    rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
+    people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
+    return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
 
 
 @app.get("/")
@@ -253,7 +269,8 @@ def home(request: Request):
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
         next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
-        recorded=dashboard.recorded_meetings(jobs, user, s.admin_emails),
+        recorded=dashboard.recorded_meetings(jobs, user, s.admin_emails)[:5],
+        recorded_total=len(dashboard.recorded_meetings(jobs, user, s.admin_emails)),
         last=dashboard.last_recording(jobs, user, s.admin_emails, now),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
         clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
@@ -320,7 +337,15 @@ async def email_notes(bot_id: str, request: Request):
             to.append(e)
     meta = st.get("meta") or {}
     title = meta.get("title", "Meeting")
-    html_body, text_body = pipeline_mod.notes_email(title, meta.get("date", ""), people, st["notes_md"], meta.get("meeting_url", ""))
+    # The Doc is the source of truth: people edit it after the meeting. Fall back to the stored notes only if the Doc cannot be read.
+    sections: dict[str, list[str]] | str = st["notes_md"]
+    doc_id = (st.get("doc") or {}).get("id")
+    if doc_id:
+        try:
+            sections = worker.google.doc_sections(doc_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("could not read Doc %s for the email, using stored notes: %s", doc_id, e)
+    html_body, text_body = pipeline_mod.notes_email(title, meta.get("date", ""), people, sections, meeting_url=meta.get("meeting_url", ""))
     logo = os.path.join(os.path.dirname(__file__), "assets", "hiredue-logo.png")
     try:
         worker.google.send_rich_email(s.email_from, "HireDue Meeting Recorder", to, f"Meeting Notes - {title}", html_body, text_body, {"hiredue-logo": logo})

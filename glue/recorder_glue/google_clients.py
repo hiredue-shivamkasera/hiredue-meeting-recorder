@@ -210,6 +210,26 @@ class GoogleClients:
         docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"insertText": {"location": {"tabId": new_tab, "index": 1}, "text": body}}]}).execute()
         return new_tab
 
+    def doc_sections(self, doc_id: str) -> dict[str, list[str]]:
+        """The Notes tab as it is right now: every bullet or paragraph under each heading, keyed by the lowercased heading text. People edit the Doc after the meeting, so the email reads this, not the stored notes."""
+        doc = self._svc("docs", "v1").documents().get(documentId=doc_id, includeTabsContent=True).execute()
+        content = doc["tabs"][0]["documentTab"]["body"].get("content", [])
+        out: dict[str, list[str]] = {}
+        heading = ""
+        for el in content:
+            p = el.get("paragraph")
+            if not p:
+                continue
+            text = "".join(r.get("textRun", {}).get("content", "") for r in p.get("elements", [])).strip()
+            style = (p.get("paragraphStyle") or {}).get("namedStyleType", "")
+            if style.startswith("HEADING"):
+                heading = text.lower()
+                out.setdefault(heading, [])
+                continue
+            if heading and text and text != "(none)":
+                out[heading].append(text)
+        return out
+
     def make_checklist(self, doc_id: str, heading: str = "Action Items") -> None:
         """Turns the bullets under the given heading in the first tab into Docs checkboxes. HTML import cannot produce them, so this runs after the Doc exists. Best effort."""
         try:

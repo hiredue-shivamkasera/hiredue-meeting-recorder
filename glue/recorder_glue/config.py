@@ -40,7 +40,7 @@ class Settings:
     access_aud: str = ""
     access_team_domain: str = "hiredue.cloudflareaccess.com"
     admin_emails: tuple[str, ...] = ("shivam.kasera@hiredue.com",)
-    public_base_url: str = "https://meetings.hiredue.com/glue"
+    public_base_url: str = "https://meetings.hiredue.com"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -79,5 +79,5 @@ class Settings:
             access_aud=e("ACCESS_AUD", ""),
             access_team_domain=e("ACCESS_TEAM_DOMAIN", "hiredue.cloudflareaccess.com"),
             admin_emails=tuple(x.strip().lower() for x in e("ADMIN_EMAILS", "shivam.kasera@hiredue.com").split(",") if x.strip()),
-            public_base_url=e("PUBLIC_BASE_URL", "https://meetings.hiredue.com/glue").rstrip("/"),
+            public_base_url=e("PUBLIC_BASE_URL", "https://meetings.hiredue.com").rstrip("/"),
         )

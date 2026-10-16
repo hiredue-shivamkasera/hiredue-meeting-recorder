@@ -4,7 +4,7 @@ import sys
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-os.environ.update({"DB_PATH": "/tmp/preview.sqlite3", "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com/glue"})
+os.environ.update({"DB_PATH": "/tmp/preview.sqlite3", "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com"})
 if os.path.exists("/tmp/preview.sqlite3"):
     os.remove("/tmp/preview.sqlite3")
 from fastapi.testclient import TestClient  # noqa: E402
@@ -76,9 +76,9 @@ def _preview_render(request, name, **ctx):
 
 
 app_mod._render = _preview_render
-for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("status", health_ok), ("status-notready", health_bad)):
+for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("status", health_ok), ("status-notready", health_bad), ("meetings", health_ok), ("meetings-filtered", health_ok)):
     app_mod._health = lambda request, h=h: h
-    path = "/status" if name.startswith("status") else "/"
+    path = {"status": "/status", "status-notready": "/status", "meetings": "/meetings", "meetings-filtered": "/meetings?status=failed&days=30"}.get(name, "/")
     r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": "shivam.kasera@hiredue.com", "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
     # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
