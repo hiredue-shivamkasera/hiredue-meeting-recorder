@@ -74,16 +74,16 @@
 <section class="panel" aria-label="Recorded meetings">
   <div class="panel-head"><h2>Arrivals · recorded</h2><span class="meta">{{ recorded|length }} you were part of</span></div>
   {% if recorded %}
-  <div class="filter"><label class="lbl" for="q" style="display:block;margin-bottom:5px">Filter</label><input id="q" type="text" placeholder="title, person or date" oninput="var q=this.value.toLowerCase();document.querySelectorAll('#rec tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?'':'none'})"></div>
+  <div class="filter"><label class="lbl" for="q">Filter</label><input id="q" type="text" placeholder="title, person or date" oninput="var q=this.value.toLowerCase();document.querySelectorAll('#rec tbody tr').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?'':'none'})"></div>
   <table class="board" id="rec">
     <thead><tr><th>Date</th><th>Meeting</th><th class="p">People</th><th>Notes</th><th>Video</th><th>Status</th></tr></thead>
     <tbody>
     {% for m in recorded %}<tr>
-      <td class="t" style="font-size:14px">{{ m.date_label }}</td>
+      <td class="t d">{{ m.date_label }}</td>
       <td class="m"><div class="title">{{ m.title }}</div><div class="people">{{ m.attended or m.people }}</div></td>
       <td class="p"><span class="people">{{ m.attended or m.people }}</span></td>
-      <td class="n">{% if m.doc %}<a class="mono" style="font-size:12px;letter-spacing:.06em;text-transform:uppercase" href="{{ m.doc }}" target="_blank">Notes{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
-      <td class="n">{% if m.video %}<a class="mono" style="font-size:12px;letter-spacing:.06em;text-transform:uppercase" href="{{ m.video }}" target="_blank">Watch{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
+      <td class="n">{% if m.doc %}<a class="go" href="{{ m.doc }}" target="_blank">Notes{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
+      <td class="n">{% if m.video %}<a class="go" href="{{ m.video }}" target="_blank">Watch{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
       <td class="s">{% if m.status == 'done' %}<span class="status">Delivered</span>{% elif m.status == 'failed' %}<span class="status lit">Failed</span><span class="reason">{{ m.error }}</span><form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" style="margin-top:8px"><button class="btn ghost sm" type="submit" title="Reruns the pipeline from the step that failed">Retry</button></form>{% else %}<span class="status live">{{ m.status|replace('_', ' ') }}</span>{% endif %}</td>
     </tr>{% endfor %}
     </tbody>
