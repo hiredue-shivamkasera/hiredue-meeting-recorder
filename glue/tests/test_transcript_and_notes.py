@@ -24,3 +24,11 @@ def test_prompt_truncates_long_transcripts():
     msgs = notes.build_messages("T", "2026-10-20", ["x" * 1000] * 500, max_chars=5000)
     assert "[transcript truncated]" in msgs[1]["content"]
     assert "## Open questions" in msgs[1]["content"]
+
+
+def test_format_lines_makes_epoch_timestamps_relative():
+    utterances = [
+        {"timestamp_ms": 1792130099000, "speaker_name": "Shivam Kasera", "transcription": {"transcript": "Hello"}},
+        {"timestamp_ms": 1792130164000, "speaker_name": "Sneha", "transcription": {"transcript": "Hi"}},
+    ]
+    assert format_lines(utterances) == ["[00:00:00] Shivam Kasera: Hello", "[00:01:05] Sneha: Hi"]

@@ -48,9 +48,10 @@ def _ist_date(iso: str | None) -> tuple[str, str]:
     return ist.strftime("%Y-%m-%d"), ist.strftime("%Y-%m")
 
 
-def human_attendees(event_attendees: list[Any], recorder_email: str) -> list[str]:
+def human_attendees(event_attendees: list[Any], recorder_email: str, organizer: str | None = None) -> list[str]:
+    """Google does not list the organizer among the attendees Attendee passes on, so the organizer comes in separately and goes first."""
     out = []
-    for a in event_attendees or []:
+    for a in [organizer, *(event_attendees or [])]:
         email = (a.get("email") if isinstance(a, dict) else a) or ""
         email = email.lower()
         if not email or email == recorder_email or email.endswith("calendar.google.com") or email.endswith("resource.calendar.google.com"):
@@ -60,8 +61,13 @@ def human_attendees(event_attendees: list[Any], recorder_email: str) -> list[str
     return out
 
 
+def plain_bullets(notes_md: str) -> str:
+    """Models like to emit task-list checkboxes; Docs renders them as literal '[ ]', so strip them."""
+    return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
+
+
 def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str) -> str:
-    notes_html = markdown.markdown(notes_md)
+    notes_html = markdown.markdown(plain_bullets(notes_md))
     transcript_html = "<br>".join(html.escape(line) for line in transcript_lines) or "<i>No transcript was produced.</i>"
     return (
         f"<html><body><h1>{html.escape(title)}</h1><p>{html.escape(date)}</p>"
@@ -74,7 +80,7 @@ def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, trans
 def build_email_html(title: str, summary_md: str, doc_link: str, youtube_url: str) -> str:
     return (
         f"<p>Notes for <b>{html.escape(title)}</b> are ready.</p>"
-        f"{markdown.markdown(summary_md) if summary_md else ''}"
+        f"{markdown.markdown(plain_bullets(summary_md)) if summary_md else ''}"
         f"<p>Full notes and transcript: <a href='{html.escape(doc_link)}'>{html.escape(doc_link)}</a><br>"
         f"Recording: <a href='{html.escape(youtube_url)}'>{html.escape(youtube_url)}</a></p>"
         f"<p style='color:#777'>Sent by the HireDue meeting recorder. Reply to this email if something looks wrong.</p>"
@@ -156,7 +162,8 @@ class RecordingPipeline:
             return []
         for ev in self.attendee.calendar_events(self.s.attendee_calendar_id):
             if ev.get("id") == event_id:
-                return human_attendees(ev.get("attendees") or [], self.s.recorder_email)
+                organizer = ((ev.get("raw") or {}).get("organizer") or {}).get("email")
+                return human_attendees(ev.get("attendees") or [], self.s.recorder_email, organizer)
         return []
 
     def _download(self, url: str, bot_id: str) -> str:

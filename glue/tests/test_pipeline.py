@@ -5,7 +5,7 @@ import pytest
 
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
-from recorder_glue.pipeline import RecordingPipeline, build_doc_html, human_attendees
+from recorder_glue.pipeline import RecordingPipeline, build_doc_html, human_attendees, plain_bullets
 
 
 def settings(tmp):
@@ -128,3 +128,12 @@ def test_webhook_dedupe(tmp_path):
     assert not jobs.seen_before("k1")
     assert jobs.seen_before("k1")
     assert not jobs.seen_before("")
+
+
+def test_human_attendees_puts_organizer_first_without_duplicates():
+    att = [{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com"}, {"email": "shivam.kasera@hiredue.com"}]
+    assert human_attendees(att, "recorder@hiredue.com", "shivam.kasera@hiredue.com") == ["shivam.kasera@hiredue.com", "a@hiredue.com"]
+
+
+def test_plain_bullets_strips_checkboxes():
+    assert plain_bullets("## Summary\n- [ ] one\n  - [x] two\n- three") == "## Summary\n- one\n  - two\n- three"

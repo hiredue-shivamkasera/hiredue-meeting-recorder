@@ -15,7 +15,7 @@ Date: {date}
 Transcript (speaker names come from the Meet participant list):
 {transcript}
 
-Write Markdown with exactly these headings, in this order, each followed by bullet points. Use '- (none)' when a section has nothing.
+Write Markdown with exactly these headings, in this order, each followed by plain '- ' bullet points (no checkboxes, no numbering). Use '- (none)' when a section has nothing.
 
 ## Summary
 ## Decisions
@@ -24,7 +24,7 @@ Write Markdown with exactly these headings, in this order, each followed by bull
 
 Action items are one per bullet in the form 'Owner: what, by when' with the owner's name from the transcript, or 'Unassigned' if nobody took it."""
 
-NOTES_VERSION = "2026-10-16.1"
+NOTES_VERSION = "2026-10-16.2"
 
 
 def build_messages(title: str, date: str, transcript_lines: list[str], max_chars: int = 180_000) -> list[dict[str, str]]:
