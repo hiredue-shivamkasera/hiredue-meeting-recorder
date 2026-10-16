@@ -14,7 +14,7 @@ from recorder_glue.google_clients import GoogleClients  # noqa: E402
 
 SECRETS = os.environ.get("SECRETS", ".secrets/secrets.json")
 PLAYLIST = "Meeting Recordings"
-CHANNEL = "HireDue Team"
+CHANNEL = os.environ.get("CHANNEL", "")  # set to a title to insist on a specific channel, for example "HireDue Team"
 FOLDER = "Meeting Recordings"
 
 
@@ -25,13 +25,14 @@ def main() -> None:
     folder_id = mr.get("drive_root_folder_id") or g.ensure_folder(FOLDER, None)
     g.share_with_domain(folder_id, "hiredue.com", "reader")
     playlist_id = mr.get("youtube_playlist_id", "")
-    if not playlist_id and mr.get("google_youtube_refresh_token"):
-        names = g.channel_titles()
-        if CHANNEL not in names:
-            sys.exit(f"the YouTube token belongs to {names or 'no channel'}, not {CHANNEL!r}; rerun google_oauth_bootstrap.py --youtube and pick {CHANNEL!r} on the chooser")
+    if not playlist_id:
+        names = g.channel_titles()  # the brand token when present, else recorder@'s own channel
+        if not names:
+            sys.exit("no YouTube channel: either create one for recorder@ at youtube.com (avatar, Create a channel) or mint a brand token with google_oauth_bootstrap.py --youtube, then rerun")
+        if CHANNEL and CHANNEL not in names:
+            sys.exit(f"the YouTube token belongs to {names}, not {CHANNEL!r}; set CHANNEL= to accept any channel")
+        print("uploading to channel:", names[0])
         playlist_id = g.ensure_playlist(PLAYLIST)
-    elif not playlist_id:
-        print("no google_youtube_refresh_token yet: run google_oauth_bootstrap.py --youtube, then rerun this for the playlist")
     out = subprocess.run(["jq", "--arg", "p", playlist_id, "--arg", "d", folder_id, ".meeting_recorder.youtube_playlist_id=$p | .meeting_recorder.drive_root_folder_id=$d", SECRETS], capture_output=True, text=True, check=True).stdout
     with open(SECRETS, "w") as f:
         f.write(out)
