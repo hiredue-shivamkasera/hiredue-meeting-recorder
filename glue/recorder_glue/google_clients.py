@@ -248,10 +248,11 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
-    def send_email(self, sender: str, to: list[str], subject: str, html: str) -> None:
+    def send_email(self, sender: str, to: list[str], subject: str, html: str, plain: bool = False) -> None:
+        """html is the body; with plain=True it is sent as text/plain instead."""
         if not to:
             return
-        msg = MIMEText(html, "html", "utf-8")
+        msg = MIMEText(html, "plain" if plain else "html", "utf-8")
         msg["To"] = ", ".join(to)
         msg["From"] = sender
         msg["Subject"] = subject

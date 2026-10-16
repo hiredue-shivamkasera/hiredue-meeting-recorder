@@ -13,6 +13,7 @@ from typing import Any
 import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from . import signature
@@ -21,6 +22,7 @@ from .calendar_sync import Rule, reconcile
 from .config import Settings
 from .google_clients import GoogleClients
 from .jobs import JobStore
+from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard
@@ -138,6 +140,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="recorder-glue", lifespan=lifespan)
+app.mount("/static", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="static")
 
 
 @app.get("/health")
@@ -223,7 +226,7 @@ def _health(request: Request) -> dict[str, Any]:
 
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
-    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/static", "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -297,6 +300,32 @@ async def schedule(request: Request):
         return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}")
     except Exception as e:  # noqa: BLE001
         return _back(request, err=f"Could not create the meeting: {e}")
+
+
+@app.post("/recordings/{bot_id}/email")
+async def email_notes(bot_id: str, request: Request):
+    """Sends the notes as plain text to the people on the invite plus whoever pressed the button; records who got it."""
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    form = await request.form()
+    st = worker.jobs.state(bot_id)
+    if not st.get("notes_md"):
+        return _back(request, err="That recording has no notes yet.")
+    people = (st.get("event") or {}).get("people", [])
+    extra = [a.strip().lower() for a in str(form.get("to", "")).replace(";", ",").split(",") if "@" in a]
+    to = []
+    for e in [user, *(p["email"] for p in people), *extra]:
+        if e and e not in to:
+            to.append(e)
+    meta = st.get("meta") or {}
+    body = pipeline_mod.notes_as_text(meta.get("title", "Meeting"), meta.get("date", ""), people, st["notes_md"], (st.get("doc") or {}).get("link", ""), f"https://youtu.be/{st['video_id']}" if st.get("video_id") else "", meta.get("meeting_url", ""))
+    try:
+        worker.google.send_email(s.email_from, to, f"Notes: {meta.get('title', 'Meeting')}", body, plain=True)
+    except Exception as e:  # noqa: BLE001
+        return _back(request, err=f"Could not send: {e}")
+    worker.jobs.save_state(bot_id, emailed_text={"to": to, "at": datetime.now(timezone.utc).isoformat(), "by": user})
+    return _back(request, ok=f"Notes emailed to {', '.join(to)}.")
 
 
 @app.post("/recordings/{bot_id}/retry")

@@ -38,6 +38,8 @@ Google Workspace (Calendar, Meet, Drive, Docs), YouTube channel "HireDue Recorde
 
 Name: "Meeting recorder" (internal tool). Voice: plain, direct, no marketing. Shivam's standard for documents is the team's hand-written meeting-notes template: clean, quiet, Google Docs defaults. No logo or brand assets are in play for this tool.
 
+Standing visual preference (Shivam, 2026-10-16, after seeing the gate-board direction built): the dashboard should look like a conventional SaaS dashboard in the shadcn/ui idiom (zinc neutrals, Inter, cards, tables, badges, switches, 0.5rem radius), played straight, with no themed world. Familiar over expressive, every time.
+
 ## Evidence on Hand
 
 Real data only: three test recordings on 2026-10-16 (T1 to T3) with Docs and videos; live calendar events; live health checks. Nothing synthetic is needed and nothing must be invented.

@@ -1,28 +1,27 @@
 {% extends "base.html" %}
+{% from "_icons.html" import icon, badge %}
 {% block title %}Recorder health{% endblock %}
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
-<section class="panel strip" aria-label="Health">
-  <div>
-    {% if health.ready %}<span class="verdict">Ready to record</span><div class="why">Every dependency answered correctly at {{ health.checked_at }}.</div>
-    {% else %}<span class="verdict lit">Not ready</span><div class="why">Failed: {{ health.failed|join(', ') }}. The lit rows below say what happened and what to do.</div>{% endif %}
-  </div>
-  <div><span class="lbl">How this works</span><div class="sub">Every row is checked live when the page loads, nothing is cached. The page reloads itself every minute, so it can stay open during a call.</div></div>
-  <div><span class="lbl">When is a meeting recorded</span><div class="sub">recorder@hiredue.com on the invite, a Google Meet link, no [no-rec] in the title, not switched off on the Meetings page. The bot joins at the start and waits 20 minutes for the first person.</div></div>
-</section>
-<section class="panel" aria-label="Checks">
-  <div class="panel-head"><h2>Checks</h2><span class="meta">{{ health.checks|length }} live · {{ health.checked_at }}</span></div>
-  <table class="board">
-    <thead><tr><th>Result</th><th>Check</th><th>Detail</th></tr></thead>
+<div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+  <div><h1 class="text-2xl font-semibold tracking-tight">Health</h1><p class="text-sm text-muted-foreground">Every row is checked live when the page loads. It reloads itself every minute.</p></div>
+  <p class="text-xs text-muted-foreground">Checked {{ health.checked_at }}</p>
+</div>
+<div class="card mb-6"><div class="card-content pt-6">
+  {% if health.ready %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">{{ icon('check', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold">Ready to record</div><div class="text-sm text-muted-foreground">Every dependency answered correctly.</div></div></div>
+  {% else %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-red-50 text-red-600">{{ icon('alert', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold text-red-700">Not ready</div><div class="text-sm text-muted-foreground">Failed: {{ health.failed|join(', ') }}. The rows below say what happened and what to do.</div></div></div>{% endif %}
+</div></div>
+<div class="card">
+  <div class="card-header"><h2 class="card-title">Checks</h2><p class="card-desc">{{ health.checks|length }} live checks, nothing cached.</p></div>
+  <div class="card-content px-0 pb-0"><div class="overflow-x-auto"><table class="table">
+    <thead><tr><th class="pl-6 w-28">Result</th><th>Check</th><th>Detail</th></tr></thead>
     <tbody>
-    {% for name, c in health.checks.items() %}
-    <tr>
-      <td class="s">{% if c.ok %}<span class="status">OK</span>{% elif name in critical %}<span class="status lit">Fail</span>{% else %}<span class="status lit">Check</span>{% endif %}</td>
-      <td class="m"><div class="title">{{ labels.get(name, name) }}</div></td>
-      <td><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="people mono" style="font-size:12px;margin-top:3px">{{ r }}</div>{% endfor %}{% if not c.ok and c.fix %}<span class="fix">To fix: {{ c.fix|replace('`', '') }}</span>{% endif %}</td>
-    </tr>
-    {% endfor %}
+    {% for name, c in health.checks.items() %}<tr>
+      <td class="pl-6 align-top">{% if c.ok %}{{ badge('OK', 'success') }}{% elif name in critical %}{{ badge('Fail', 'destructive') }}{% else %}{{ badge('Check', 'warning') }}{% endif %}</td>
+      <td class="align-top font-medium">{{ labels.get(name, name) }}</td>
+      <td class="align-top"><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="text-xs text-muted-foreground">{{ r }}</div>{% endfor %}{% if not c.ok and c.fix %}<div class="mt-2 rounded-md bg-muted px-3 py-2 text-xs"><span class="font-medium">To fix:</span> {{ c.fix|replace('`', '') }}</div>{% endif %}</td>
+    </tr>{% endfor %}
     </tbody>
-  </table>
-</section>
+  </table></div></div>
+</div>
 {% endblock %}

@@ -121,7 +121,7 @@ def bullet_lines(section_md: str) -> str:
     return "\n".join(items) if items else "(none)"
 
 
-def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "") -> dict[str, str]:
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "", meeting_url: str = "") -> dict[str, str]:
     """What goes into each {{PLACEHOLDER}} of the template. The video link is written only when every invitee is a colleague; outside guests can read the Doc, so a meeting with guests points staff at the dashboard instead."""
     internal_only = all(p["email"].endswith("@" + email_domain) for p in people) if people else True
     sec = notes_sections(notes_md)
@@ -132,6 +132,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "TITLE": title,
         "ATTENDEES": attendees,
         "INTERACTION": "Google Meet, recorded",
+        "MEET": meeting_url or "(none)",
         "CALENDAR": event.get("calendar_link") or "(none)",
         "RECORDING": (youtube_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
         "AGENDA": bullet_lines(agenda) if agenda else "(no agenda in the invite)",
@@ -141,6 +142,23 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "ACTIONS": bullet_lines(sec.get("action items", "")),
         "TRANSCRIPT": "\n".join(transcript_lines) if transcript_lines else "No transcript was produced.",
     }
+
+
+def notes_as_text(title: str, date: str, people: list[dict[str, str]], notes_md: str, doc_link: str = "", youtube_url: str = "", meeting_url: str = "") -> str:
+    """The notes as a plain-text email body: header lines, then each section as a heading with '- ' bullets, then the links."""
+    sec = notes_sections(notes_md)
+    lines = [title, date_label(date), "Attendees: " + (", ".join(p.get("name") or p["email"] for p in people) or "(see invite)"), ""]
+    for heading, key in (("Notes", "summary"), ("Decisions", "decisions"), ("Open questions", "open questions"), ("Action items", "action items")):
+        body = bullet_lines(sec.get(key, ""))
+        lines += [heading.upper(), *(f"- {item}" for item in body.splitlines()), ""]
+    if meeting_url:
+        lines.append(f"Meet: {meeting_url}")
+    if doc_link:
+        lines.append(f"Full notes and transcript: {doc_link}")
+    if youtube_url:
+        lines.append(f"Recording: {youtube_url}")
+    lines += ["", "Sent from the HireDue meeting recorder."]
+    return "\n".join(lines)
 
 
 def build_email_html(title: str, summary_md: str, doc_link: str, youtube_url: str) -> str:
@@ -222,9 +240,9 @@ class RecordingPipeline:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url, self.s.email_domain, self.s.public_base_url)
+            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url, self.s.email_domain, self.s.public_base_url, st["meta"].get("meeting_url", ""))
             self.google.fill_placeholders(doc["id"], values)
-            for url in (st["event"].get("calendar_link"), youtube_url):
+            for url in (st["event"].get("calendar_link"), youtube_url, st["meta"].get("meeting_url", "")):
                 if url:
                     self.google.link_text(doc["id"], url, url)
             st = self.jobs.save_state(bot_id, doc=doc)

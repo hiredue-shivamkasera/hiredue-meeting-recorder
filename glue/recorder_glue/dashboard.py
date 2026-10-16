@@ -52,6 +52,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "status": j.get("status", ""),
             "error": (j.get("last_error") or "")[:160],
             "meeting_url": meta.get("meeting_url", ""),
+            "emailed": st.get("emailed_text"),
+            "has_notes": bool(st.get("notes_md")),
         })
     return out
 

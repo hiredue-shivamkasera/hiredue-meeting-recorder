@@ -5,7 +5,7 @@ import pytest
 
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
-from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, human_attendees, notes_sections, plain_bullets
+from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, human_attendees, notes_as_text, notes_sections, plain_bullets
 
 
 def settings(tmp, send_email=False):
@@ -95,7 +95,7 @@ class FakeGoogle:
     def share_with_domain(self, file_id, domain, role="reader"):
         pass
 
-    def send_email(self, sender, to, subject, html):
+    def send_email(self, sender, to, subject, html, plain=False):
         self.emails.append((sender, to, subject))
 
 
@@ -115,10 +115,10 @@ def test_pipeline_runs_every_step_once(tmp_path):
     assert g.docs == [("2026-10-20 Standup", "folder:root/2026-10", "tpl1")]
     values = g.filled[0][1]
     assert values["DATE"] == "20th Oct 2026, Tue" and values["TITLE"] == "Standup" and values["ATTENDEES"] == "Shivam Kasera, Sneha"
-    assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello"
+    assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello" and values["MEET"] == "https://meet.google.com/x"
     assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello"
     assert values["RECORDING"].startswith("HireDue staff: open it on the meetings dashboard")  # guest@example.com is on the invite, so no video link in the Doc
-    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123")]
+    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123"), ("doc1", "https://meet.google.com/x", "https://meet.google.com/x")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
     assert g.descriptions == [("vid123", "Notes and transcript: https://docs.google.com/document/d/doc1\n\nRecorded by the HireDue meeting recorder on 2026-10-20.")]
     assert g.emails == []  # SEND_EMAIL is off by default
@@ -215,3 +215,9 @@ def test_nobody_joined_means_no_upload_and_no_doc(tmp_path):
     st = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, l: "## Summary\n- x", download=fake_download).run("bot_7")
     assert st["skipped"] == "nobody joined" and g.uploads == [] and g.docs == [] and g.shares == []
     assert JobStore(s.db_path).get("bot_7")["status"] == "done"
+
+
+def test_notes_as_text_reads_as_an_email():
+    body = notes_as_text("Sync", "2026-10-16", [{"email": "a@hiredue.com", "name": "A"}], "## Summary\n- one\n## Decisions\n- (none)\n## Action items\n- A: ship, Fri\n## Open questions\n- why", "https://docs/d", "https://youtu.be/v", "https://meet.google.com/x")
+    assert body.startswith("Sync\n16th Oct 2026, Fri\nAttendees: A\n\nNOTES\n- one\n\nDECISIONS\n- (none)\n\nOPEN QUESTIONS\n- why\n\nACTION ITEMS\n- A: ship, Fri\n\nMeet: https://meet.google.com/x\nFull notes and transcript: https://docs/d\nRecording: https://youtu.be/v")
+    assert "<" not in body

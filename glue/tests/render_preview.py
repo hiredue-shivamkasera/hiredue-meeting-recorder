@@ -49,7 +49,7 @@ w = Worker()
 app.state.worker = w
 rows = [("b1", "Recorder test T3", "2026-10-16", 2.5, "done"), ("b2", "Recorder test T2", "2026-10-16", 4, "done"), ("b3", "Recorder test T1", "2026-10-16", 6, "done"), ("b4", "Hiring pipeline review", "2026-10-15", 30, "failed"), ("b5", "Campus ambassador kickoff", "2026-10-14", 50, "done")]
 for bot, title, date, hours, status in rows:
-    w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded", shared=[])
+    w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded", shared=[], notes_md="## Summary\n- x")
     w.jobs.mark(bot, status, error="RuntimeError: YouTube refused video (uploadStatus rejected)" if status == "failed" else None)
     import sqlite3
     c = sqlite3.connect("/tmp/preview.sqlite3"); c.execute("UPDATE jobs SET updated_at=? WHERE bot_id=?", ((NOW - timedelta(hours=hours)).isoformat(), bot)); c.commit(); c.close()
@@ -64,6 +64,18 @@ checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 os.makedirs(".impeccable/review", exist_ok=True)
+import shutil  # noqa: E402
+
+shutil.copy("glue/recorder_glue/static/app.css", ".impeccable/review/app.css")
+_orig_render = app_mod._render
+
+
+def _preview_render(request, name, **ctx):
+    ctx["static_base"] = "."
+    return _orig_render(request, name, **ctx)
+
+
+app_mod._render = _preview_render
 for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("status", health_ok), ("status-notready", health_bad)):
     app_mod._health = lambda request, h=h: h
     path = "/status" if name.startswith("status") else "/"
