@@ -20,7 +20,7 @@
     .dot { @apply inline-block h-2 w-2 rounded-full; }
     .side-link { @apply flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground; } .side-link.active { @apply bg-accent text-accent-foreground; }
     .sidebar { @apply w-60 bg-background; transition: width .15s ease; }
-    html[data-sidebar=collapsed] .sidebar { @apply w-14; } html[data-sidebar=collapsed] .sidebar .label { @apply hidden; } html[data-sidebar=collapsed] .sidebar .side-link { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar .chev { @apply rotate-180; } html[data-sidebar=collapsed] .sidebar .collapse-btn { @apply ml-0; } html[data-sidebar=collapsed] .sidebar .health-dot-mini { @apply block; }
+    html[data-sidebar=collapsed] .sidebar { @apply w-14; } html[data-sidebar=collapsed] .sidebar .side-label { @apply hidden; } html[data-sidebar=collapsed] .sidebar .side-link { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar .chev { @apply rotate-180; } html[data-sidebar=collapsed] .sidebar .collapse-btn { @apply ml-0; } html[data-sidebar=collapsed] .sidebar .health-dot-mini { @apply block; }
     html[data-sidebar=collapsed] .sidebar > div:first-child { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar > div:first-child a { @apply hidden; }
     .select { @apply flex h-9 w-full items-center rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring; }
     .rowcard { @apply rounded-lg border p-4; }

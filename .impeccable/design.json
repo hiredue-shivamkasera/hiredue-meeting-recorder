@@ -1,388 +1,178 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-10-16T12:49:16Z",
+  "generatedAt": "2026-10-16T19:30:00+05:30",
   "title": "Design System: Meeting recorder",
   "extensions": {
     "colorMeta": {
-      "alert": {
-        "role": "primary",
-        "displayName": "Gate Lamp",
-        "canonical": "oklch(88.1% 0.181 94)",
-        "tonalRamp": [
-          "#1B0400",
-          "#382000",
-          "#573E00",
-          "#785E00",
-          "#9A8011",
-          "#BEA342",
-          "#E3C868",
-          "#FFEE8D"
-        ]
-      },
-      "alert-ink": {
-        "role": "primary",
-        "displayName": "Lamp Ink",
-        "canonical": "oklch(15.8% 0.007 258)",
-        "tonalRamp": [
-          "#090B0E",
-          "#232529",
-          "#404246",
-          "#5F6165",
-          "#808287",
-          "#A2A5AA",
-          "#C6C9CE",
-          "#EBEFF3"
-        ]
-      },
-      "ground": {
-        "role": "neutral",
-        "displayName": "Concourse",
-        "canonical": "oklch(93.0% 0.005 258)",
-        "tonalRamp": [
-          "#0A0B0D",
-          "#242527",
-          "#404244",
-          "#606164",
-          "#818285",
-          "#A3A5A8",
-          "#C7C9CC",
-          "#EDEFF2"
-        ]
-      },
-      "surface": {
-        "role": "neutral",
-        "displayName": "Paper",
-        "canonical": "oklch(100% 0 0)",
-        "tonalRamp": [
-          "#0B0B0B",
-          "#252525",
-          "#424242",
-          "#616161",
-          "#828282",
-          "#A5A5A5",
-          "#C9C9C9",
-          "#EEEEEE"
-        ]
-      },
-      "ink": {
-        "role": "neutral",
-        "displayName": "Ink",
-        "canonical": "oklch(15.8% 0.007 258)",
-        "tonalRamp": [
-          "#090B0E",
-          "#232529",
-          "#404246",
-          "#5F6165",
-          "#808287",
-          "#A2A5AA",
-          "#C6C9CE",
-          "#EBEFF3"
-        ]
-      },
-      "slate": {
-        "role": "neutral",
-        "displayName": "Slate",
-        "canonical": "oklch(24.5% 0.014 253)",
-        "tonalRamp": [
-          "#070C11",
-          "#20262C",
-          "#3D4349",
-          "#5C6269",
-          "#7D838B",
-          "#9FA6AE",
-          "#C3CAD2",
-          "#E8EFF8"
-        ]
-      },
-      "steel": {
-        "role": "neutral",
-        "displayName": "Steel",
-        "canonical": "oklch(54.6% 0.013 252)",
-        "tonalRamp": [
-          "#070C11",
-          "#21262B",
-          "#3D4349",
-          "#5C6269",
-          "#7D838A",
-          "#9FA6AD",
-          "#C3CAD2",
-          "#E8EFF7"
-        ]
-      },
-      "rule": {
-        "role": "neutral",
-        "displayName": "Row Rule",
-        "canonical": "oklch(89.1% 0.005 258)",
-        "tonalRamp": [
-          "#0A0B0D",
-          "#242527",
-          "#404244",
-          "#606164",
-          "#818285",
-          "#A3A5A8",
-          "#C7C9CC",
-          "#ECEFF2"
-        ]
-      },
-      "rule-strong": {
-        "role": "neutral",
-        "displayName": "Structure Rule",
-        "canonical": "oklch(15.8% 0.007 258)",
-        "tonalRamp": [
-          "#090B0E",
-          "#232529",
-          "#404246",
-          "#5F6165",
-          "#808287",
-          "#A2A5AA",
-          "#C6C9CE",
-          "#EBEFF3"
-        ]
-      },
-      "placeholder": {
-        "role": "neutral",
-        "displayName": "Placeholder",
-        "canonical": "oklch(70.3% 0.011 248)",
-        "tonalRamp": [
-          "#080C10",
-          "#21262A",
-          "#3D4348",
-          "#5C6267",
-          "#7D8389",
-          "#A0A6AC",
-          "#C4CAD0",
-          "#E9EFF6"
-        ]
-      }
+      "background": { "role": "neutral", "displayName": "Surface", "canonical": "hsl(0 0% 100%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#ffffff"] },
+      "foreground": { "role": "primary", "displayName": "Near-black text", "canonical": "hsl(240 10% 3.9%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "primary": { "role": "primary", "displayName": "Ink", "canonical": "hsl(240 5.9% 10%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "primary-foreground": { "role": "neutral", "displayName": "Near-white on ink", "canonical": "hsl(0 0% 98%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "border": { "role": "neutral", "displayName": "Hairline", "canonical": "hsl(240 5.9% 90%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "muted": { "role": "neutral", "displayName": "Muted fill", "canonical": "hsl(240 4.8% 95.9%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#f4f4f5", "#fafafa"] },
+      "muted-foreground": { "role": "neutral", "displayName": "Muted text", "canonical": "hsl(240 3.8% 46.1%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "ring": { "role": "primary", "displayName": "Focus ring", "canonical": "hsl(240 5.9% 10%)", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "page-field": { "role": "neutral", "displayName": "Page field", "canonical": "#fafafa", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "badge-ink": { "role": "neutral", "displayName": "Badge ink", "canonical": "#18181b", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "badge-ink-soft": { "role": "neutral", "displayName": "Soft ink", "canonical": "#3f3f46", "tonalRamp": ["#09090b", "#18181b", "#27272a", "#3f3f46", "#71717a", "#a1a1aa", "#e4e4e7", "#fafafa"] },
+      "emerald-dot": { "role": "status", "displayName": "Emerald dot", "canonical": "#10b981", "tonalRamp": ["#064e3b", "#065f46", "#047857", "#059669", "#10b981", "#34d399", "#a7f3d0", "#ecfdf5"] },
+      "emerald-icon": { "role": "status", "displayName": "Emerald icon", "canonical": "#059669", "tonalRamp": ["#064e3b", "#065f46", "#047857", "#059669", "#10b981", "#34d399", "#a7f3d0", "#ecfdf5"] },
+      "emerald-text": { "role": "status", "displayName": "Emerald word", "canonical": "#047857", "tonalRamp": ["#064e3b", "#065f46", "#047857", "#059669", "#10b981", "#34d399", "#a7f3d0", "#ecfdf5"] },
+      "emerald-tint": { "role": "status", "displayName": "Emerald tint", "canonical": "#ecfdf5", "tonalRamp": ["#064e3b", "#065f46", "#047857", "#059669", "#10b981", "#34d399", "#a7f3d0", "#ecfdf5"] },
+      "red-dot": { "role": "status", "displayName": "Red dot", "canonical": "#ef4444", "tonalRamp": ["#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fecaca", "#fef2f2"] },
+      "red-headline": { "role": "status", "displayName": "Red headline", "canonical": "#dc2626", "tonalRamp": ["#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fecaca", "#fef2f2"] },
+      "red-text": { "role": "status", "displayName": "Red word", "canonical": "#b91c1c", "tonalRamp": ["#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fecaca", "#fef2f2"] },
+      "red-line": { "role": "status", "displayName": "Red line", "canonical": "#fecaca", "tonalRamp": ["#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fecaca", "#fef2f2"] },
+      "red-tint": { "role": "status", "displayName": "Red tint", "canonical": "#fef2f2", "tonalRamp": ["#7f1d1d", "#991b1b", "#b91c1c", "#dc2626", "#ef4444", "#f87171", "#fecaca", "#fef2f2"] },
+      "amber-text": { "role": "status", "displayName": "Amber word", "canonical": "#92400e", "tonalRamp": ["#78350f", "#92400e", "#b45309", "#d97706", "#f59e0b", "#fbbf24", "#fde68a", "#fffbeb"] },
+      "amber-tint": { "role": "status", "displayName": "Amber tint", "canonical": "#fffbeb", "tonalRamp": ["#78350f", "#92400e", "#b45309", "#d97706", "#f59e0b", "#fbbf24", "#fde68a", "#fffbeb"] }
     },
     "typographyMeta": {
-      "display": {
-        "displayName": "Verdict",
-        "purpose": "The one verdict at the top of a page: READY TO RECORD plain, NOT READY on the lit fill."
-      },
-      "headline": {
-        "displayName": "Time",
-        "purpose": "Departure times in the first board column and the 2 h ago figure in the strip; 15px under 560px."
-      },
-      "title": {
-        "displayName": "Panel title",
-        "purpose": "Panel heads such as DEPARTURES · NEXT 7 DAYS; the wordmark uses the same face at 0.14em."
-      },
-      "subtitle": {
-        "displayName": "Meeting title",
-        "purpose": "The name of a meeting in a board row (15px) or the status strip (16px)."
-      },
-      "body": {
-        "displayName": "Body",
-        "purpose": "Page default and health-check detail text."
-      },
-      "body-secondary": {
-        "displayName": "Secondary",
-        "purpose": "Reasons, helper copy, people lists and stub hints, in Steel; 12px under a status word."
-      },
-      "status": {
-        "displayName": "Status word",
-        "purpose": "WILL RECORD, DELIVERED, OK, FAILED; also the record toggle label at 0.06em."
-      },
-      "control": {
-        "displayName": "Control",
-        "purpose": "Button labels and nav links; small buttons drop to 11px."
-      },
-      "label": {
-        "displayName": "Label",
-        "purpose": "Column headers, field labels, strip labels, date lines, panel meta and small mono links (0.06em)."
-      }
+      "headline": { "displayName": "Headline", "purpose": "Page title and the value line of each summary card." },
+      "title": { "displayName": "Title", "purpose": "The Health page verdict line." },
+      "card-title": { "displayName": "Card title", "purpose": "Heading of every card." },
+      "body": { "displayName": "Body", "purpose": "Table cells, descriptions, inputs, buttons; tnum on for the whole body." },
+      "body-strong": { "displayName": "Body strong", "purpose": "Meeting titles, check names, button and link labels." },
+      "label": { "displayName": "Label", "purpose": "Form field labels." },
+      "small": { "displayName": "Small", "purpose": "Timestamps, people, reasons beside a badge, footer; badge text at 500." },
+      "group-row": { "displayName": "Group row", "purpose": "The table section divider on the Meetings page only." }
     },
     "shadows": [
-      {
-        "name": "panel-lift",
-        "value": "0 2px 8px rgba(11,13,16,.08)",
-        "purpose": "On every panel at rest. The only shadow in the system; never on a control, never changed by state."
-      }
+      { "name": "rest", "value": "0 1px 2px 0 rgba(0,0,0,.05)", "purpose": "Cards, inputs, textareas, selects, switch tracks." },
+      { "name": "knob", "value": "0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1)", "purpose": "The switch thumb only." },
+      { "name": "focus-ring-control", "value": "0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%)", "purpose": "Buttons and switches on focus-visible." },
+      { "name": "focus-ring-field", "value": "0 0 0 1px hsl(240 5.9% 10%)", "purpose": "Inputs, selects and textareas on focus-visible." }
     ],
     "motion": [
-      {
-        "name": "ease-out",
-        "value": "cubic-bezier(.19,1,.22,1)",
-        "purpose": "Exponential ease-out for the lit fade and the toggle knob slide."
-      },
-      {
-        "name": "light",
-        "value": "600ms ease-out, background-color transparent to #FFD400, once, both",
-        "purpose": "A status word that becomes lit fades its fill in once. Removed under prefers-reduced-motion."
-      },
-      {
-        "name": "control",
-        "value": "150ms",
-        "purpose": "Background and colour transitions on buttons, the toggle track fill and knob. No page-load choreography."
-      }
+      { "name": "ease-standard", "value": "cubic-bezier(0.4, 0, 0.2, 1)", "purpose": "Every transition." },
+      { "name": "duration-colour", "value": "150ms", "purpose": "Colour, background and border changes on hover and state." },
+      { "name": "duration-thumb", "value": "150ms", "purpose": "The switch thumb's 16px slide." },
+      { "name": "sidebar-width", "value": "width 150ms ease", "purpose": "The sidebar collapsing from 240px to 56px." }
     ],
     "breakpoints": [
-      {
-        "name": "strip-two-col",
-        "value": "1000px",
-        "purpose": "max-width: status strip goes to two columns with the third cell full width; boarding passes stack."
-      },
-      {
-        "name": "drop-people",
-        "value": "820px",
-        "purpose": "max-width: People column leaves both boards; people list returns under the title; cell padding 12px; three-field grid becomes two."
-      },
-      {
-        "name": "stack-rows",
-        "value": "560px",
-        "purpose": "max-width: table headers hide and rows become whole-cell grids; strip and panel heads stack; gutter 14px; who line leaves the top bar."
-      }
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "lg", "value": "1024px" }
     ]
   },
   "components": [
     {
-      "name": "Primary Button",
+      "name": "Primary button",
       "kind": "button",
       "refersTo": "button-primary",
-      "description": "The one submit in a boarding-pass stub: ink rectangle, white mono label; pressing it shows the lamp colour.",
-      "html": "<button class=\"ds-btn\">Send the recorder</button>",
-      "css": ".ds-btn{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap;padding:10px 16px;border:1px solid var(--ink,#0B0D10);background:var(--ink,#0B0D10);color:#fff;border-radius:2px;cursor:pointer;transition:background .15s,color .15s;line-height:1;display:inline-block}.ds-btn:hover{background:var(--slate,#1C2127)}.ds-btn:active{background:var(--alert,#FFD400);color:var(--alert-ink,#0B0D10);border-color:var(--alert,#FFD400)}.ds-btn:focus-visible{outline:2px solid var(--ink,#0B0D10);outline-offset:2px}.ds-btn[disabled]{opacity:.4;cursor:default}"
+      "description": "The one filled button in a form; submits it.",
+      "html": "<button class=\"ds-btn ds-btn-primary\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z\"/><path d=\"M19 10v2a7 7 0 0 1-14 0v-2\"/><line x1=\"12\" x2=\"12\" y1=\"19\" y2=\"22\"/></svg>Send the recorder</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; height: 36px; padding: 8px 16px; border-radius: 6px; border: 1px solid transparent; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; transition: color 150ms cubic-bezier(.4,0,.2,1), background-color 150ms cubic-bezier(.4,0,.2,1), border-color 150ms cubic-bezier(.4,0,.2,1); } .ds-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%); } .ds-btn:disabled { pointer-events: none; opacity: .5; } .ds-btn-primary { background: hsl(240 5.9% 10%); color: hsl(0 0% 98%); } .ds-btn-primary:hover { background: rgba(24,24,27,.9); }"
     },
     {
-      "name": "Ghost Button (small)",
+      "name": "Outline button, small",
       "kind": "button",
-      "refersTo": "button-ghost",
-      "description": "Row-level action at the end of a board row: Switch off, Open Meet, Retry.",
-      "html": "<button class=\"ds-btn-ghost\">Switch off</button>",
-      "css": ".ds-btn-ghost{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap;padding:7px 11px;border:1px solid var(--ink,#0B0D10);background:transparent;color:var(--ink,#0B0D10);border-radius:2px;cursor:pointer;transition:background .15s,color .15s;line-height:1;display:inline-block}.ds-btn-ghost:hover{background:var(--ground,#E6E8EB)}.ds-btn-ghost:active{background:var(--ink,#0B0D10);color:#fff}.ds-btn-ghost:focus-visible{outline:2px solid var(--ink,#0B0D10);outline-offset:2px}"
+      "refersTo": "button-outline",
+      "description": "The default button; every row action (Notes, Watch, Email notes) is this at the small size.",
+      "html": "<button class=\"ds-btn ds-btn-outline ds-btn-sm\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/></svg>Notes</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; height: 36px; padding: 8px 16px; border-radius: 6px; border: 1px solid transparent; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; transition: color 150ms cubic-bezier(.4,0,.2,1), background-color 150ms cubic-bezier(.4,0,.2,1), border-color 150ms cubic-bezier(.4,0,.2,1); } .ds-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%); } .ds-btn-outline { background: hsl(0 0% 100%); color: hsl(240 10% 3.9%); border-color: hsl(240 5.9% 90%); } .ds-btn-outline:hover { background: hsl(240 4.8% 95.9%); color: hsl(240 5.9% 10%); } .ds-btn-sm { height: 32px; padding: 0 12px; font-size: 12px; line-height: 16px; }"
     },
     {
-      "name": "Text Field",
+      "name": "Destructive outline button",
+      "kind": "button",
+      "refersTo": "button-destructive-outline",
+      "description": "Retry on a failed recording; the only red button.",
+      "html": "<button class=\"ds-btn ds-btn-destructive-outline ds-btn-sm\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8\"/><path d=\"M21 3v5h-5\"/></svg>Retry</button>",
+      "css": ".ds-btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; white-space: nowrap; height: 36px; padding: 8px 16px; border-radius: 6px; border: 1px solid transparent; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 14px; line-height: 20px; font-weight: 500; cursor: pointer; transition: color 150ms cubic-bezier(.4,0,.2,1), background-color 150ms cubic-bezier(.4,0,.2,1), border-color 150ms cubic-bezier(.4,0,.2,1); } .ds-btn:focus-visible { outline: none; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%); } .ds-btn-destructive-outline { background: hsl(0 0% 100%); color: #b91c1c; border-color: #fecaca; } .ds-btn-destructive-outline:hover { background: #fef2f2; } .ds-btn-sm { height: 32px; padding: 0 12px; font-size: 12px; line-height: 16px; }"
+    },
+    {
+      "name": "Labelled input",
       "kind": "input",
       "refersTo": "input",
-      "description": "Mono label over a flat white field with a 1px ink border; focus is a 2px ink outline, no glow.",
-      "html": "<div class=\"ds-field\"><label class=\"ds-field-label\" for=\"ds-url\">Google Meet link</label><input class=\"ds-input\" id=\"ds-url\" type=\"url\" placeholder=\"https://meet.google.com/abc-defg-hij\"></div>",
-      "css": ".ds-field{margin-top:12px;max-width:420px}.ds-field-label{display:block;font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--steel,#6B7178);margin-bottom:5px}.ds-input{width:100%;padding:9px 10px;border:1px solid var(--ink,#0B0D10);border-radius:2px;font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:13px;background:#fff;color:var(--ink,#0B0D10);caret-color:var(--ink,#0B0D10)}.ds-input::placeholder{color:#9AA0A6}.ds-input:focus{outline:2px solid var(--ink,#0B0D10);outline-offset:-1px}"
+      "description": "A form field with its label and hint, as in Schedule a meeting.",
+      "html": "<div class=\"ds-field\"><label class=\"ds-label\" for=\"ds-attendees\">Attendees</label><input class=\"ds-input\" id=\"ds-attendees\" type=\"text\" placeholder=\"sanglap@hiredue.com, guest@example.com\"><p class=\"ds-hint\">Emails, comma separated.</p></div>",
+      "css": ".ds-field { display: flex; flex-direction: column; gap: 8px; font-family: Inter, ui-sans-serif, system-ui, sans-serif; max-width: 420px; } .ds-label { font-size: 14px; line-height: 1; font-weight: 500; color: hsl(240 10% 3.9%); } .ds-input { display: flex; height: 36px; width: 100%; box-sizing: border-box; border-radius: 6px; border: 1px solid hsl(240 5.9% 90%); background: transparent; padding: 4px 12px; font: inherit; font-size: 14px; line-height: 20px; color: hsl(240 10% 3.9%); box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); transition: color 150ms cubic-bezier(.4,0,.2,1), border-color 150ms cubic-bezier(.4,0,.2,1); } .ds-input::placeholder { color: hsl(240 3.8% 46.1%); } .ds-input:focus-visible { outline: none; box-shadow: 0 0 0 1px hsl(240 5.9% 10%), 0 1px 2px 0 rgba(0,0,0,.05); } .ds-input:disabled { cursor: not-allowed; opacity: .5; } .ds-hint { margin: 0; font-size: 12px; line-height: 16px; color: hsl(240 3.8% 46.1%); }"
     },
     {
-      "name": "Top Bar",
-      "kind": "nav",
-      "refersTo": "nav-link",
-      "description": "56px bar under a 1px ink rule: nine-square mark, wordmark, section links, person and clock on the right.",
-      "html": "<header class=\"ds-top\"><span class=\"ds-mark\" aria-hidden=\"true\"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span class=\"ds-name\">Meeting recorder</span><nav class=\"ds-nav\"><a href=\"#\" class=\"ds-nav-link ds-active\">Meetings</a><a href=\"#\" class=\"ds-nav-link\">Health</a></nav><span class=\"ds-spacer\"></span><span class=\"ds-who\">shivam.kasera@hiredue.com · 18:11 IST</span></header>",
-      "css": ".ds-top{height:56px;display:flex;align-items:center;gap:28px;border-bottom:1px solid var(--ink,#0B0D10);padding:0 24px;background:var(--ground,#E6E8EB)}.ds-mark{width:18px;height:18px;display:grid;grid-template-columns:repeat(3,1fr);gap:2px}.ds-mark i{background:var(--ink,#0B0D10);display:block}.ds-name{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-weight:700;font-size:13px;letter-spacing:.14em;text-transform:uppercase;white-space:nowrap;color:var(--ink,#0B0D10)}.ds-nav{display:flex;gap:22px}.ds-nav-link{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.1em;text-transform:uppercase;text-decoration:none;color:var(--steel,#6B7178);padding:4px 0;border-bottom:2px solid transparent}.ds-nav-link:hover{color:var(--ink,#0B0D10)}.ds-nav-link.ds-active{color:var(--ink,#0B0D10);border-bottom-color:var(--ink,#0B0D10)}.ds-nav-link:focus-visible{outline:2px solid var(--ink,#0B0D10);outline-offset:2px}.ds-spacer{flex:1}.ds-who{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;color:var(--steel,#6B7178)}"
-    },
-    {
-      "name": "Status Word",
-      "kind": "chip",
-      "refersTo": "status",
-      "description": "The four states of a board status word: plain, lit (fades in once), dim, live (static ink dot). A sentence-case reason may sit under it.",
-      "html": "<div class=\"ds-states\"><span class=\"ds-status\">Will record</span><span class=\"ds-status ds-lit\">Failed</span><span class=\"ds-status ds-dim\">Not recording</span><span class=\"ds-status ds-live\">Joined recording</span></div><div class=\"ds-reason\">no Google Meet link</div>",
-      "css": ".ds-states{display:flex;gap:28px;align-items:center;padding-left:8px}.ds-status{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.08em;text-transform:uppercase;display:inline-block;padding:2px 0;color:var(--ink,#0B0D10)}.ds-status.ds-lit{background:var(--alert,#FFD400);color:var(--alert-ink,#0B0D10);padding:2px 8px;margin-left:-8px;animation:ds-light .6s cubic-bezier(.19,1,.22,1) both}.ds-status.ds-dim{color:var(--steel,#6B7178)}.ds-status.ds-live::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--ink,#0B0D10);margin-right:8px;vertical-align:1px}.ds-reason{display:block;color:var(--steel,#6B7178);font-size:12px;margin-top:3px;font-family:-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif}@keyframes ds-light{from{background-color:transparent}to{background-color:var(--alert,#FFD400)}}@media (prefers-reduced-motion:reduce){.ds-status.ds-lit{animation:none}}"
-    },
-    {
-      "name": "Verdict",
-      "kind": "custom",
-      "refersTo": "verdict",
-      "description": "The one display-size line on a page: plain ink when ready, lamp fill when a person must act.",
-      "html": "<div class=\"ds-verdicts\"><span class=\"ds-verdict\">Ready to record</span><span class=\"ds-verdict ds-lit\">Not ready</span></div><div class=\"ds-why\">Failed: Google (Drive, Docs, YouTube). <a href=\"#\">See what to fix</a></div>",
-      "css": ".ds-verdicts{display:flex;gap:32px;padding-left:6px}.ds-verdict{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-weight:700;font-size:22px;letter-spacing:.04em;text-transform:uppercase;line-height:1.15;display:inline-block;padding:2px 6px;margin-left:-6px;color:var(--ink,#0B0D10)}.ds-verdict.ds-lit{background:var(--alert,#FFD400);color:var(--alert-ink,#0B0D10)}.ds-why{color:var(--steel,#6B7178);font-size:13px;margin-top:6px;font-family:-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif}.ds-why a{color:var(--ink,#0B0D10);text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px}.ds-why a:hover{text-decoration-thickness:2px}"
-    },
-    {
-      "name": "Panel with Head",
+      "name": "Card",
       "kind": "card",
-      "refersTo": "panel",
-      "description": "Paper panel with a 1px ink edge, the single panel shadow, and a head carrying a tracked mono title and a Steel meta line.",
-      "html": "<section class=\"ds-panel\"><div class=\"ds-panel-head\"><h2>Departures · next 7 days</h2><span class=\"ds-meta\">5 with recorder@ invited · times in IST</span></div><table class=\"ds-board\"><thead><tr><th>Time</th><th>Meeting</th><th>Recorder</th></tr></thead><tbody><tr><td class=\"ds-t\">20:11<small>Fri 16 Oct</small></td><td class=\"ds-m\">Weekly product sync <a class=\"ds-mlink\" href=\"#\">Meet<svg class=\"ds-ext\" viewBox=\"0 0 10 10\" aria-hidden=\"true\"><path d=\"M2 8 L8 2 M3.5 2 H8 V6.5\"/></svg></a></td><td><span class=\"ds-status\">Will record</span><span class=\"ds-reason\">bot scheduled</span></td></tr></tbody></table></section>",
-      "css": ".ds-panel{background:#fff;border:1px solid var(--ink,#0B0D10);box-shadow:0 2px 8px rgba(11,13,16,.08);border-radius:2px;font-family:-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif;font-size:15px;color:var(--ink,#0B0D10);font-variant-numeric:tabular-nums}.ds-panel-head{display:flex;align-items:baseline;justify-content:space-between;padding:14px 18px 10px;border-bottom:1px solid var(--ink,#0B0D10)}.ds-panel-head h2{margin:0;font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:13px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}.ds-meta{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;color:var(--steel,#6B7178);text-align:right}.ds-board{width:100%;border-collapse:collapse}.ds-board th{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--steel,#6B7178);font-weight:400;text-align:left;padding:10px 18px;border-bottom:1px solid var(--ink,#0B0D10);white-space:nowrap}.ds-board td{padding:14px 18px;border-bottom:1px solid var(--rule,#D9DBDE);vertical-align:top}.ds-board tr:last-child td{border-bottom:0}.ds-t{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-weight:700;font-size:18px;white-space:nowrap;width:1%;line-height:1.2}.ds-t small{display:block;font-weight:400;font-size:11px;letter-spacing:.08em;color:var(--steel,#6B7178);text-transform:uppercase;margin-top:2px}.ds-m{font-weight:600}.ds-mlink{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:11px;letter-spacing:.06em;text-transform:uppercase;margin-left:10px;color:var(--steel,#6B7178);text-decoration:underline;text-underline-offset:3px;text-decoration-thickness:1px;font-weight:400}.ds-mlink:hover{text-decoration-thickness:2px}.ds-status{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.08em;text-transform:uppercase;display:inline-block;padding:2px 0}.ds-reason{display:block;color:var(--steel,#6B7178);font-size:12px;margin-top:3px}.ds-ext{display:inline-block;width:10px;height:10px;margin-left:4px;vertical-align:-1px}.ds-ext path{stroke:currentColor;stroke-width:1.6;fill:none;stroke-linecap:square}"
+      "refersTo": "card",
+      "description": "The container for every section: header with title and description, then content.",
+      "html": "<div class=\"ds-card\"><div class=\"ds-card-header\"><h2 class=\"ds-card-title\">Upcoming</h2><p class=\"ds-card-desc\">Next 7 days with recorder@hiredue.com on the invite. Switch a meeting off to skip it.</p></div><div class=\"ds-card-content\"><p class=\"ds-card-empty\">No upcoming meetings have recorder@hiredue.com on the invite.</p></div></div>",
+      "css": ".ds-card { border-radius: 8px; border: 1px solid hsl(240 5.9% 90%); background: hsl(0 0% 100%); color: hsl(240 10% 3.9%); box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); font-family: Inter, ui-sans-serif, system-ui, sans-serif; max-width: 560px; } .ds-card-header { display: flex; flex-direction: column; gap: 6px; padding: 24px; } .ds-card-title { margin: 0; font-size: 16px; line-height: 1; font-weight: 600; letter-spacing: -0.025em; } .ds-card-desc { margin: 0; font-size: 14px; line-height: 20px; color: hsl(240 3.8% 46.1%); } .ds-card-content { padding: 0 24px 24px; } .ds-card-empty { margin: 0; font-size: 14px; line-height: 20px; color: hsl(240 3.8% 46.1%); }"
     },
     {
-      "name": "Boarding-Pass Stub",
+      "name": "Summary card",
       "kind": "custom",
-      "refersTo": "button-primary",
-      "description": "The footer of a form panel: dashed tear line, notched edges, hint on the left, the submit on the right.",
-      "html": "<div class=\"ds-pass\"><div class=\"ds-pass-body\"><p class=\"ds-help\">Paste the Meet link of a call that is already on. The bot joins within a minute.</p></div><div class=\"ds-stub\"><span class=\"ds-hint\">Joins as HireDue Recorder</span><button class=\"ds-btn\">Send the recorder</button></div></div>",
-      "css": ".ds-pass{background:#fff;border:1px solid var(--ink,#0B0D10);box-shadow:0 2px 8px rgba(11,13,16,.08);border-radius:2px;display:flex;flex-direction:column;max-width:420px;font-family:-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, \"Helvetica Neue\", Arial, sans-serif;color:var(--ink,#0B0D10)}.ds-pass-body{padding:14px 18px 18px;flex:1}.ds-help{margin:6px 0 0;color:var(--steel,#6B7178);font-size:13px}.ds-stub{position:relative;border-top:1px dashed var(--ink,#0B0D10);padding:14px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;background:#fff}.ds-stub::before,.ds-stub::after{content:'';position:absolute;top:-9px;width:16px;height:16px;border-radius:50%;background:var(--ground,#E6E8EB);border:1px solid var(--ink,#0B0D10)}.ds-stub::before{left:-9px;clip-path:inset(0 0 0 50%)}.ds-stub::after{right:-9px;clip-path:inset(0 50% 0 0)}.ds-hint{font-size:12px;color:var(--steel,#6B7178)}.ds-btn{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.1em;text-transform:uppercase;white-space:nowrap;padding:10px 16px;border:1px solid var(--ink,#0B0D10);background:var(--ink,#0B0D10);color:#fff;border-radius:2px;cursor:pointer;transition:background .15s,color .15s;line-height:1}.ds-btn:hover{background:var(--slate,#1C2127)}.ds-btn:active{background:var(--alert,#FFD400);color:var(--alert-ink,#0B0D10);border-color:var(--alert,#FFD400)}.ds-btn:focus-visible{outline:2px solid var(--ink,#0B0D10);outline-offset:2px}"
+      "refersTo": "card",
+      "description": "One of the three cards at the top of the dashboard: a 14px title with a muted icon, a 24px value with a status dot, a 12px line.",
+      "html": "<div class=\"ds-card ds-summary\"><div class=\"ds-summary-head\"><span>Recorder</span><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/></svg></div><div class=\"ds-summary-value\"><span class=\"ds-dot ds-dot-ok\"></span>Ready</div><p class=\"ds-summary-meta\">Every check passed at 16 Oct 2026 19:08:16 IST. <a href=\"#\">Health</a></p></div>",
+      "css": ".ds-card { border-radius: 8px; border: 1px solid hsl(240 5.9% 90%); background: hsl(0 0% 100%); color: hsl(240 10% 3.9%); box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); font-family: Inter, ui-sans-serif, system-ui, sans-serif; } .ds-summary { max-width: 340px; padding: 24px; } .ds-summary-head { display: flex; align-items: center; justify-content: space-between; font-size: 14px; line-height: 20px; font-weight: 500; margin-bottom: 8px; } .ds-summary-head svg { color: hsl(240 3.8% 46.1%); } .ds-summary-value { display: flex; align-items: center; gap: 8px; font-size: 24px; line-height: 32px; font-weight: 600; letter-spacing: -0.025em; font-feature-settings: \"cv11\", \"ss01\", \"tnum\"; } .ds-dot { display: inline-block; width: 8px; height: 8px; border-radius: 9999px; } .ds-dot-ok { background: #10b981; } .ds-summary-meta { margin: 4px 0 0; font-size: 12px; line-height: 16px; color: hsl(240 3.8% 46.1%); } .ds-summary-meta a { color: inherit; text-decoration: underline; text-underline-offset: 4px; } .ds-summary-meta a:hover { color: hsl(240 10% 3.9%); }"
     },
     {
-      "name": "Record Toggle",
-      "kind": "input",
-      "refersTo": "toggle-track",
-      "description": "A 44x22 rectangular switch: ink knob on paper when off, paper knob on ink when on, 150ms slide.",
-      "html": "<label class=\"ds-toggle\"><input type=\"checkbox\" checked><span class=\"ds-track\" aria-hidden=\"true\"></span>Record this meeting</label>",
-      "css": ".ds-toggle{display:flex;align-items:center;gap:10px;font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;letter-spacing:.06em;text-transform:uppercase;cursor:pointer;user-select:none;color:var(--ink,#0B0D10);position:relative}.ds-toggle input{position:absolute;opacity:0;width:0;height:0}.ds-track{width:44px;height:22px;border:1px solid var(--ink,#0B0D10);border-radius:2px;position:relative;background:#fff;transition:background .15s}.ds-track::after{content:'';position:absolute;top:2px;left:2px;width:16px;height:16px;background:var(--ink,#0B0D10);transition:transform .15s cubic-bezier(.19,1,.22,1)}.ds-toggle input:checked + .ds-track{background:var(--ink,#0B0D10)}.ds-toggle input:checked + .ds-track::after{background:#fff;transform:translateX(22px)}.ds-toggle input:focus-visible + .ds-track{outline:2px solid var(--ink,#0B0D10);outline-offset:2px}"
+      "name": "Status badges",
+      "kind": "chip",
+      "refersTo": "badge-success",
+      "description": "The seven badge tones; a state gets one of emerald, red, amber or zinc and always carries a word.",
+      "html": "<div class=\"ds-badges\"><span class=\"ds-badge ds-badge-success\">Will record</span><span class=\"ds-badge ds-badge-destructive\">Failed</span><span class=\"ds-badge ds-badge-warning\">No bot was sent</span><span class=\"ds-badge ds-badge-info\">Joined recording</span><span class=\"ds-badge ds-badge-muted\">Not recording</span><span class=\"ds-badge ds-badge-secondary\">Secondary</span><span class=\"ds-badge ds-badge-outline\">Outline</span></div>",
+      "css": ".ds-badges { display: flex; flex-wrap: wrap; gap: 8px; font-family: Inter, ui-sans-serif, system-ui, sans-serif; } .ds-badge { display: inline-flex; align-items: center; border-radius: 6px; border: 1px solid transparent; padding: 2px 8px; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; } .ds-badge-secondary { background: #f4f4f5; color: #18181b; } .ds-badge-outline { border-color: #e4e4e7; color: #18181b; } .ds-badge-success { background: #ecfdf5; color: #047857; } .ds-badge-destructive { background: #fef2f2; color: #b91c1c; } .ds-badge-warning { background: #fffbeb; color: #92400e; } .ds-badge-info { background: #f4f4f5; color: #3f3f46; } .ds-badge-muted { background: #f4f4f5; color: #71717a; }"
     },
     {
-      "name": "Flash",
+      "name": "Switch",
       "kind": "custom",
-      "refersTo": "flash",
-      "description": "A one-line mono message after an action, opening with an OK badge on ink or a ! badge on the lamp colour.",
-      "html": "<div class=\"ds-flash\" role=\"status\">Recorder sent to the call. It joins within a minute.</div><div class=\"ds-flash ds-bad\" role=\"status\">That link is not a Google Meet link.</div>",
-      "css": ".ds-flash{font-family:\"B612 Mono\", ui-monospace, \"SF Mono\", Menlo, monospace;font-size:12px;padding:12px 16px;border:1px solid var(--ink,#0B0D10);background:#fff;margin-bottom:20px;display:flex;gap:12px;align-items:center;color:var(--ink,#0B0D10)}.ds-flash::before{content:'OK';font-weight:700;background:var(--ink,#0B0D10);color:#fff;padding:2px 6px}.ds-flash.ds-bad::before{content:'!';background:var(--alert,#FFD400);color:var(--alert-ink,#0B0D10)}"
+      "refersTo": "switch-on",
+      "description": "Record on or off for one meeting; a button with role=switch inside a POST form, so it works without JavaScript.",
+      "html": "<div class=\"ds-switch-row\"><button type=\"button\" role=\"switch\" aria-checked=\"true\" class=\"ds-switch\" data-state=\"checked\" onclick=\"var on=this.dataset.state==='checked';this.dataset.state=on?'unchecked':'checked';this.setAttribute('aria-checked',on?'false':'true')\"><span class=\"ds-switch-thumb\"></span></button><button type=\"button\" role=\"switch\" aria-checked=\"false\" class=\"ds-switch\" data-state=\"unchecked\" onclick=\"var on=this.dataset.state==='checked';this.dataset.state=on?'unchecked':'checked';this.setAttribute('aria-checked',on?'false':'true')\"><span class=\"ds-switch-thumb\"></span></button></div>",
+      "css": ".ds-switch-row { display: flex; gap: 16px; align-items: center; } .ds-switch { display: inline-flex; height: 20px; width: 36px; flex-shrink: 0; cursor: pointer; align-items: center; border-radius: 9999px; border: 2px solid transparent; padding: 0; box-shadow: 0 1px 2px 0 rgba(0,0,0,.05); transition: background-color 150ms cubic-bezier(.4,0,.2,1); } .ds-switch:focus-visible { outline: none; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%); } .ds-switch[data-state=checked] { background: hsl(240 5.9% 10%); } .ds-switch[data-state=unchecked] { background: hsl(240 5.9% 90%); } .ds-switch-thumb { pointer-events: none; display: block; height: 16px; width: 16px; border-radius: 9999px; background: hsl(0 0% 100%); box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1); transition: transform 150ms cubic-bezier(.4,0,.2,1); transform: translateX(0); } .ds-switch[data-state=checked] .ds-switch-thumb { transform: translateX(16px); }"
+    },
+    {
+      "name": "Sidebar navigation",
+      "kind": "nav",
+      "refersTo": "side-link",
+      "description": "The 240px white sidebar's link list; the Health link carries the readiness dot.",
+      "html": "<nav class=\"ds-side\" aria-label=\"Main\"><a class=\"ds-side-link ds-side-link-active\" href=\"#\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect width=\"7\" height=\"9\" x=\"3\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"5\" x=\"14\" y=\"3\" rx=\"1\"/><rect width=\"7\" height=\"9\" x=\"14\" y=\"12\" rx=\"1\"/><rect width=\"7\" height=\"5\" x=\"3\" y=\"16\" rx=\"1\"/></svg><span>Dashboard</span></a><a class=\"ds-side-link\" href=\"#\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M8 2v4\"/><path d=\"M16 2v4\"/><rect width=\"18\" height=\"18\" x=\"3\" y=\"4\" rx=\"2\"/><path d=\"M3 10h18\"/></svg><span>Meetings</span></a><a class=\"ds-side-link\" href=\"#\"><svg width=\"16\" height=\"16\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2\"/></svg><span>Health</span><span class=\"ds-side-dot\"></span></a></nav>",
+      "css": ".ds-side { display: flex; flex-direction: column; gap: 4px; width: 240px; padding: 8px; box-sizing: border-box; background: hsl(0 0% 100%); border-right: 1px solid hsl(240 5.9% 90%); font-family: Inter, ui-sans-serif, system-ui, sans-serif; } .ds-side-link { display: flex; align-items: center; gap: 12px; border-radius: 6px; padding: 8px 12px; font-size: 14px; line-height: 20px; font-weight: 500; color: hsl(240 3.8% 46.1%); text-decoration: none; transition: color 150ms cubic-bezier(.4,0,.2,1), background-color 150ms cubic-bezier(.4,0,.2,1); } .ds-side-link:hover, .ds-side-link-active { background: hsl(240 4.8% 95.9%); color: hsl(240 5.9% 10%); } .ds-side-link:focus-visible { outline: none; box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px hsl(240 5.9% 10%); } .ds-side-dot { margin-left: auto; width: 8px; height: 8px; border-radius: 9999px; background: #10b981; }"
+    },
+    {
+      "name": "Table",
+      "kind": "custom",
+      "refersTo": "card",
+      "description": "The 14px table inside a card: muted 40px header row, 16px cells, hairline rows, hover tint, one group row.",
+      "html": "<table class=\"ds-table\"><thead><tr><th>When</th><th>Meeting</th><th>Recording</th></tr></thead><tbody><tr class=\"ds-group-row\"><td colspan=\"3\">Upcoming</td></tr><tr><td class=\"ds-muted\">Fri 16 Oct</td><td class=\"ds-strong\">Weekly product sync</td><td><span class=\"ds-badge ds-badge-success\">Will record</span> <span class=\"ds-reason\">bot scheduled</span></td></tr><tr><td class=\"ds-muted\">Sun 18 Oct</td><td class=\"ds-strong\">1:1 with Mazhar</td><td><span class=\"ds-badge ds-badge-muted\">Not recording</span> <span class=\"ds-reason\">no Google Meet link</span></td></tr></tbody></table>",
+      "css": ".ds-table { width: 100%; max-width: 640px; border-collapse: collapse; font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 14px; line-height: 20px; color: hsl(240 10% 3.9%); font-feature-settings: \"cv11\", \"ss01\", \"tnum\"; } .ds-table th { height: 40px; padding: 0 16px; text-align: left; vertical-align: middle; font-weight: 500; color: hsl(240 3.8% 46.1%); border-bottom: 1px solid hsl(240 5.9% 90%); } .ds-table td { padding: 16px; vertical-align: middle; border-bottom: 1px solid hsl(240 5.9% 90%); } .ds-table tbody tr:last-child td { border-bottom: 0; } .ds-table tbody tr { transition: background-color 150ms cubic-bezier(.4,0,.2,1); } .ds-table tbody tr:hover { background: rgba(244,244,245,.5); } .ds-table tr.ds-group-row td { background: rgba(244,244,245,.6); padding: 8px 16px; font-size: 12px; line-height: 16px; font-weight: 500; text-transform: uppercase; letter-spacing: .025em; color: hsl(240 3.8% 46.1%); } .ds-muted { color: hsl(240 3.8% 46.1%); white-space: nowrap; } .ds-strong { font-weight: 500; } .ds-reason { font-size: 12px; line-height: 16px; color: hsl(240 3.8% 46.1%); } .ds-badge { display: inline-flex; align-items: center; border-radius: 6px; border: 1px solid transparent; padding: 2px 8px; font-size: 12px; line-height: 16px; font-weight: 500; white-space: nowrap; } .ds-badge-success { background: #ecfdf5; color: #047857; } .ds-badge-muted { background: #f4f4f5; color: #71717a; }"
     }
   ],
   "narrative": {
-    "northStar": "The Gate Board",
-    "overview": "The dashboard is an airport departure board for a team's Google Meet calls. Everything is ordered by time. Paper-white panels sit on a grey concourse floor, edged with a single 1px ink line. Times, labels, status words and controls are set in B612 Mono, the typeface designed for Airbus cockpit displays, in uppercase with wide tracking; meeting titles and explanations are set in the operating system's own sans so they read as ordinary text. There are no cards, no stat tiles, no hero metric and no traffic-light colours.\n\nOne colour carries all the meaning: the yellow fill #FFD400 with black type. It appears only when a person has to do something (NOT READY, FAILED, NO BOT WAS SENT, CHECK) and stays until the thing is dealt with. \"OK\", \"DELIVERED\" and \"WILL RECORD\" are plain ink type; a good state does not need a colour. The board is read in the thirty seconds before a call, so density is high and calm: ruled rows, fixed columns, tabular numerals, and a single authored motion (the lit fill fading in once over 600ms).\n\nThe world is Operate mode. It accepts the system sans for titles and body on purpose, keeps motion to state changes, and makes every control a plain rectangle. The direction contract placed the wordmark and the person's email inside the status strip; the build moved them to a 56px top bar with the Meetings and Health links, and the strip now carries only the verdict, the last recording and the next meeting. The build is the record.",
+    "northStar": "The Category Standard",
+    "overview": "This is a SaaS dashboard in the shadcn/ui zinc idiom, played straight. A white sidebar panel, a zinc-50 page field, white cards with a 1px zinc border and a 1px shadow, Inter at 14px, badges and switches and outline buttons. It refuses nothing the category does and it refuses invention: no themed world, no display face, no signature interaction, no memorable moment by design. The page is used for thirty seconds before a call and should disappear into the task.\n\nShivam chose this after seeing a themed direction built (\"the design is too much. make it look like a saas dashboard using shadcn components\"), and PRODUCT.md records it as a standing preference: familiar over expressive, every time. The whole system is therefore one neutral ramp (zinc) carrying every surface and every piece of text, with four status hues that appear only where the recorder's state is being reported: emerald, red, amber and zinc on badges, dots and one headline.\n\nDensity is the shadcn default: 24px card padding, 16px table cells, 36px controls. Tables live inside cards on laptops and become stacked rows on phones. Nothing moves except a 150ms colour change on hover and the switch thumb sliding.",
     "keyCharacteristics": [
-      "Time orders everything; rows are sorted by departure and arrivals by date.",
-      "One alert colour, used as a fill, held until a person acts; no green, no red.",
-      "Two faces with fixed jobs: B612 Mono for instrument text, system sans for prose.",
-      "Paper panels with a 1px ink edge and one soft shadow; row dividers are a lighter 1px rule.",
-      "Columns never move; narrow screens drop whole columns and reflow rows as whole cells.",
-      "Controls are rectangles with 2px corners; forms end in a perforated boarding-pass stub."
+      "shadcn/ui zinc theme compiled once from Tailwind into a committed stylesheet; no runtime framework",
+      "One typeface (Inter 400 to 700) at a four-step ramp: 24, 18, 16, 14, with 12 for metadata",
+      "White cards on a zinc-50 field, separated by 1px zinc-200 borders and a 1px shadow",
+      "Status is a badge with a word in it; colour is never the only carrier",
+      "Tables on screens 768px and wider, stacked rows below that",
+      "Sidebar pinned on the left, collapsible to a 56px rail, remembered per browser"
     ],
     "rules": [
-      {
-        "name": "The One Lamp Rule",
-        "body": "#FFD400 is the only colour that is not grey or black, and it is always a fill with black type. It is lit only for a state a person must act on, and it holds until that state is gone. A good state is plain ink type. Never add a green, a red, or a second yellow.",
-        "section": "colors"
-      },
-      {
-        "name": "The Two Lines Rule",
-        "body": "The system draws exactly two kinds of line: a 1px ink line for structure (panel edge, panel head, column header, top bar, strip cell divider, input border) and a 1px #D9DBDE line between rows. A dashed 1px ink line is the one exception and it means \"tear here\" on a boarding-pass stub.",
-        "section": "colors"
-      },
-      {
-        "name": "The Instrument Face Rule",
-        "body": "If a string is a time, a count, a label, a status word, a control label or a panel title, it is B612 Mono, uppercase, tracked between 0.06em and 0.14em. If it is a meeting title, a reason or a sentence, it is the system sans, sentence case, untracked. Mono prose appears only inside inputs and in the per-row detail lines of a health check.",
-        "section": "typography"
-      },
-      {
-        "name": "The Tracking Ladder Rule",
-        "body": "Tracking grows with weight and role: 0.06em small links, 0.08em labels and status words, 0.1em controls and nav, 0.12em panel titles, 0.14em the wordmark. Body text is never tracked.",
-        "section": "typography"
-      },
-      {
-        "name": "The Whole Cell Rule",
-        "body": "Columns never shift or shrink text to fit. A narrower screen drops an entire column by priority (People first, then the header row) and reflows each row as whole cells in a grid. Nothing is truncated with an ellipsis.",
-        "section": "layout"
-      },
-      {
-        "name": "The Flat Board Rule",
-        "body": "One shadow, applied to every panel, never to a control, never changed by state. If an element needs to stand out, it gets the lit fill or a 1px ink line, not more shadow.",
-        "section": "elevation"
-      }
+      { "name": "The Four-Tone Rule", "body": "Emerald means it worked or will work; red means it failed or cannot work; amber means a person should look; zinc means off or still going. A state gets one of these four and nothing else, and the mapping does not change between pages.", "section": "colors" },
+      { "name": "The Badge Carries the Word Rule", "body": "Status colour appears only inside a badge, a 8px dot, or the Recorder card's headline, and the badge always contains the word. No row, cell, or button is coloured to signal state.", "section": "colors" },
+      { "name": "The One Filled Button Rule", "body": "Ink-filled buttons are for the action that submits a form; everything else is an outline button. A card has at most one filled button.", "section": "colors" },
+      { "name": "The One Face Rule", "body": "Inter for everything. Do not introduce a display, serif or monospace face for titles, numbers or status.", "section": "typography" },
+      { "name": "The Numbers Line Up Rule", "body": "`tnum` is on for the whole body, so times, dates and counts sit in columns without extra markup.", "section": "typography" },
+      { "name": "The Hairline Rule", "body": "A surface is defined by its 1px zinc-200 border, not its shadow. If a border is missing, the shadow alone is not enough.", "section": "elevation" },
+      { "name": "The Flat Hover Rule", "body": "Hover and active states change colour (muted fill, ink text) and never lift, scale or move.", "section": "elevation" }
     ],
     "dos": [
-      "**Do** set every time, count, label, status word, control label and panel title in B612 Mono, uppercase, tracked 0.06em to 0.14em (the Instrument Face Rule).",
-      "**Do** keep meeting titles, reasons and helper copy in the system sans at 15px or 13px, sentence case, untracked.",
-      "**Do** use #FFD400 only as a solid fill with #0B0D10 type, only for a state a person must act on, and keep it lit until that state is resolved (the One Lamp Rule).",
-      "**Do** give every panel the same 1px ink edge, 2px corners and `0 2px 8px rgba(11,13,16,.08)` shadow, and nothing else a shadow.",
-      "**Do** separate rows with a 1px #D9DBDE line and structure with a 1px #0B0D10 line (the Two Lines Rule).",
-      "**Do** put a sentence-case reason under every status word that is not self-explanatory (\"no Google Meet link\", \"bot scheduled\").",
-      "**Do** fade a newly lit fill in once over 600ms with `cubic-bezier(.19,1,.22,1)`, and give controls 150ms state transitions; honour `prefers-reduced-motion` by removing the fade.",
-      "**Do** drop whole columns by priority (People at 820px, the header row at 560px) and reflow rows as whole cells.",
-      "**Do** end a form panel in a boarding-pass stub holding the single submit button.",
-      "**Do** use tabular numerals everywhere and keep times in the first column of a board."
+      "Do put every new surface in a white 8px card with a 1px zinc-200 border and the rest shadow, on the zinc-50 field.",
+      "Do report state as a badge with a word, in one of the four tones (emerald, red, amber, zinc), with the reason in 12px muted text beside it.",
+      "Do use outline buttons by default and reserve the ink-filled button for the one action that submits a form.",
+      "Do keep tables for 768px and up and provide a stacked `divide-y` row version for phones with the same data.",
+      "Do inline lucide outline icons as SVG at 16px (14px in small buttons) with `stroke-width=\"2\"` and `aria-hidden=\"true\"`.",
+      "Do make every control work as a plain HTML form; the only script is the sidebar's one-line collapse toggle.",
+      "Do keep the type ramp to 24 / 18 / 16 / 14 / 12 in Inter 400 to 600."
     ],
     "donts": [
-      "**Don't** add green, red, or any second colour for status. A good state is plain ink type.",
-      "**Don't** use #FFD400 as text, border, icon colour or a tint; it is a fill with black type or nothing.",
-      "**Don't** uppercase or track the system sans, and don't set body prose in the mono face.",
-      "**Don't** build cards, stat tiles, pills with rounded ends or a hero metric; the status strip and the boards are the whole vocabulary.",
-      "**Don't** add hover highlights, zebra stripes or row shadows to a board.",
-      "**Don't** change elevation on hover or focus, or add a second shadow value.",
-      "**Don't** animate anything on page load; the only authored motion is the lit fill's one-time fade and the 150ms control transitions.",
-      "**Don't** truncate text with an ellipsis or let a column shrink its type; drop the column instead.",
-      "**Don't** use a radius larger than 2px on anything that is not the live dot or a stub notch.",
-      "**Don't** introduce an icon beyond the 10px external-link arrow; states are words, not glyphs."
+      "Don't introduce a second typeface, a themed world, or a \"memorable moment\"; the standing brand commitment is the shadcn/ui dashboard idiom, played straight.",
+      "Don't colour a row, cell, button or heading to signal status; the Recorder card headline and the Health verdict are the only coloured text, and both sit next to a dot or icon that carries the same state.",
+      "Don't use a shadow larger than `0 1px 2px 0 rgba(0,0,0,.05)` on anything but the switch thumb, and don't lift elements on hover.",
+      "Don't animate anything beyond 150ms colour transitions and the switch thumb's 150ms slide; no pulsing dots, no entrance motion.",
+      "Don't use uppercase or wide tracking outside the table group row.",
+      "Don't use solid status fills (emerald-500, red-500) for anything larger than an 8px dot."
     ]
   }
 }
