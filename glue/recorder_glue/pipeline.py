@@ -161,6 +161,56 @@ def notes_as_text(title: str, date: str, people: list[dict[str, str]], notes_md:
     return "\n".join(lines)
 
 
+def first_names(people: list[dict[str, str]], limit: int = 4) -> str:
+    """'Shivam' / 'Shivam and Sanglap' / 'Shivam, Sanglap and Trisha' / 'team' when there are many or none."""
+    names = [((p.get("name") or pretty_name(p["email"])).split(" ")[0]) for p in people]
+    names = [n for n in names if n]
+    if not names or len(names) > limit:
+        return "team"
+    if len(names) == 1:
+        return names[0]
+    return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def notes_email(title: str, date: str, people: list[dict[str, str]], notes_md: str, meeting_url: str = "", logo_cid: str = "hiredue-logo") -> tuple[str, str]:
+    """(html, text) for the notes email. Structured, inline styles only (mail clients), the HireDue wordmark referenced by Content-ID. No recording link and no Doc link by design."""
+    sec = notes_sections(notes_md)
+    hello = first_names(people)
+    attendees = ", ".join(p.get("name") or pretty_name(p["email"]) for p in people) or "see the invite"
+
+    def items(key: str) -> list[str]:
+        body = bullet_lines(sec.get(key, ""))
+        return [] if body == "(none)" else body.splitlines()
+
+    sections = [("Notes", items("summary")), ("Decisions", items("decisions")), ("Action items", items("action items")), ("Open questions", items("open questions"))]
+    e = html.escape
+    blocks = []
+    for heading, rows in sections:
+        if not rows:
+            continue
+        lis = "".join(f'<li style="margin:0 0 6px 0;line-height:1.5">{e(r)}</li>' for r in rows)
+        blocks.append(f'<h3 style="margin:22px 0 8px 0;font-size:13px;letter-spacing:.04em;text-transform:uppercase;color:#71717a">{e(heading)}</h3><ul style="margin:0;padding-left:20px;color:#18181b;font-size:15px">{lis}</ul>')
+    if not blocks:
+        blocks.append('<p style="margin:16px 0 0 0;color:#52525b">Nothing substantive was said in this meeting.</p>')
+    meet = f'<tr><td style="padding:4px 0;color:#71717a;width:110px">Meet link</td><td style="padding:4px 0"><a href="{e(meeting_url)}" style="color:#2563eb">{e(meeting_url)}</a></td></tr>' if meeting_url else ""
+    html_body = f"""<!doctype html><html><body style="margin:0;padding:0;background:#f4f4f5;font-family:Inter,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:#18181b">
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background:#f4f4f5;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="600" cellspacing="0" cellpadding="0" style="max-width:600px;width:100%;background:#ffffff;border:1px solid #e4e4e7;border-radius:8px">
+<tr><td style="padding:24px 32px 8px 32px"><img src="cid:{logo_cid}" alt="HireDue" width="120" style="display:block;width:120px;height:auto"></td></tr>
+<tr><td style="padding:8px 32px 0 32px"><p style="margin:0;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#71717a">Meeting notes</p><h1 style="margin:6px 0 0 0;font-size:22px;line-height:1.3;font-weight:600">{e(title)}</h1></td></tr>
+<tr><td style="padding:16px 32px 0 32px"><table role="presentation" cellspacing="0" cellpadding="0" style="font-size:14px;color:#18181b"><tr><td style="padding:4px 0;color:#71717a;width:110px">Date</td><td style="padding:4px 0">{e(date_label(date))}</td></tr><tr><td style="padding:4px 0;color:#71717a;width:110px;vertical-align:top">Attendees</td><td style="padding:4px 0">{e(attendees)}</td></tr>{meet}</table></td></tr>
+<tr><td style="padding:20px 32px 0 32px;font-size:15px;line-height:1.5"><p style="margin:0">Hi {e(hello)},</p><p style="margin:10px 0 0 0;color:#3f3f46">Here are the notes from <strong>{e(title)}</strong>.</p>{''.join(blocks)}</td></tr>
+<tr><td style="padding:28px 32px 24px 32px;font-size:14px;line-height:1.5;color:#3f3f46"><p style="margin:0">Regards,<br><strong style="color:#18181b">HireDue Meeting Recorder</strong></p></td></tr>
+<tr><td style="padding:14px 32px;border-top:1px solid #e4e4e7;font-size:12px;color:#a1a1aa">Sent by the HireDue meeting recorder to the people on the invite. Reply to this email if something looks wrong.</td></tr>
+</table></td></tr></table></body></html>"""
+    text_lines = [f"Hi {hello},", "", f"Here are the notes from {title}.", "", f"Date: {date_label(date)}", f"Attendees: {attendees}"] + ([f"Meet link: {meeting_url}"] if meeting_url else []) + [""]
+    for heading, rows in sections:
+        if rows:
+            text_lines += [heading.upper(), *(f"- {r}" for r in rows), ""]
+    text_lines += ["Regards,", "HireDue Meeting Recorder"]
+    return html_body, "\n".join(text_lines)
+
+
 def build_email_html(title: str, summary_md: str, doc_link: str, youtube_url: str) -> str:
     return (
         f"<p>Notes for <b>{html.escape(title)}</b> are ready.</p>"

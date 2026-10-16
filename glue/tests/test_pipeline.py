@@ -5,7 +5,7 @@ import pytest
 
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
-from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, human_attendees, notes_as_text, notes_sections, plain_bullets
+from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, first_names, human_attendees, notes_as_text, notes_email, notes_sections, plain_bullets
 
 
 def settings(tmp, send_email=False):
@@ -221,3 +221,13 @@ def test_notes_as_text_reads_as_an_email():
     body = notes_as_text("Sync", "2026-10-16", [{"email": "a@hiredue.com", "name": "A"}], "## Summary\n- one\n## Decisions\n- (none)\n## Action items\n- A: ship, Fri\n## Open questions\n- why", "https://docs/d", "https://youtu.be/v", "https://meet.google.com/x")
     assert body.startswith("Sync\n16th Oct 2026, Fri\nAttendees: A\n\nNOTES\n- one\n\nDECISIONS\n- (none)\n\nOPEN QUESTIONS\n- why\n\nACTION ITEMS\n- A: ship, Fri\n\nMeet: https://meet.google.com/x\nFull notes and transcript: https://docs/d\nRecording: https://youtu.be/v")
     assert "<" not in body
+
+
+def test_notes_email_is_structured_without_recording_or_doc_links():
+    people = [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]
+    html_body, text = notes_email("GTM sync", "2026-10-16", people, "## Summary\n- 93% of revenue is recruiters\n## Decisions\n- (none)\n## Action items\n- Shivam: reach out to creators, Fri\n## Open questions\n- (none)", "https://meet.google.com/x")
+    assert "Hi Shivam and Sanglap," in html_body and "cid:hiredue-logo" in html_body and "GTM sync" in html_body and "16th Oct 2026, Fri" in html_body
+    assert "93% of revenue" in html_body and "reach out to creators" in html_body and "Decisions" not in html_body and "Open questions" not in html_body
+    assert "youtu" not in html_body and "docs.google" not in html_body and "HireDue Meeting Recorder" in html_body
+    assert text.startswith("Hi Shivam and Sanglap,") and "ACTION ITEMS\n- Shivam: reach out to creators, Fri" in text
+    assert first_names([]) == "team" and first_names([{"email": "a.b@hiredue.com"}]) == "A" and first_names([{"email": f"p{i}@x.com", "name": f"P{i}"} for i in range(5)]) == "team"

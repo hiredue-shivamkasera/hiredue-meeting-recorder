@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import os
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -248,6 +249,31 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
+    def send_rich_email(self, sender: str, sender_name: str, to: list[str], subject: str, html: str, text: str, inline_images: dict[str, str] | None = None) -> None:
+        """multipart/alternative (text + html) wrapped in multipart/related so images referenced by cid: render inline. inline_images maps a Content-ID to a file path."""
+        from email.mime.image import MIMEImage
+        from email.mime.multipart import MIMEMultipart
+        from email.utils import formataddr
+
+        if not to:
+            return
+        root = MIMEMultipart("related")
+        root["To"] = ", ".join(to)
+        root["From"] = formataddr((sender_name, sender))
+        root["Subject"] = subject
+        alt = MIMEMultipart("alternative")
+        alt.attach(MIMEText(text, "plain", "utf-8"))
+        alt.attach(MIMEText(html, "html", "utf-8"))
+        root.attach(alt)
+        for cid, path in (inline_images or {}).items():
+            with open(path, "rb") as f:
+                img = MIMEImage(f.read())
+            img.add_header("Content-ID", f"<{cid}>")
+            img.add_header("Content-Disposition", "inline", filename=os.path.basename(path))
+            root.attach(img)
+        raw = base64.urlsafe_b64encode(root.as_bytes()).decode("ascii")
+        self._svc("gmail", "v1").users().messages().send(userId="me", body={"raw": raw}).execute()
+
     def send_email(self, sender: str, to: list[str], subject: str, html: str, plain: bool = False) -> None:
         """html is the body; with plain=True it is sent as text/plain instead."""
         if not to:

@@ -319,9 +319,11 @@ async def email_notes(bot_id: str, request: Request):
         if e and e not in to:
             to.append(e)
     meta = st.get("meta") or {}
-    body = pipeline_mod.notes_as_text(meta.get("title", "Meeting"), meta.get("date", ""), people, st["notes_md"], (st.get("doc") or {}).get("link", ""), f"https://youtu.be/{st['video_id']}" if st.get("video_id") else "", meta.get("meeting_url", ""))
+    title = meta.get("title", "Meeting")
+    html_body, text_body = pipeline_mod.notes_email(title, meta.get("date", ""), people, st["notes_md"], meta.get("meeting_url", ""))
+    logo = os.path.join(os.path.dirname(__file__), "assets", "hiredue-logo.png")
     try:
-        worker.google.send_email(s.email_from, to, f"Notes: {meta.get('title', 'Meeting')}", body, plain=True)
+        worker.google.send_rich_email(s.email_from, "HireDue Meeting Recorder", to, f"Meeting Notes - {title}", html_body, text_body, {"hiredue-logo": logo})
     except Exception as e:  # noqa: BLE001
         return _back(request, err=f"Could not send: {e}")
     worker.jobs.save_state(bot_id, emailed_text={"to": to, "at": datetime.now(timezone.utc).isoformat(), "by": user})
