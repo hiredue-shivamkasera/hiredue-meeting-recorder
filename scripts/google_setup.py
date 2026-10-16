@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""After the refresh tokens exist: create the Drive root folder as recorder@ and the YouTube playlist on the HireDue Team channel, and write their ids into .secrets/secrets.json. Each half is skipped when its id is already stored, and the playlist half is skipped with a hint when the YouTube token is missing.
+"""After the refresh tokens exist: create the Drive root folder as recorder@ and the YouTube playlist on the channel behind the YouTube token, and write their ids into .secrets/secrets.json. Each half is skipped when its id is already stored, and the playlist half is skipped with a hint when the YouTube token is missing.
 
 Run from the hiredue-dev directory with the glue's virtualenv:
   hiredue-meeting-recorder/glue/.venv/bin/python hiredue-meeting-recorder/scripts/google_setup.py

@@ -4,7 +4,7 @@
 1. Account token (Calendar, Drive, Gmail as recorder@hiredue.com):
      python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json
    Sign in as recorder@hiredue.com when Google asks.
-2. YouTube token (the HireDue Team brand channel):
+2. YouTube token (the channel that receives the uploads; any channel the signed-in hiredue.com account owns or manages):
      python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json --youtube
    Sign in as any owner or manager of the channel (shivam.kasera@ is the owner). Google then lists that person and, indented under them, "HireDue Team": click HireDue Team. Clicking the person gives a token with no channel, which the script reports on its last line.
 
@@ -37,7 +37,7 @@ def main() -> None:
     ap.add_argument("--client-json", required=True)
     ap.add_argument("--secrets", default=".secrets/secrets.json")
     ap.add_argument("--youtube", action="store_true", help="mint the brand channel token (YouTube scopes only) instead of the account token")
-    ap.add_argument("--expect-channel", default="HireDue Team", help="with --youtube: refuse to save a token whose channel has a different title")
+    ap.add_argument("--expect-channel", default="Shivam Kasera", help="with --youtube: refuse to save a token whose channel has a different title")
     args = ap.parse_args()
     scopes = YOUTUBE_SCOPES if args.youtube else ACCOUNT_SCOPES + YOUTUBE_SCOPES  # the account token also covers recorder@'s own channel
     key = "google_youtube_refresh_token" if args.youtube else "google_refresh_token"

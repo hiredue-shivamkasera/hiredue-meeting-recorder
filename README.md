@@ -1,6 +1,6 @@
 # hiredue-meeting-recorder
 
-Records HireDue's Google Meet calls with a self-hosted [Attendee](https://github.com/attendee-labs/attendee) bot, uploads the video to the HireDue Team YouTube channel, and writes transcript plus notes to a Google Doc in Drive.
+Records HireDue's Google Meet calls with a self-hosted [Attendee](https://github.com/attendee-labs/attendee) bot, uploads the video, unlisted, to a YouTube channel the team owns, and writes transcript plus notes to a Google Doc in Drive.
 
 The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-recorder/IMPLEMENTATION-PLAN.md` (wiki page "Meeting recorder implementation plan").
 
@@ -13,7 +13,7 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 | `glue/` | `recorder-glue`, the FastAPI service that turns Attendee webhooks into YouTube uploads, Docs and emails |
 | `scripts/render-env.sh` | Builds the three `.env` files and `.pg_password` from `.secrets/secrets.json`. Never commit the output |
 | `telemetry/` | Alloy config that ships every container's logs and the VM's CPU, memory, disk and load to `obs.hiredue.com`, plus the script that keeps its Cognito token fresh. In Grafana: Loki `{service_name="recorder-glue"}` (or any other Compose service name with the `recorder-` prefix) and Mimir `{service_name="meeting-recorder-vm"}`. Alert rules live in `hiredue-platform/stack/grafana/provisioning/alerting/alerts.yaml`, group `meeting-recorder` |
-| `scripts/google_oauth_bootstrap.py` | One-time: mints the account token for recorder@hiredue.com, and with `--youtube` the second token for the HireDue Team brand channel |
+| `scripts/google_oauth_bootstrap.py` | One-time: mints the account token for recorder@hiredue.com, and with `--youtube` the second, upload-only token for the channel that receives the videos (Shivam's channel since 2026-10-17; recorder@'s own channel was capped at 2 to 3 uploads a day while new) |
 | `scripts/connect_calendar.py` | One-time, after the bootstrap: registers recorder@'s calendar with Attendee and stores the calendar id |
 | `scripts/google_setup.py` | One-time, after the bootstrap: creates the YouTube playlist and the Drive folder and stores their ids |
 | `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
