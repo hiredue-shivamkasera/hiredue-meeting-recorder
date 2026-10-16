@@ -143,6 +143,31 @@ app = FastAPI(title="recorder-glue", lifespan=lifespan)
 app.mount("/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__), "static")), name="assets")  # /static belongs to Attendee behind the same hostname
 
 
+def _static_version() -> str:
+    """Short hash of the compiled stylesheet, appended to its URL so browsers fetch a new file after every deploy instead of reusing a cached one."""
+    import hashlib
+
+    try:
+        with open(os.path.join(os.path.dirname(__file__), "static", "app.css"), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()[:10]
+    except OSError:
+        return "0"
+
+
+STATIC_VERSION = _static_version()
+
+
+@app.middleware("http")
+async def asset_cache_headers(request: Request, call_next):
+    response = await call_next(request)
+    if request.url.path.startswith("/assets/"):
+        # Versioned URLs can be cached for a year; anything else must revalidate every time.
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.query_params.get("v") else "no-cache"
+    elif "text/html" in response.headers.get("content-type", ""):
+        response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
@@ -226,7 +251,7 @@ def _health(request: Request) -> dict[str, Any]:
 
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
-    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
