@@ -9,7 +9,7 @@ Unresolved: who else counts as admin.
 
 THESIS: A SaaS dashboard played straight: a page header, a row of summary cards, tables inside cards, outline buttons and badges. It refuses nothing the category does; it refuses invention.
 
-OWN-WORLD: shadcn/ui zinc theme (page field zinc-50, white cards, foreground zinc-950, muted zinc-100, muted-foreground zinc-500, border zinc-200, primary zinc-900 on white, destructive red-500, radius 0.5rem), Tailwind utilities compiled to one stylesheet, Inter at 14px body with tabular figures, lucide icons at 16px, 1px borders, shadow-sm on cards, inputs and switches. Status colours: emerald for ready and delivered, red for failed and not ready, amber for needs-attention, zinc for off.
+OWN-WORLD: shadcn/ui zinc theme (white content field with white bordered cards, sidebar panel zinc-50, foreground zinc-950, muted zinc-100, muted-foreground zinc-500, border zinc-200, primary zinc-900 on white, destructive red-500, radius 0.5rem), Tailwind utilities compiled to one stylesheet, Inter at 14px body with tabular figures, lucide icons at 16px, 1px borders, shadow-sm on cards, inputs and switches. Status colours: emerald for ready and delivered, red for failed and not ready, amber for needs-attention, zinc for off.
 
 STORY: The visitor reads the three cards (Recorder, Last recording, Next up), scans the Upcoming table for their meeting and its badge, uses the switch if needed, and finds past notes and video in the Recorded table with Notes, Watch and Email notes buttons.
 

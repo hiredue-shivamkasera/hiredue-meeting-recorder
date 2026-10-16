@@ -8,14 +8,14 @@
 {% if m.status == 'failed' %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" class="inline"><button class="btn btn-destructive-outline btn-sm" type="submit" title="Reruns from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}Retry</button></form>{% endif %}
 {%- endmacro %}
 {% macro recorded_rows(rows, base, icon, badge) -%}
-<thead><tr><th class="pl-6">Date</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="pr-6 text-right">Actions</th></tr></thead>
+<thead><tr><th class="pl-6">Date</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="w-[21rem] pr-6 text-right">Actions</th></tr></thead>
 <tbody>
 {% for m in rows %}<tr>
   <td class="pl-6 whitespace-nowrap text-muted-foreground">{{ m.date_label }}</td>
   <td><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.attended or m.people }}</div>{% if m.emailed %}<div class="mt-0.5 text-xs text-muted-foreground">Emailed to {{ m.emailed.to|length }} {{ 'person' if m.emailed.to|length == 1 else 'people' }}</div>{% endif %}</td>
   <td class="hidden lg:table-cell text-muted-foreground">{{ m.attended or m.people }}</td>
   <td><div class="flex flex-col items-start gap-1">{{ status_badge(m, badge) }}{% if m.status == 'failed' %}<span class="max-w-xs text-xs text-muted-foreground">{{ m.error }}</span>{% endif %}</div></td>
-  <td class="pr-6"><div class="flex flex-wrap justify-end gap-2">{{ actions(m, base, icon) }}</div></td>
+  <td class="pr-6 whitespace-nowrap"><div class="flex justify-end gap-2">{{ actions(m, base, icon) }}</div></td>
 </tr>{% endfor %}
 </tbody>
 {%- endmacro %}

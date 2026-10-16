@@ -22,9 +22,10 @@ def _ist(iso: str | None) -> datetime | None:
 
 
 def _short_date(ymd: str) -> str:
-    """2026-10-16 -> 16 Oct 2026."""
+    """2026-10-16 -> Fri 16 Oct 2026, the same shape the upcoming rows use."""
     try:
-        return datetime.strptime(ymd, "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+        d = datetime.strptime(ymd, "%Y-%m-%d")
+        return f"{d.strftime('%a')} {d.day} {d.strftime('%b %Y')}"
     except ValueError:
         return ymd
 

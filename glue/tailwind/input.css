@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer base { body { @apply bg-zinc-50 text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-zinc-900 text-white; } }
+@layer base { body { @apply bg-background text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-zinc-900 text-white; } }
   @layer components {
     .card { @apply rounded-lg border border-border bg-card text-card-foreground shadow-sm; }
     .card-header { @apply flex flex-col space-y-1.5 p-6; } .card-title { @apply text-base font-semibold leading-none tracking-tight; } .card-desc { @apply text-sm text-muted-foreground; } .card-content { @apply p-6 pt-0; }
@@ -12,13 +12,16 @@
     .input { @apply flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50; }
     .textarea { @apply flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring; }
     .label { @apply text-sm font-medium leading-none; }
-    .table { @apply w-full caption-bottom text-sm; } .table thead tr { @apply border-b; } .table th { @apply h-10 px-4 text-left align-middle font-medium text-muted-foreground; } .table tbody tr { @apply border-b transition-colors hover:bg-muted/50; } .table tbody tr:last-child { @apply border-0; } .table td { @apply p-4 align-middle; }
+    .table { @apply w-full caption-bottom text-sm; } :where(.table) thead tr { @apply border-b; } :where(.table) th { @apply h-10 px-4 text-left align-middle font-medium text-muted-foreground; } :where(.table) tbody tr { @apply border-b transition-colors hover:bg-muted/50; } :where(.table) tbody tr:last-child { @apply border-0; } :where(.table) td { @apply p-4 align-middle; } :where(.table) tr.group-row td { @apply bg-muted/60 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground; }
     .switch { @apply inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2; } .switch-thumb { @apply pointer-events-none block h-4 w-4 rounded-full bg-background shadow-lg ring-0 transition-transform; }
     .switch[data-state=checked] { @apply bg-primary; } .switch[data-state=checked] .switch-thumb { @apply translate-x-4; } .switch[data-state=unchecked] { @apply bg-input; } .switch[data-state=unchecked] .switch-thumb { @apply translate-x-0; }
     .alert { @apply relative w-full rounded-lg border px-4 py-3 text-sm flex gap-3 items-start bg-background; } .alert-bad { @apply border-red-200 text-red-700; }
     .nav-link { @apply text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .nav-link.active { @apply text-foreground; }
     .dot { @apply inline-block h-2 w-2 rounded-full; }
     .side-link { @apply flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground; } .side-link.active { @apply bg-accent text-accent-foreground; }
+    .sidebar { @apply w-60 bg-zinc-50; transition: width .15s ease; }
+    html[data-sidebar=collapsed] .sidebar { @apply w-14; } html[data-sidebar=collapsed] .sidebar .label { @apply hidden; } html[data-sidebar=collapsed] .sidebar .side-link { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar .chev { @apply rotate-180; } html[data-sidebar=collapsed] .sidebar .collapse-btn { @apply ml-0; } html[data-sidebar=collapsed] .sidebar .health-dot-mini { @apply block; }
+    html[data-sidebar=collapsed] .sidebar > div:first-child { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar > div:first-child a { @apply hidden; }
     .select { @apply flex h-9 w-full items-center rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring; }
     .rowcard { @apply rounded-lg border p-4; }
   }
