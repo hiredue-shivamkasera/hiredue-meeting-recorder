@@ -55,6 +55,16 @@ class GoogleClients:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
 
+    def set_video_description(self, video_id: str, description: str) -> None:
+        """videos.update replaces the whole snippet, so title and category are read back first."""
+        yt = self._svc("youtube", "v3")
+        items = yt.videos().list(part="snippet", id=video_id).execute().get("items", [])
+        if not items:
+            raise RuntimeError(f"video {video_id} not found")
+        snippet = items[0]["snippet"]
+        body = {"id": video_id, "snippet": {"title": snippet["title"], "categoryId": snippet.get("categoryId", "22"), "description": description[:5000]}}
+        yt.videos().update(part="snippet", body=body).execute()
+
     def video_status(self, video_id: str) -> dict[str, str] | None:
         """None when YouTube no longer lists the video (deleted or removed), else upload, processing and rejection fields."""
         items = self._svc("youtube", "v3").videos().list(part="status,processingDetails", id=video_id).execute().get("items", [])

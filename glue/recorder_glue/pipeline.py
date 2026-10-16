@@ -228,6 +228,11 @@ class RecordingPipeline:
                     self.google.link_text(doc["id"], url, url)
             st = self.jobs.save_state(bot_id, doc=doc)
 
+        if "video_described" not in st:
+            # The Doc link goes into the YouTube description, so the notes are one click from the video as well as the other way round.
+            self.google.set_video_description(st["video_id"], f"Notes and transcript: {st['doc']['link']}\n\nRecorded by the HireDue meeting recorder on {date}.")
+            st = self.jobs.save_state(bot_id, video_described=True)
+
         if "shared" not in st:
             # Colleagues who were invited can edit; outside guests can read. The founders group holds the whole folder tree, so it is not repeated per file.
             shared = []

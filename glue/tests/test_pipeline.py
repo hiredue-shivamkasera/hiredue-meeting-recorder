@@ -52,6 +52,7 @@ class FakeGoogle:
         self.shares = []
         self.filled = []
         self.links = []
+        self.descriptions = []
         self.fail_upload_once = fail_upload_once
 
     def video_status(self, video_id):
@@ -63,6 +64,9 @@ class FakeGoogle:
             raise RuntimeError("youtube down")
         self.uploads.append((os.path.basename(path), title, privacy))
         return "vid123"
+
+    def set_video_description(self, video_id, description):
+        self.descriptions.append((video_id, description))
 
     def share_with_user(self, file_id, email, role):
         self.shares.append((file_id, email, role))
@@ -115,6 +119,7 @@ def test_pipeline_runs_every_step_once(tmp_path):
     assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello" and values["RECORDING"] == "https://youtu.be/vid123"
     assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
+    assert g.descriptions == [("vid123", "Notes and transcript: https://docs.google.com/document/d/doc1\n\nRecorded by the HireDue meeting recorder on 2026-10-20.")]
     assert g.emails == []  # SEND_EMAIL is off by default
     assert att.deleted == []  # recordings are kept unless DELETE_ATTENDEE_DATA=true
     assert JobStore(s.db_path).get("bot_1")["status"] == "done"
