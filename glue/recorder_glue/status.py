@@ -1,0 +1,153 @@
+"""One page that answers "will the recorder work for the next meeting?" by exercising every dependency for real: Attendee's API and containers, the calendar connection, Google (Drive, Docs template, YouTube channel), the transcription and notes models, disk space, and the bots scheduled for the next 24 hours. Served at /status, behind Cloudflare Access."""
+from __future__ import annotations
+
+import concurrent.futures
+import html
+import shutil
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable
+
+import httpx
+
+CheckFn = Callable[[], dict[str, Any]]
+IST = timezone(timedelta(hours=5, minutes=30))
+CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk")
+EXPECTED_CONTAINERS = ("attendee-app", "attendee-worker", "attendee-scheduler", "postgres", "redis", "caddy")
+
+
+def ok(detail: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": True, "detail": detail, **extra}
+
+
+def fail(detail: str, **extra: Any) -> dict[str, Any]:
+    return {"ok": False, "detail": detail, **extra}
+
+
+def docker_containers(socket_path: str) -> list[dict[str, str]]:
+    """Name, state and uptime of every container on the VM, read over the Docker socket."""
+    with httpx.Client(transport=httpx.HTTPTransport(uds=socket_path), base_url="http://docker", timeout=10) as c:
+        rows = c.get("/containers/json", params={"all": "true"}).json()
+    return [{"name": (r.get("Names") or ["?"])[0].lstrip("/"), "state": r.get("State", ""), "status": r.get("Status", "")} for r in rows]
+
+
+def check_containers(containers: list[dict[str, str]]) -> dict[str, Any]:
+    missing = []
+    for want in EXPECTED_CONTAINERS:
+        match = [c for c in containers if want in c["name"]]
+        if not match or match[0]["state"] != "running":
+            missing.append(f"{want}: {match[0]['status'] if match else 'not found'}")
+    if missing:
+        return fail("not running: " + "; ".join(missing))
+    worker = next(c for c in containers if "attendee-worker" in c["name"])
+    return ok(f"all {len(EXPECTED_CONTAINERS)} containers running, worker {worker['status'].lower()}")
+
+
+def check_calendar(cal: dict[str, Any]) -> dict[str, Any]:
+    state = cal.get("state")
+    synced = cal.get("last_successful_sync_at") or "never"
+    if state != "connected":
+        return fail(f"state {state}, failure: {cal.get('connection_failure_data')}")
+    return ok(f"connected, last sync {synced}")
+
+
+def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datetime) -> dict[str, Any]:
+    """Every meeting in the next 24 hours that the recorder was invited to, and whether a bot is lined up for it."""
+    rows = []
+    problems = 0
+    for ev in events:
+        try:
+            start = datetime.fromisoformat(ev.get("start_time", "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if not (now - timedelta(hours=1) <= start <= now + timedelta(hours=24)) or ev.get("is_deleted"):
+            continue
+        invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or [])
+        bots = [b.get("state") for b in ev.get("bots") or []]
+        live = [s for s in bots if s in ("scheduled", "staged", "joining", "joined_not_recording", "joined_recording", "waiting_room")]
+        if not invited:
+            continue
+        if live:
+            status = "bot " + live[0]
+        elif start <= now:
+            status = "finished" if bots else "no bot was sent"
+        elif not ev.get("meeting_url"):
+            status = "no bot (no Meet link)"
+        else:
+            status = "NO BOT"
+            problems += 1
+        rows.append(f"{start.astimezone(IST).strftime('%d %b %H:%M')} {ev.get('name') or '(untitled)'}: {status}")
+    if not rows:
+        return ok("no meetings with the recorder invited in the next 24 hours", rows=[])
+    return (fail if problems else ok)(f"{len(rows)} meeting(s); {problems} without a bot", rows=rows)
+
+
+def check_models(models: list[str], transcription_model: str, notes_model: str) -> dict[str, Any]:
+    missing = [m for m in (transcription_model, notes_model) if m not in models]
+    if missing:
+        return fail(f"ai.hiredue.com does not offer {', '.join(missing)} to this key")
+    return ok(f"{transcription_model} and {notes_model} available")
+
+
+def check_disk(path: str, min_free_gb: float = 5.0) -> dict[str, Any]:
+    u = shutil.disk_usage(path)
+    free_gb = u.free / 1e9
+    return (ok if free_gb >= min_free_gb else fail)(f"{free_gb:.1f} GB free of {u.total / 1e9:.0f} GB")
+
+
+def check_recent_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any]:
+    rows = []
+    failed = 0
+    for j in jobs[:5]:
+        title = (j.get("state") or {}).get("meta", {}).get("title", j.get("bot_id"))
+        rows.append(f"{j.get('status')}: {title}" + (f" ({j.get('last_error')[:80]})" if j.get("last_error") else ""))
+        failed += j.get("status") == "failed"
+    return (fail if failed else ok)(f"{failed} failed among the last {len(rows)}", rows=rows)
+
+
+def run_checks(deps: dict[str, CheckFn], timeout: float = 25.0) -> dict[str, dict[str, Any]]:
+    """Runs every check in parallel; a check that raises or hangs becomes a failure with the reason."""
+    out: dict[str, dict[str, Any]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(deps) or 1) as pool:
+        futures = {name: pool.submit(fn) for name, fn in deps.items()}
+        for name, fut in futures.items():
+            try:
+                out[name] = fut.result(timeout=timeout)
+            except concurrent.futures.TimeoutError:
+                out[name] = fail(f"no answer within {timeout:.0f}s")
+            except Exception as e:  # noqa: BLE001
+                out[name] = fail(f"{type(e).__name__}: {str(e)[:200]}")
+    return out
+
+
+def summarize(checks: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any]:
+    critical_failed = [n for n in CRITICAL if n in checks and not checks[n]["ok"]]
+    warnings = [n for n, c in checks.items() if not c["ok"] and n not in CRITICAL]
+    return {"ready": not critical_failed, "verdict": "READY" if not critical_failed else "NOT READY: " + ", ".join(critical_failed), "warnings": warnings, "checked_at": now.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": checks}
+
+
+LABELS = {
+    "attendee_api": "Attendee API (bot platform)",
+    "attendee_containers": "Attendee containers on the VM",
+    "calendar": "recorder@ calendar connection",
+    "upcoming": "Meetings in the next 24 hours",
+    "google": "Google: Drive folder, Doc template, YouTube channel",
+    "ai_models": "Transcription and notes models",
+    "disk": "VM disk",
+    "recent_jobs": "Recent recordings",
+    "recording_now": "Recording right now",
+}
+
+
+def render_html(summary: dict[str, Any]) -> str:
+    colour = "#1a7f37" if summary["ready"] else "#b42318"
+    rows = []
+    for name, c in summary["checks"].items():
+        mark = "✔" if c["ok"] else ("⚠" if name not in CRITICAL else "✘")
+        tone = "#1a7f37" if c["ok"] else ("#9a6700" if name not in CRITICAL else "#b42318")
+        sub = "".join(f"<div class='sub'>{html.escape(r)}</div>" for r in c.get("rows") or [])
+        rows.append(f"<tr><td style='color:{tone};font-size:20px'>{mark}</td><td><b>{html.escape(LABELS.get(name, name))}</b><div>{html.escape(c['detail'])}</div>{sub}</td></tr>")
+    return f"""<!doctype html><html><head><meta charset='utf-8'><meta http-equiv='refresh' content='60'><title>Meeting recorder status</title>
+<style>body{{font-family:Arial,sans-serif;max-width:860px;margin:32px auto;padding:0 16px;color:#111}}h1{{font-size:22px}} .verdict{{font-size:28px;font-weight:bold;color:{colour}}} table{{border-collapse:collapse;width:100%}} td{{padding:10px 8px;border-top:1px solid #ddd;vertical-align:top}} .sub{{color:#555;font-size:14px;margin-top:2px}} .meta{{color:#666;font-size:13px}}</style></head>
+<body><h1>Meeting recorder</h1><div class='verdict'>{html.escape(summary['verdict'])}</div><div class='meta'>Checked {html.escape(summary['checked_at'])}. Every line is a live check, not a cached value. Page refreshes every minute.</div>
+<table>{''.join(rows)}</table>
+<p class='meta'>A meeting is recorded when recorder@hiredue.com is on the invite, the invite has a Google Meet link, and the title does not contain [no-rec]. The bot joins at the start time and waits up to 20 minutes for the first person.</p></body></html>"""

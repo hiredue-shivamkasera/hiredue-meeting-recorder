@@ -23,6 +23,29 @@ class AttendeeClient:
             yield from body.get("results", [])
             url = body.get("next")
 
+    def ping(self) -> str:
+        r = self._http.get("/bots", params={"limit": 1})
+        r.raise_for_status()
+        return f"HTTP {r.status_code}"
+
+    def calendar(self, calendar_id: str) -> dict[str, Any]:
+        r = self._http.get(f"/calendars/{calendar_id}")
+        r.raise_for_status()
+        return r.json()
+
+    def active_bots(self) -> list[dict[str, Any]]:
+        """Bots that are in a call or about to be: anything not finished."""
+        out = []
+        url: str | None = "/bots"
+        while url:
+            r = self._http.get(url)
+            r.raise_for_status()
+            body = r.json()
+            out.extend(b for b in body.get("results", []) if b.get("state") not in ("ended", "fatal_error", "data_deleted"))
+            nxt = body.get("next")
+            url = nxt.split("/api/v1", 1)[1] if nxt and "/api/v1" in nxt else None
+        return out
+
     def participant_events(self, bot_id: str) -> list[dict[str, Any]]:
         """Every join/leave Meet reported for this bot, oldest first; empty if Attendee has nothing."""
         out: list[dict[str, Any]] = []

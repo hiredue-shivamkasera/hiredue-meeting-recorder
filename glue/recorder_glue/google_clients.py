@@ -55,6 +55,15 @@ class GoogleClients:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
 
+    def probe(self, root_folder_id: str, template_id: str) -> str:
+        """Touches Drive, Docs and YouTube with the real tokens; raises on the first thing that is broken."""
+        folder = self._svc("drive", "v3").files().get(fileId=root_folder_id, fields="name", supportsAllDrives=True).execute()["name"]
+        tabs = self._svc("docs", "v1").documents().get(documentId=template_id, includeTabsContent=False).execute()
+        channels = self._svc("youtube", "v3").channels().list(part="snippet", mine=True).execute().get("items", [])
+        if not channels:
+            raise RuntimeError("YouTube token has no channel")
+        return f"Drive folder '{folder}', template '{tabs.get('title')}', channel '{channels[0]['snippet']['title']}'"
+
     def set_video_description(self, video_id: str, description: str) -> None:
         """videos.update replaces the whole snippet, so title and category are read back first."""
         yt = self._svc("youtube", "v3")

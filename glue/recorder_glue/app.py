@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import queue
 import threading
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+import httpx
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
 from . import signature
 from .attendee import AttendeeClient
@@ -18,6 +21,7 @@ from .config import Settings
 from .google_clients import GoogleClients
 from .jobs import JobStore
 from .pipeline import RecordingPipeline
+from . import status as status_mod
 
 class _JsonFormatter(logging.Formatter):
     """One JSON object per line so Loki's json parser can filter on level and logger."""
@@ -175,6 +179,40 @@ def reprocess(bot_id: str, request: Request) -> dict[str, str]:
 def sync_now(request: Request) -> dict[str, str]:
     request.app.state.worker.enqueue("sync")
     return {"status": "queued"}
+
+
+@app.get("/status")
+def status(request: Request):
+    """Live pre-meeting check. HTML for a browser, JSON for everything else."""
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    now = datetime.now(timezone.utc)
+
+    def models() -> list[str]:
+        r = httpx.get(f"{s.litellm_base_url}/models", headers={"Authorization": f"Bearer {s.litellm_api_key}"}, timeout=15)
+        r.raise_for_status()
+        return [m.get("id", "") for m in r.json().get("data", [])]
+
+    def recording_now() -> dict[str, Any]:
+        bots = worker.attendee.active_bots()
+        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {b.get('state')}" for b in bots]
+        return status_mod.ok(f"{len(live)} bot(s) active", rows=live)
+
+    deps: dict[str, status_mod.CheckFn] = {
+        "attendee_api": lambda: status_mod.ok(worker.attendee.ping()),
+        "attendee_containers": lambda: status_mod.check_containers(status_mod.docker_containers(s.docker_socket)),
+        "calendar": lambda: status_mod.check_calendar(worker.attendee.calendar(s.attendee_calendar_id)),
+        "upcoming": lambda: status_mod.check_upcoming(list(worker.attendee.calendar_events(s.attendee_calendar_id)), s.recorder_email, now),
+        "google": lambda: status_mod.ok(worker.google.probe(s.drive_root_folder_id, s.doc_template_id)),
+        "ai_models": lambda: status_mod.check_models(models(), s.transcription_model, s.notes_model),
+        "disk": lambda: status_mod.check_disk(s.work_dir if os.path.exists(s.work_dir) else "/"),
+        "recent_jobs": lambda: status_mod.check_recent_jobs(worker.jobs.recent(5)),
+        "recording_now": recording_now,
+    }
+    summary = status_mod.summarize(status_mod.run_checks(deps), now)
+    if "text/html" in request.headers.get("accept", ""):
+        return HTMLResponse(status_mod.render_html(summary))
+    return summary
 
 
 @app.get("/jobs")

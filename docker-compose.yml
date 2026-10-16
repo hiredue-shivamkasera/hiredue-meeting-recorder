@@ -92,7 +92,12 @@ services:
       ATTENDEE_BASE_URL: http://attendee-app:8000
       DB_PATH: /data/glue.sqlite3
       WORK_DIR: /data/work
-    volumes: [glue:/data]
+      DOCKER_SOCKET: /var/run/docker.sock
+    # Read-only Docker socket so /status can report whether Attendee's containers are running. The gid is the VM's docker group (getent group docker).
+    group_add: ["${DOCKER_GID:-988}"]
+    volumes:
+      - glue:/data
+      - /var/run/docker.sock:/var/run/docker.sock:ro
     expose: ["8080"]
     restart: unless-stopped
     depends_on: [attendee-app]

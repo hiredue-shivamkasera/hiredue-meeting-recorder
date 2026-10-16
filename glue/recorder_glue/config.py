@@ -36,6 +36,7 @@ class Settings:
     send_email: bool = False
     initial_wait_seconds: int = 1200
     alone_grace_seconds: int = 300
+    docker_socket: str = "/var/run/docker.sock"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -70,4 +71,5 @@ class Settings:
             send_email=e("SEND_EMAIL", "false").lower() == "true",
             initial_wait_seconds=int(e("INITIAL_WAIT_SECONDS", "1200")),
             alone_grace_seconds=int(e("ALONE_GRACE_SECONDS", "300")),
+            docker_socket=e("DOCKER_SOCKET", "/var/run/docker.sock"),
         )
