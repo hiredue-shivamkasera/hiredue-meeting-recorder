@@ -49,7 +49,7 @@ class Worker:
     @property
     def google(self) -> GoogleClients:
         if self._google is None:
-            self._google = GoogleClients(self.s.google_client_id, self.s.google_client_secret, self.s.google_refresh_token)
+            self._google = GoogleClients(self.s.google_client_id, self.s.google_client_secret, self.s.google_refresh_token, self.s.google_youtube_refresh_token)
         return self._google
 
     def start(self) -> None:

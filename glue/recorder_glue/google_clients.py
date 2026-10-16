@@ -1,4 +1,4 @@
-"""YouTube, Drive and Gmail as recorder@hiredue.com, all from one refresh token minted by scripts/google_oauth_bootstrap.py."""
+"""Calendar, Drive and Gmail as recorder@hiredue.com, and YouTube as the HireDue Team brand channel. Two refresh tokens, both minted by scripts/google_oauth_bootstrap.py: a brand channel is a separate Google identity with no Drive or Gmail, so one token cannot cover both."""
 from __future__ import annotations
 
 import base64
@@ -14,22 +14,31 @@ from googleapiclient.http import MediaFileUpload, MediaInMemoryUpload
 
 log = logging.getLogger(__name__)
 
-SCOPES = [
+ACCOUNT_SCOPES = [
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.send",
+]
+YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
 ]
+TOKEN_URI = "https://oauth2.googleapis.com/token"
 
 
 class GoogleClients:
-    def __init__(self, client_id: str, client_secret: str, refresh_token: str):
-        self._creds = Credentials(None, refresh_token=refresh_token, token_uri="https://oauth2.googleapis.com/token", client_id=client_id, client_secret=client_secret, scopes=SCOPES)
+    def __init__(self, client_id: str, client_secret: str, refresh_token: str, youtube_refresh_token: str = ""):
+        """youtube_refresh_token belongs to the brand channel. Empty means YouTube calls use the account token, which only works if that account has a channel of its own."""
+        self._creds = Credentials(None, refresh_token=refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret, scopes=ACCOUNT_SCOPES)
         self._creds.refresh(Request())
+        if youtube_refresh_token:
+            self._yt_creds = Credentials(None, refresh_token=youtube_refresh_token, token_uri=TOKEN_URI, client_id=client_id, client_secret=client_secret, scopes=YOUTUBE_SCOPES)
+            self._yt_creds.refresh(Request())
+        else:
+            self._yt_creds = self._creds
 
     def _svc(self, name: str, version: str):
-        return build(name, version, credentials=self._creds, cache_discovery=False)
+        return build(name, version, credentials=self._yt_creds if name == "youtube" else self._creds, cache_discovery=False)
 
     # YouTube
     def upload_video(self, path: str, title: str, description: str) -> str:

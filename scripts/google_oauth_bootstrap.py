@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""One-time: mint a refresh token for recorder@hiredue.com covering Calendar, Drive, Gmail and YouTube.
+"""One-time: mint the two refresh tokens the glue needs. Run on your Mac from the hiredue-dev directory.
 
-Run on your Mac, signed in to the browser as recorder@hiredue.com. When YouTube asks which channel, pick "HireDue Team", not the account's own channel.
+1. Account token (Calendar, Drive, Gmail as recorder@hiredue.com):
+     python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json
+   Sign in as recorder@hiredue.com when Google asks.
+2. YouTube token (the HireDue Team brand channel):
+     python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json --youtube
+   Sign in as recorder@hiredue.com, then on the "Choose an account" page pick "HireDue Team", not recorder@'s own name. recorder@ must already be a manager of that channel.
 
-Usage:
-  python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json
-The refresh token is written to .secrets/secrets.json under meeting_recorder.google_refresh_token and never printed.
+A brand channel is a separate Google identity with no Drive or Gmail, which is why one token cannot cover both. Tokens are written to .secrets/secrets.json (meeting_recorder.google_refresh_token and meeting_recorder.google_youtube_refresh_token) and never printed.
 """
 import argparse
 import http.server
@@ -16,10 +19,12 @@ import urllib.parse
 import urllib.request
 import webbrowser
 
-SCOPES = [
+ACCOUNT_SCOPES = [
     "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.send",
+]
+YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
     "https://www.googleapis.com/auth/youtube",
 ]
@@ -30,14 +35,17 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--client-json", required=True)
     ap.add_argument("--secrets", default=".secrets/secrets.json")
+    ap.add_argument("--youtube", action="store_true", help="mint the brand channel token (YouTube scopes only) instead of the account token")
     args = ap.parse_args()
+    scopes = YOUTUBE_SCOPES if args.youtube else ACCOUNT_SCOPES
+    key = "google_youtube_refresh_token" if args.youtube else "google_refresh_token"
     with open(args.client_json) as f:
         c = json.load(f)
     c = c.get("installed") or c.get("web")
     state = secrets.token_urlsafe(16)
     redirect = f"http://localhost:{PORT}/callback"
     url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(
-        {"client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(SCOPES), "access_type": "offline", "prompt": "consent", "state": state, "login_hint": "recorder@hiredue.com"}
+        {"client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent", "state": state, "login_hint": "recorder@hiredue.com"}
     )
     code_holder: dict[str, str] = {}
 
@@ -56,7 +64,10 @@ def main() -> None:
         def log_message(self, *a):
             pass
 
-    print("Opening the consent screen. Sign in as recorder@hiredue.com and pick the HireDue Team channel when asked.")
+    if args.youtube:
+        print("Opening the consent screen. Sign in as recorder@hiredue.com, then pick the HireDue Team channel on the account chooser, not recorder@ itself.")
+    else:
+        print("Opening the consent screen. Sign in as recorder@hiredue.com.")
     webbrowser.open(url)
     srv = http.server.HTTPServer(("localhost", PORT), H)
     while "code" not in code_holder:
@@ -66,12 +77,16 @@ def main() -> None:
     if "refresh_token" not in tok:
         raise SystemExit("No refresh token returned. Revoke the app at myaccount.google.com/permissions and rerun.")
     jq = subprocess.run(
-        ["jq", "--arg", "rt", tok["refresh_token"], "--arg", "cid", c["client_id"], "--arg", "cs", c["client_secret"], ".meeting_recorder.google_refresh_token=$rt | .meeting_recorder.google_oauth_client_id=$cid | .meeting_recorder.google_oauth_client_secret=$cs", args.secrets],
+        ["jq", "--arg", "rt", tok["refresh_token"], "--arg", "cid", c["client_id"], "--arg", "cs", c["client_secret"], f".meeting_recorder.{key}=$rt | .meeting_recorder.google_oauth_client_id=$cid | .meeting_recorder.google_oauth_client_secret=$cs", args.secrets],
         capture_output=True, text=True, check=True,
     )
     with open(args.secrets, "w") as f:
         f.write(jq.stdout)
-    print("Refresh token saved to", args.secrets, "(meeting_recorder.google_refresh_token). Granted scopes:", tok.get("scope", ""))
+    print("Refresh token saved to", args.secrets, f"(meeting_recorder.{key}). Granted scopes:", tok.get("scope", ""))
+    if args.youtube:
+        check = json.load(urllib.request.urlopen("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true&access_token=" + urllib.parse.quote(tok["access_token"])))
+        names = [i["snippet"]["title"] for i in check.get("items", [])]
+        print("This token uploads to channel:", names or "NONE. You picked an account without a channel; rerun and choose HireDue Team on the chooser.")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""After the refresh token exists: create the YouTube playlist and the Drive root folder as recorder@, and write their ids into .secrets/secrets.json.
+"""After the refresh tokens exist: create the Drive root folder as recorder@ and the YouTube playlist on the HireDue Team channel, and write their ids into .secrets/secrets.json. Each half is skipped when its id is already stored, and the playlist half is skipped with a hint when the YouTube token is missing.
 
 Run from the hiredue-dev directory with the glue's virtualenv:
   hiredue-meeting-recorder/glue/.venv/bin/python hiredue-meeting-recorder/scripts/google_setup.py
@@ -20,14 +20,18 @@ FOLDER = "Meeting Recordings"
 def main() -> None:
     with open(SECRETS) as f:
         mr = json.load(f)["meeting_recorder"]
-    g = GoogleClients(mr["google_oauth_client_id"], mr["google_oauth_client_secret"], mr["google_refresh_token"])
-    playlist_id = g.ensure_playlist(PLAYLIST)
-    folder_id = g.ensure_folder(FOLDER, None)
+    g = GoogleClients(mr["google_oauth_client_id"], mr["google_oauth_client_secret"], mr["google_refresh_token"], mr.get("google_youtube_refresh_token", ""))
+    folder_id = mr.get("drive_root_folder_id") or g.ensure_folder(FOLDER, None)
     g.share_with_domain(folder_id, "hiredue.com", "reader")
+    playlist_id = mr.get("youtube_playlist_id", "")
+    if not playlist_id and mr.get("google_youtube_refresh_token"):
+        playlist_id = g.ensure_playlist(PLAYLIST)
+    elif not playlist_id:
+        print("no google_youtube_refresh_token yet: run google_oauth_bootstrap.py --youtube, then rerun this for the playlist")
     out = subprocess.run(["jq", "--arg", "p", playlist_id, "--arg", "d", folder_id, ".meeting_recorder.youtube_playlist_id=$p | .meeting_recorder.drive_root_folder_id=$d", SECRETS], capture_output=True, text=True, check=True).stdout
     with open(SECRETS, "w") as f:
         f.write(out)
-    print(f"playlist {playlist_id} and folder {folder_id} saved to {SECRETS}")
+    print(f"folder {folder_id} and playlist {playlist_id or '(pending)'} saved to {SECRETS}")
 
 
 if __name__ == "__main__":

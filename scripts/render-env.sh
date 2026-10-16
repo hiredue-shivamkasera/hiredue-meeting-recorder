@@ -16,6 +16,7 @@ sed -e "s|^ATTENDEE_API_KEY=.*|ATTENDEE_API_KEY=$(g attendee_api_key)|" \
     -e "s|^GOOGLE_CLIENT_ID=.*|GOOGLE_CLIENT_ID=$(g google_oauth_client_id)|" \
     -e "s|^GOOGLE_CLIENT_SECRET=.*|GOOGLE_CLIENT_SECRET=$(g google_oauth_client_secret)|" \
     -e "s|^GOOGLE_REFRESH_TOKEN=.*|GOOGLE_REFRESH_TOKEN=$(g google_refresh_token)|" \
+    -e "s|^GOOGLE_YOUTUBE_REFRESH_TOKEN=.*|GOOGLE_YOUTUBE_REFRESH_TOKEN=$(g google_youtube_refresh_token)|" \
     -e "s|^YOUTUBE_PLAYLIST_ID=.*|YOUTUBE_PLAYLIST_ID=$(g youtube_playlist_id)|" \
     -e "s|^DRIVE_ROOT_FOLDER_ID=.*|DRIVE_ROOT_FOLDER_ID=$(g drive_root_folder_id)|" \
     -e "s|^LITELLM_API_KEY=.*|LITELLM_API_KEY=$(g litellm_key)|" \

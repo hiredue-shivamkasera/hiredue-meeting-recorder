@@ -26,6 +26,7 @@ class Settings:
     email_from: str
     db_path: str
     work_dir: str
+    google_youtube_refresh_token: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -50,4 +51,5 @@ class Settings:
             email_from=e("EMAIL_FROM", "recorder@hiredue.com"),
             db_path=e("DB_PATH", "/data/glue.sqlite3"),
             work_dir=e("WORK_DIR", "/data/work"),
+            google_youtube_refresh_token=e("GOOGLE_YOUTUBE_REFRESH_TOKEN", ""),
         )

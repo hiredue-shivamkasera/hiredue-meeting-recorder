@@ -13,7 +13,7 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 | `glue/` | `recorder-glue`, the FastAPI service that turns Attendee webhooks into YouTube uploads, Docs and emails |
 | `scripts/render-env.sh` | Builds the three `.env` files and `.pg_password` from `.secrets/secrets.json`. Never commit the output |
 | `telemetry/` | Alloy config that ships every container's logs and the VM's CPU, memory, disk and load to `obs.hiredue.com`, plus the script that keeps its Cognito token fresh. In Grafana: Loki `{service_name="recorder-glue"}` (or any other Compose service name with the `recorder-` prefix) and Mimir `{service_name="meeting-recorder-vm"}`. Alert rules live in `hiredue-platform/stack/grafana/provisioning/alerting/alerts.yaml`, group `meeting-recorder` |
-| `scripts/google_oauth_bootstrap.py` | One-time: mints the refresh token for recorder@hiredue.com |
+| `scripts/google_oauth_bootstrap.py` | One-time: mints the account token for recorder@hiredue.com, and with `--youtube` the second token for the HireDue Team brand channel |
 | `scripts/connect_calendar.py` | One-time, after the bootstrap: registers recorder@'s calendar with Attendee and stores the calendar id |
 | `scripts/google_setup.py` | One-time, after the bootstrap: creates the YouTube playlist and the Drive folder and stores their ids |
 | `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
