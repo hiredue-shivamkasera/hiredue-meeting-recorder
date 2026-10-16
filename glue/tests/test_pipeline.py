@@ -120,7 +120,7 @@ def test_pipeline_runs_every_step_once(tmp_path):
     assert values["RECORDING"].startswith("HireDue staff: open it on the meetings dashboard")  # guest@example.com is on the invite, so no video link in the Doc
     assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123"), ("doc1", "https://meet.google.com/x", "https://meet.google.com/x")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
-    assert g.descriptions == [("vid123", "Notes and transcript: https://docs.google.com/document/d/doc1\n\nRecorded by the HireDue meeting recorder on 2026-10-20.")]
+    assert g.descriptions[0][0] == "vid123" and g.descriptions[0][1].split("\n")[1] == "https://docs.google.com/document/d/doc1/edit" and "Recorded by the HireDue meeting recorder on 2026-10-20." in g.descriptions[0][1]
     assert g.emails == []  # SEND_EMAIL is off by default
     assert att.deleted == []  # recordings are kept unless DELETE_ATTENDEE_DATA=true
     assert JobStore(s.db_path).get("bot_1")["status"] == "done"

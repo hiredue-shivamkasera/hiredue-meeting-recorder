@@ -114,6 +114,11 @@ def plain_bullets(notes_md: str) -> str:
     return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
 
 
+def video_description(title: str, doc_id: str, date: str) -> str:
+    """The YouTube description. The Doc link sits alone on its line as the plain /edit URL: YouTube shortens any long URL on screen, so the line above carries the meaning and the link only has to be clickable."""
+    return f"Notes and transcript: {title}\nhttps://docs.google.com/document/d/{doc_id}/edit\n\nRecorded by the HireDue meeting recorder on {date}."
+
+
 def bullet_lines(section_md: str) -> str:
     """Markdown bullets -> one item per line, for a placeholder that sits in a bulleted paragraph. '(none)' when empty."""
     items = [re.sub(r"^\s*[-*]\s*", "", line).strip() for line in section_md.splitlines() if line.strip()]
@@ -314,7 +319,7 @@ class RecordingPipeline:
 
         if "video_described" not in st:
             # The Doc link goes into the YouTube description, so the notes are one click from the video as well as the other way round.
-            self.google.set_video_description(st["video_id"], f"Notes and transcript: {st['doc']['link']}\n\nRecorded by the HireDue meeting recorder on {date}.")
+            self.google.set_video_description(st["video_id"], video_description(doc_title, st["doc"]["id"], date))
             st = self.jobs.save_state(bot_id, video_described=True)
 
         if "shared" not in st:
