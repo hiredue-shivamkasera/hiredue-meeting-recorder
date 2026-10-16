@@ -28,6 +28,10 @@ class Settings:
     work_dir: str
     google_youtube_refresh_token: str = ""
     keep_mp4_days: int = 3
+    email_domain: str = "hiredue.com"
+    founders_group: str = "founders@hiredue.com"
+    youtube_privacy: str = "unlisted"
+    delete_attendee_data: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -54,4 +58,8 @@ class Settings:
             work_dir=e("WORK_DIR", "/data/work"),
             google_youtube_refresh_token=e("GOOGLE_YOUTUBE_REFRESH_TOKEN", ""),
             keep_mp4_days=int(e("KEEP_MP4_DAYS", "3")),
+            email_domain=e("EMAIL_DOMAIN", "hiredue.com").lower(),
+            founders_group=e("FOUNDERS_GROUP", "founders@hiredue.com").lower(),
+            youtube_privacy=e("YOUTUBE_PRIVACY", "unlisted"),
+            delete_attendee_data=e("DELETE_ATTENDEE_DATA", "false").lower() == "true",
         )

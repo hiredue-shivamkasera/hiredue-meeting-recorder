@@ -43,8 +43,9 @@ class GoogleClients:
         return build(name, version, credentials=self._yt_creds if name == "youtube" else self._creds, cache_discovery=False)
 
     # YouTube
-    def upload_video(self, path: str, title: str, description: str) -> str:
-        body = {"snippet": {"title": title[:100], "description": description[:5000], "categoryId": "22"}, "status": {"privacyStatus": "private", "selfDeclaredMadeForKids": False}}
+    def upload_video(self, path: str, title: str, description: str, privacy: str = "private") -> str:
+        """privacy: 'unlisted' means anyone holding the link can watch, and the link only travels inside the access-controlled Doc and email; 'private' means only recorder@ can watch."""
+        body = {"snippet": {"title": title[:100], "description": description[:5000], "categoryId": "22"}, "status": {"privacyStatus": privacy, "selfDeclaredMadeForKids": False}}
         media = MediaFileUpload(path, mimetype="video/mp4", chunksize=16 * 1024 * 1024, resumable=True)
         request = self._svc("youtube", "v3").videos().insert(part="snippet,status", body=body, media_body=media)
         response = None
@@ -102,6 +103,56 @@ class GoogleClients:
         meta = {"name": title, "mimeType": "application/vnd.google-apps.document", "parents": [folder_id]}
         f = drive.files().create(body=meta, media_body=media, fields="id,webViewLink", supportsAllDrives=True).execute()
         return {"id": f["id"], "link": f["webViewLink"]}
+
+    def share_with_user(self, file_id: str, email: str, role: str) -> bool:
+        """No notification mail: the glue sends its own. Returns False (and logs) when Drive refuses, for example an address without a Google account."""
+        try:
+            self._svc("drive", "v3").permissions().create(fileId=file_id, body={"type": "user", "role": role, "emailAddress": email}, sendNotificationEmail=False, supportsAllDrives=True).execute()
+            return True
+        except HttpError as e:
+            log.warning("could not share %s with %s as %s: %s", file_id, email, role, e)
+            return False
+
+    def share_with_group(self, file_id: str, group: str, role: str) -> bool:
+        try:
+            self._svc("drive", "v3").permissions().create(fileId=file_id, body={"type": "group", "role": role, "emailAddress": group}, sendNotificationEmail=False, supportsAllDrives=True).execute()
+            return True
+        except HttpError as e:
+            log.warning("could not share %s with group %s: %s", file_id, group, e)
+            return False
+
+    def unshare_domain(self, file_id: str, domain: str) -> None:
+        drive = self._svc("drive", "v3")
+        for p in drive.permissions().list(fileId=file_id, fields="permissions(id,type,domain)", supportsAllDrives=True).execute().get("permissions", []):
+            if p.get("type") == "domain" and p.get("domain") == domain:
+                drive.permissions().delete(fileId=file_id, permissionId=p["id"], supportsAllDrives=True).execute()
+
+    def make_checklist(self, doc_id: str, heading: str = "Action Items") -> None:
+        """Turns the bullets under the given heading into Docs checkboxes. HTML import cannot produce them, so this runs after the Doc exists. Best effort."""
+        try:
+            docs = self._svc("docs", "v1")
+            content = docs.documents().get(documentId=doc_id).execute().get("body", {}).get("content", [])
+            start = end = None
+            inside = False
+            for el in content:
+                p = el.get("paragraph")
+                if not p:
+                    continue
+                style = (p.get("paragraphStyle") or {}).get("namedStyleType", "")
+                text = "".join(r.get("textRun", {}).get("content", "") for r in p.get("elements", [])).strip()
+                if style.startswith("HEADING"):
+                    if inside:
+                        break
+                    inside = text.lower() == heading.lower()
+                    continue
+                if inside and p.get("bullet"):
+                    start = el["startIndex"] if start is None else start
+                    end = el["endIndex"]
+            if start is None or end is None:
+                return
+            docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"createParagraphBullets": {"range": {"startIndex": start, "endIndex": end}, "bulletPreset": "BULLET_CHECKBOX"}}]}).execute()
+        except HttpError as e:
+            log.warning("could not make checklist in %s: %s", doc_id, e)
 
     def share_with_domain(self, file_id: str, domain: str, role: str = "reader") -> None:
         try:

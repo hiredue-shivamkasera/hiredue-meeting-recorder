@@ -1,4 +1,4 @@
-"""After a bot finishes: download MP4, upload to YouTube, fetch transcript, write notes, create the Doc, email attendees, delete Attendee's copy.
+"""After a bot finishes: download MP4, upload to YouTube, fetch transcript, write notes, create the Doc, share it with the people who were invited, email them, and optionally delete Attendee's copy.
 
 Each step writes its output to the job state and is skipped on rerun, so a crash mid-upload does not produce two videos.
 """
@@ -62,19 +62,74 @@ def human_attendees(event_attendees: list[Any], recorder_email: str, organizer: 
     return out
 
 
+def event_people(event: dict[str, Any], recorder_email: str) -> dict[str, Any]:
+    """Who gets the Doc and the email: the organizer plus every invitee who did not decline, minus the recorder and meeting rooms. Also the links and agenda the Doc shows."""
+    raw = event.get("raw") or {}
+    organizer = ((raw.get("organizer") or {}).get("email") or "").lower()
+    people: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for a in [{"email": organizer}, *(raw.get("attendees") or event.get("attendees") or [])]:
+        email = ((a.get("email") if isinstance(a, dict) else a) or "").lower()
+        if not email or email == recorder_email or email.endswith("calendar.google.com") or email in seen:
+            continue
+        if isinstance(a, dict) and a.get("responseStatus") == "declined":
+            continue
+        seen.add(email)
+        people.append({"email": email, "name": (a.get("displayName") if isinstance(a, dict) else None) or email.split("@")[0]})
+    return {"people": people, "calendar_link": raw.get("htmlLink", ""), "agenda": (raw.get("description") or "").strip()}
+
+
+def date_label(date: str) -> str:
+    """2026-10-16 -> 16 Oct 2026, Fri."""
+    try:
+        d = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return date
+    return f"{d.day} {d.strftime('%b %Y, %a')}"
+
+
+def notes_sections(notes_md: str) -> dict[str, str]:
+    """Splits the model's Markdown on its '## ' headings; keys are lowercased heading text."""
+    out: dict[str, str] = {}
+    key = ""
+    for line in plain_bullets(notes_md).splitlines():
+        if line.startswith("## "):
+            key = line[3:].strip().lower()
+            out.setdefault(key, "")
+            continue
+        if key:
+            out[key] += line + "\n"
+    return {k: v.strip() for k, v in out.items()}
+
+
 def plain_bullets(notes_md: str) -> str:
     """Models like to emit task-list checkboxes; Docs renders them as literal '[ ]', so strip them."""
     return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
 
 
-def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str) -> str:
-    notes_html = markdown.markdown(plain_bullets(notes_md))
+def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str, people: list[dict[str, str]] | None = None, calendar_link: str = "", agenda: str = "") -> str:
+    """Same shape as the team's meeting-notes template: header table, Agenda, Notes, Action Items, then the transcript."""
+    sec = notes_sections(notes_md)
+
+    def block(key: str) -> str:
+        body = sec.get(key, "")
+        return markdown.markdown(body) if body else "<ul><li>(none)</li></ul>"
+
+    def link(url: str) -> str:
+        return f"<a href='{html.escape(url)}'>{html.escape(url)}</a>" if url else "(none)"
+
+    attendees = ", ".join(html.escape(p.get("name") or p.get("email", "")) for p in people or []) or "(see calendar invite)"
+    rows = [("Date", html.escape(date_label(date))), ("Attendees", attendees), ("Calendar", link(calendar_link)), ("Recording", link(youtube_url))]
+    table = "<table>" + "".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>"
+    agenda_html = markdown.markdown(agenda) if agenda else "<ul><li>(no agenda in the invite)</li></ul>"
     transcript_html = "<br>".join(html.escape(line) for line in transcript_lines) or "<i>No transcript was produced.</i>"
     return (
-        f"<html><body><h1>{html.escape(title)}</h1><p>{html.escape(date)}</p>"
-        f"{notes_html}"
-        f"<h2>Links</h2><p>Recording: <a href='{html.escape(youtube_url)}'>{html.escape(youtube_url)}</a><br>Attendee bot id: {html.escape(bot_id)}</p>"
-        f"<h2>Transcript</h2><p>{transcript_html}</p></body></html>"
+        f"<html><body><h1>{html.escape(title)}</h1>{table}"
+        f"<h2>Agenda</h2>{agenda_html}"
+        f"<h2>Notes</h2>{block('summary')}<h3>Decisions</h3>{block('decisions')}<h3>Open questions</h3>{block('open questions')}"
+        f"<h2>Action Items</h2>{block('action items')}"
+        f"<h2>Transcript</h2><p>{transcript_html}</p>"
+        f"<p style='color:#777'>Recorded by the HireDue meeting recorder. Bot {html.escape(bot_id)}.</p></body></html>"
     )
 
 
@@ -124,11 +179,15 @@ class RecordingPipeline:
         title, date, month = st["meta"]["title"], st["meta"]["date"], st["meta"]["month"]
         doc_title = f"{date} {title}"
 
+        if "event" not in st:
+            st = self.jobs.save_state(bot_id, event=self._event(st["meta"].get("event_id")))
+        people = st["event"]["people"]
+
         if "video_id" not in st:
             rec = self.attendee.recording(bot_id)
             path = self.download(rec["url"], bot_id)
             # The MP4 stays in work_dir for keep_mp4_days so a video YouTube rejects or removes after the fact can be re-uploaded.
-            video_id = self.google.upload_video(path, doc_title, f"Recorded by the HireDue meeting recorder on {date}. Notes are in Google Drive under Meeting Recordings/{month}.")
+            video_id = self.google.upload_video(path, doc_title, f"Recorded by the HireDue meeting recorder on {date}. Notes are in Google Drive under Meeting Recordings/{month}.", privacy=self.s.youtube_privacy)
             self.google.add_to_playlist(self.s.youtube_playlist_id, video_id)
             st = self.jobs.save_state(bot_id, video_id=video_id)
         youtube_url = f"https://youtu.be/{st['video_id']}"
@@ -142,18 +201,28 @@ class RecordingPipeline:
 
         if "doc" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
-            doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id), folder)
+            doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id, people, st["event"]["calendar_link"], st["event"]["agenda"]), folder)
+            self.google.make_checklist(doc["id"], "Action Items")
             st = self.jobs.save_state(bot_id, doc=doc)
 
+        if "shared" not in st:
+            # Colleagues who were invited can edit; outside guests can read. The founders group holds the whole folder tree, so it is not repeated per file.
+            shared = []
+            for p in people:
+                role = "writer" if p["email"].endswith("@" + self.s.email_domain) else "reader"
+                if self.google.share_with_user(st["doc"]["id"], p["email"], role):
+                    shared.append({"email": p["email"], "role": role})
+            st = self.jobs.save_state(bot_id, shared=shared)
+
         if "emailed" not in st:
-            recipients = self._recipients(bot_id, st)
+            recipients = [p["email"] for p in people]
             self.google.send_email(self.s.email_from, recipients, f"Notes: {title}", build_email_html(title, notes_mod.summary_section(st["notes_md"]), st["doc"]["link"], youtube_url))
             st = self.jobs.save_state(bot_id, emailed=recipients)
 
         if "video_confirmed" not in st:
             st = self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
 
-        if "attendee_deleted" not in st:
+        if self.s.delete_attendee_data and "attendee_deleted" not in st:
             self.attendee.delete_data(bot_id)
             st = self.jobs.save_state(bot_id, attendee_deleted=True)
         return st
@@ -184,15 +253,12 @@ class RecordingPipeline:
         except OSError:
             pass
 
-    def _recipients(self, bot_id: str, st: dict[str, Any]) -> list[str]:
-        event_id = st["meta"].get("event_id")
-        if not event_id:
-            return []
-        for ev in self.attendee.calendar_events(self.s.attendee_calendar_id):
-            if ev.get("id") == event_id:
-                organizer = ((ev.get("raw") or {}).get("organizer") or {}).get("email")
-                return human_attendees(ev.get("attendees") or [], self.s.recorder_email, organizer)
-        return []
+    def _event(self, event_id: str | None) -> dict[str, Any]:
+        if event_id:
+            for ev in self.attendee.calendar_events(self.s.attendee_calendar_id):
+                if ev.get("id") == event_id:
+                    return event_people(ev, self.s.recorder_email)
+        return {"people": [], "calendar_link": "", "agenda": ""}
 
     def _download(self, url: str, bot_id: str) -> str:
         os.makedirs(self.s.work_dir, exist_ok=True)
