@@ -12,7 +12,7 @@ DEDUP_KEY = "recorder@hiredue.com"
 
 def api(base: str, key: str, method: str, path: str, body: dict | None = None) -> tuple[int, dict]:
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(f"{base}/api/v1{path}", data=data, method=method, headers={"Authorization": f"Token {key}", "Content-Type": "application/json"})
+    req = urllib.request.Request(f"{base}/api/v1{path}", data=data, method=method, headers={"Authorization": f"Token {key}", "Content-Type": "application/json", "User-Agent": "hiredue-meeting-recorder-setup/1"})  # Cloudflare returns 403 to the default Python user agent
     try:
         with urllib.request.urlopen(req, timeout=60) as r:
             return r.status, json.load(r)
