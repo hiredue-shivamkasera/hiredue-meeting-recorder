@@ -34,6 +34,8 @@ class Settings:
     delete_attendee_data: bool = False
     doc_template_id: str = ""
     send_email: bool = False
+    initial_wait_seconds: int = 1200
+    alone_grace_seconds: int = 300
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -66,4 +68,6 @@ class Settings:
             delete_attendee_data=e("DELETE_ATTENDEE_DATA", "false").lower() == "true",
             doc_template_id=e("DOC_TEMPLATE_ID", ""),
             send_email=e("SEND_EMAIL", "false").lower() == "true",
+            initial_wait_seconds=int(e("INITIAL_WAIT_SECONDS", "1200")),
+            alone_grace_seconds=int(e("ALONE_GRACE_SECONDS", "300")),
         )

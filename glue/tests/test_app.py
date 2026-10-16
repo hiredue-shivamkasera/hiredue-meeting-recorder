@@ -19,6 +19,10 @@ class StubWorker:
     def enqueue(self, kind, ref=""):
         self.queued.append((kind, ref))
 
+    def on_participant_event(self, bot_id, event_type):
+        self.queued.append(("participant", f"{bot_id}:{event_type}"))
+        return "leave scheduled in 300s"
+
 
 def make_client(tmp_path):
     os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path)})
@@ -59,3 +63,45 @@ def test_other_state_changes_ignored(tmp_path):
     client, worker = make_client(tmp_path)
     r = post(client, {"idempotency_key": "i4", "bot_id": "b", "trigger": "bot.state_change", "data": {"new_state": "joined_recording", "event_type": "bot_recording_started"}})
     assert r.json()["status"] == "ignored" and worker.queued == []
+
+
+def test_participant_leave_is_routed_to_the_worker(tmp_path):
+    client, worker = make_client(tmp_path)
+    payload = {"idempotency_key": "i9", "bot_id": "bot_1", "trigger": "participant_events.join_leave", "data": {"event_type": "leave", "participant_uuid": "u1", "participant_name": "A"}}
+    r = post(client, payload)
+    assert r.status_code == 200 and r.json()["status"] == "leave scheduled in 300s"
+    assert worker.queued == [("participant", "bot_1:leave")]
+
+
+def test_worker_leaves_only_when_nobody_is_left(tmp_path):
+    import time
+
+    from recorder_glue.app import Worker
+    from recorder_glue.config import Settings
+
+    os.environ.update({"DB_PATH": str(tmp_path / "w.sqlite3"), "WORK_DIR": str(tmp_path), "ALONE_GRACE_SECONDS": "0", "BOT_NAME": "HireDue Recorder"})
+    w = Worker(Settings.from_env())
+
+    class FakeAttendee:
+        def __init__(self):
+            self.present = 0
+            self.left = []
+
+        def humans_present(self, bot_id, bot_name):
+            return self.present
+
+        def get_bot(self, bot_id):
+            return {"state": "joined_recording"}
+
+        def leave(self, bot_id):
+            self.left.append(bot_id)
+            return True
+
+    w.attendee = FakeAttendee()
+    w.attendee.present = 1
+    assert w.on_participant_event("bot_1", "leave") == "others still present"
+    w.attendee.present = 0
+    assert w.on_participant_event("bot_1", "leave").startswith("leave scheduled")
+    time.sleep(0.2)
+    assert w.attendee.left == ["bot_1"]
+    assert w.on_participant_event("bot_1", "join") == "join noted"

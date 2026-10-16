@@ -58,7 +58,7 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str) -> dict[str, Any]:
+def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200) -> dict[str, Any]:
     title = (event.get("name") or "Meeting")[:200]
     return {
         "bot_name": bot_name,
@@ -69,7 +69,8 @@ def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_mod
         "transcription_settings": {"openai": {"model": transcription_model}},
         "google_meet_settings": {"use_login": True, "login_mode": "always"},
         "automatic_leave_settings": {
-            "only_participant_in_meeting_timeout_seconds": 300,
+            # Long on purpose: people join late. The glue sends the bot away 5 minutes after the last human leaves (see app.py), so this only matters when nobody ever shows up.
+            "only_participant_in_meeting_timeout_seconds": initial_wait_seconds,
             "waiting_room_timeout_seconds": 900,
             "silence_timeout_seconds": 1800,
             "silence_activate_after_seconds": 1800,
@@ -81,7 +82,7 @@ def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
 
 
-def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None) -> dict[str, int]:
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200) -> dict[str, int]:
     """Create or cancel bots so each event matches the rule. Returns counts for logging and tests."""
     counts = {"created": 0, "cancelled": 0, "unchanged": 0}
     for event in events:
@@ -89,7 +90,7 @@ def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], 
         existing = active_bots(event)
         if wants and not existing:
             try:
-                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model))
+                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model, initial_wait_seconds=initial_wait_seconds))
                 log.info("bot %s scheduled for event %s (%s)", bot.get("id"), event["id"], event.get("name"))
                 counts["created"] += 1
             except Exception:

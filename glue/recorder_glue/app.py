@@ -45,6 +45,8 @@ class Worker:
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
         self._last_sync: datetime | None = None
+        self._leave_timers: dict[str, threading.Timer] = {}
+        self._timer_lock = threading.Lock()
 
     @property
     def google(self) -> GoogleClients:
@@ -57,6 +59,37 @@ class Worker:
             self._q.put(("recording", bot_id))
         self._q.put(("sync", ""))
         self._thread.start()
+
+    def on_participant_event(self, bot_id: str, event_type: str) -> str:
+        """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
+        with self._timer_lock:
+            t = self._leave_timers.pop(bot_id, None)
+            if t:
+                t.cancel()
+            if event_type != "leave":
+                return "join noted"
+            if self.attendee.humans_present(bot_id, self.s.bot_name) > 0:
+                return "others still present"
+            timer = threading.Timer(self.s.alone_grace_seconds, self._leave_if_still_alone, args=(bot_id,))
+            timer.daemon = True
+            self._leave_timers[bot_id] = timer
+            timer.start()
+            return f"leave scheduled in {self.s.alone_grace_seconds}s"
+
+    def _leave_if_still_alone(self, bot_id: str) -> None:
+        with self._timer_lock:
+            self._leave_timers.pop(bot_id, None)
+        try:
+            if self.attendee.humans_present(bot_id, self.s.bot_name) > 0:
+                log.info("bot %s: someone came back, staying", bot_id)
+                return
+            state = (self.attendee.get_bot(bot_id) or {}).get("state", "")
+            if not state.startswith("joined"):
+                return
+            log.info("bot %s: alone for %ss, leaving", bot_id, self.s.alone_grace_seconds)
+            self.attendee.leave(bot_id)
+        except Exception:
+            log.exception("bot %s: leave check failed", bot_id)
 
     def enqueue(self, kind: str, ref: str = "") -> None:
         if kind == "recording":
@@ -82,7 +115,7 @@ class Worker:
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
-        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model)
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         return counts
@@ -122,6 +155,8 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
     if trigger == "bot.state_change" and data.get("event_type") == "post_processing_completed":
         worker.enqueue("recording", payload["bot_id"])
         return {"status": "recording queued", "bot_id": payload["bot_id"]}
+    if trigger == "participant_events.join_leave" and payload.get("bot_id"):
+        return {"status": worker.on_participant_event(payload["bot_id"], data.get("event_type", ""))}
     if trigger == "bot.state_change" and data.get("new_state") == "fatal_error":
         log.error("bot %s fatal_error: %s", payload.get("bot_id"), json.dumps(data))
     return {"status": "ignored"}

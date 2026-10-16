@@ -23,22 +23,45 @@ class AttendeeClient:
             yield from body.get("results", [])
             url = body.get("next")
 
-    def participant_names(self, bot_id: str) -> list[str]:
-        """Distinct names of the humans Meet showed in the call, in order of first appearance; empty if Attendee has nothing."""
-        names: list[str] = []
+    def participant_events(self, bot_id: str) -> list[dict[str, Any]]:
+        """Every join/leave Meet reported for this bot, oldest first; empty if Attendee has nothing."""
+        out: list[dict[str, Any]] = []
         url: str | None = f"/bots/{bot_id}/participant_events"
         while url:
             r = self._http.get(url)
             if r.status_code >= 400:
-                return names
+                return out
             body = r.json()
-            for ev in body.get("results", []):
-                n = (ev.get("participant_name") or "").strip()
-                if n and n not in names:
-                    names.append(n)
+            out.extend(body.get("results", []))
             nxt = body.get("next")
             url = nxt.split("/api/v1", 1)[1] if nxt and "/api/v1" in nxt else None
+        return sorted(out, key=lambda e: e.get("timestamp_ms", 0))
+
+    def participant_names(self, bot_id: str) -> list[str]:
+        """Distinct names of the humans Meet showed in the call, in order of first appearance."""
+        names: list[str] = []
+        for ev in self.participant_events(bot_id):
+            n = (ev.get("participant_name") or "").strip()
+            if n and n not in names:
+                names.append(n)
         return names
+
+    def humans_present(self, bot_id: str, bot_name: str) -> int:
+        """How many people are in the call right now: joins minus leaves per participant, the bot itself excluded."""
+        present: set[str] = set()
+        for ev in self.participant_events(bot_id):
+            if (ev.get("participant_name") or "") == bot_name:
+                continue
+            uuid = ev.get("participant_uuid") or ev.get("participant_name") or ""
+            if ev.get("event_type") == "join":
+                present.add(uuid)
+            elif ev.get("event_type") == "leave":
+                present.discard(uuid)
+        return len(present)
+
+    def leave(self, bot_id: str) -> bool:
+        r = self._http.post(f"/bots/{bot_id}/leave")
+        return r.status_code < 400
 
     def create_bot(self, payload: dict[str, Any]) -> dict[str, Any]:
         r = self._http.post("/bots", json=payload)
