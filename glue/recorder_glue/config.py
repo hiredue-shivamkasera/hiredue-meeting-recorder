@@ -32,6 +32,8 @@ class Settings:
     founders_group: str = "founders@hiredue.com"
     youtube_privacy: str = "unlisted"
     delete_attendee_data: bool = False
+    doc_template_id: str = ""
+    send_email: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -62,4 +64,6 @@ class Settings:
             founders_group=e("FOUNDERS_GROUP", "founders@hiredue.com").lower(),
             youtube_privacy=e("YOUTUBE_PRIVACY", "unlisted"),
             delete_attendee_data=e("DELETE_ATTENDEE_DATA", "false").lower() == "true",
+            doc_template_id=e("DOC_TEMPLATE_ID", ""),
+            send_email=e("SEND_EMAIL", "false").lower() == "true",
         )

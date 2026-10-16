@@ -1,0 +1,28 @@
+Recording quality: Attendee encodes the 1080p screen capture with libx264 at preset ultrafast and the default CRF 23, which gave about 570 kbps for a talking head. Use preset superfast with CRF 18 and a 6 Mbps ceiling, and the matching x264enc settings on the GStreamer path.
+
+diff --git a/bots/bot_controller/gstreamer_pipeline.py b/bots/bot_controller/gstreamer_pipeline.py
+index d26ca548..a8265350 100644
+--- a/bots/bot_controller/gstreamer_pipeline.py
++++ b/bots/bot_controller/gstreamer_pipeline.py
+@@ -113,7 +113,7 @@ class GstreamerPipeline:
+                 "videoconvert ! "
+                 "videorate ! "
+                 "queue name=q2 max-size-buffers=5000 max-size-bytes=500000000 max-size-time=0 ! "  # q2 can contain 100mb of video before it drops
+-                "x264enc tune=zerolatency speed-preset=ultrafast ! "
++                "x264enc tune=zerolatency speed-preset=superfast pass=qual quantizer=18 ! "
+                 "queue name=q3 max-size-buffers=1000 max-size-bytes=100000000 max-size-time=0 ! "
+                 f"{muxer_string} ! queue name=q4 ! {sink_string} "
+                 f"{audio_source_string} "
+diff --git a/bots/bot_controller/screen_and_audio_recorder.py b/bots/bot_controller/screen_and_audio_recorder.py
+index 3cfc2271..aa29b2c4 100644
+--- a/bots/bot_controller/screen_and_audio_recorder.py
++++ b/bots/bot_controller/screen_and_audio_recorder.py
+@@ -45,7 +45,7 @@ class ScreenAndAudioRecorder:
+                 self.file_location,
+             ]
+         else:
+-            ffmpeg_cmd = ["ffmpeg", "-y", "-thread_queue_size", "256", "-framerate", "30", "-video_size", f"{self.screen_dimensions[0]}x{self.screen_dimensions[1]}", "-f", "x11grab", "-draw_mouse", "0", "-probesize", "32", "-i", display_var, "-thread_queue_size", "4096", "-f", "alsa", "-i", "default", "-vf", f"crop={self.recording_dimensions[0]}:{self.recording_dimensions[1]}:10:10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-strict", "experimental", "-b:a", "128k", self.file_location]
++            ffmpeg_cmd = ["ffmpeg", "-y", "-thread_queue_size", "256", "-framerate", "30", "-video_size", f"{self.screen_dimensions[0]}x{self.screen_dimensions[1]}", "-f", "x11grab", "-draw_mouse", "0", "-probesize", "32", "-i", display_var, "-thread_queue_size", "4096", "-f", "alsa", "-i", "default", "-vf", f"crop={self.recording_dimensions[0]}:{self.recording_dimensions[1]}:10:10", "-c:v", "libx264", "-preset", "superfast", "-crf", "18", "-maxrate", "6M", "-bufsize", "12M", "-pix_fmt", "yuv420p", "-g", "30", "-c:a", "aac", "-strict", "experimental", "-b:a", "128k", self.file_location]
+ 
+         logger.info(f"Starting FFmpeg command: {' '.join(ffmpeg_cmd)}")
+         self.ffmpeg_proc = subprocess.Popen(ffmpeg_cmd, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)

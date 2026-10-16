@@ -1,4 +1,4 @@
-"""After a bot finishes: download MP4, upload to YouTube, fetch transcript, write notes, create the Doc, share it with the people who were invited, email them, and optionally delete Attendee's copy.
+"""After a bot finishes: download MP4, upload to YouTube, fetch transcript, write notes, copy the template Doc and fill it, share it with the people who were invited, optionally email them, and optionally delete Attendee's copy.
 
 Each step writes its output to the job state and is skipped on rerun, so a crash mid-upload does not produce two videos.
 """
@@ -85,12 +85,14 @@ def pretty_name(email: str) -> str:
 
 
 def date_label(date: str) -> str:
-    """2026-10-16 -> 16 Oct 2026, Fri."""
+    """2026-10-16 -> 16th Oct 2026, Fri, the way the team writes it."""
     try:
         d = datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
         return date
-    return f"{d.day} {d.strftime('%b %Y, %a')}"
+    n = d.day
+    suffix = "th" if 11 <= n <= 13 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th")
+    return f"{n}{suffix} {d.strftime('%b %Y, %a')}"
 
 
 def notes_sections(notes_md: str) -> dict[str, str]:
@@ -112,29 +114,31 @@ def plain_bullets(notes_md: str) -> str:
     return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
 
 
-def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str, people: list[dict[str, str]] | None = None, calendar_link: str = "", agenda: str = "", attended: list[str] | None = None) -> str:
-    """Same shape as the team's meeting-notes template: header table, Agenda, Notes, Action Items. The transcript goes into a second tab afterwards, so transcript_lines only decides the footer note."""
+def bullet_lines(section_md: str) -> str:
+    """Markdown bullets -> one item per line, for a placeholder that sits in a bulleted paragraph. '(none)' when empty."""
+    items = [re.sub(r"^\s*[-*]\s*", "", line).strip() for line in section_md.splitlines() if line.strip()]
+    items = [i for i in items if i and i != "(none)"]
+    return "\n".join(items) if items else "(none)"
+
+
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None) -> dict[str, str]:
+    """What goes into each {{PLACEHOLDER}} of the template. No video link: recordings are reached from YouTube, not from the notes."""
     sec = notes_sections(notes_md)
-
-    def block(key: str) -> str:
-        body = sec.get(key, "")
-        return markdown.markdown(body) if body else "<ul><li>(none)</li></ul>"
-
-    def link(url: str) -> str:
-        return f"<a href='{html.escape(url)}'>{html.escape(url)}</a>" if url else "(none)"
-
-    attendees = ", ".join(html.escape(n) for n in (attended or [p.get("name") or p.get("email", "") for p in people or []])) or "(see calendar invite)"
-    rows = [("Date", html.escape(date_label(date))), ("Attendees", attendees), ("Calendar", link(calendar_link)), ("Recording", link(youtube_url))]
-    table = "<table>" + "".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>"
-    agenda_html = markdown.markdown(agenda) if agenda else "<ul><li>(no agenda in the invite)</li></ul>"
-    where = "The full transcript is in the Transcript tab." if transcript_lines else "No transcript was produced."
-    return (
-        f"<html><body><h1>{html.escape(title)}</h1>{table}"
-        f"<h2>Agenda</h2>{agenda_html}"
-        f"<h2>Notes</h2>{block('summary')}<h3>Decisions</h3>{block('decisions')}<h3>Open questions</h3>{block('open questions')}"
-        f"<h2>Action Items</h2>{block('action items')}"
-        f"<p style='color:#777'>{where} Recorded by the HireDue meeting recorder, bot {html.escape(bot_id)}.</p></body></html>"
-    )
+    attendees = ", ".join(attended or [p.get("name") or p["email"] for p in people]) or "(see calendar invite)"
+    agenda = event.get("agenda") or ""
+    return {
+        "DATE": date_label(date),
+        "TITLE": title,
+        "ATTENDEES": attendees,
+        "INTERACTION": "Google Meet, recorded",
+        "CALENDAR": event.get("calendar_link") or "(none)",
+        "AGENDA": bullet_lines(agenda) if agenda else "(no agenda in the invite)",
+        "NOTES": bullet_lines(sec.get("summary", "")),
+        "DECISIONS": bullet_lines(sec.get("decisions", "")),
+        "QUESTIONS": bullet_lines(sec.get("open questions", "")),
+        "ACTIONS": bullet_lines(sec.get("action items", "")),
+        "TRANSCRIPT": "\n".join(transcript_lines) if transcript_lines else "No transcript was produced.",
+    }
 
 
 def build_email_html(title: str, summary_md: str, doc_link: str, youtube_url: str) -> str:
@@ -208,10 +212,14 @@ class RecordingPipeline:
             st = self.jobs.save_state(bot_id, attended=[n for n in self.attendee.participant_names(bot_id) if n != self.s.bot_name])
 
         if "doc" not in st:
+            if not self.s.doc_template_id:
+                raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
-            doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id, people, st["event"]["calendar_link"], st["event"]["agenda"], st["attended"]), folder)
-            self.google.add_transcript_tab(doc["id"], lines)
-            self.google.make_checklist(doc["id"], "Action Items")
+            doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
+            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"])
+            self.google.fill_placeholders(doc["id"], values)
+            if st["event"].get("calendar_link"):
+                self.google.link_text(doc["id"], st["event"]["calendar_link"], st["event"]["calendar_link"])
             st = self.jobs.save_state(bot_id, doc=doc)
 
         if "shared" not in st:
@@ -223,7 +231,7 @@ class RecordingPipeline:
                     shared.append({"email": p["email"], "role": role})
             st = self.jobs.save_state(bot_id, shared=shared)
 
-        if "emailed" not in st:
+        if self.s.send_email and "emailed" not in st:
             recipients = [p["email"] for p in people]
             self.google.send_email(self.s.email_from, recipients, f"Notes: {title}", build_email_html(title, notes_mod.summary_section(st["notes_md"]), st["doc"]["link"], youtube_url))
             st = self.jobs.save_state(bot_id, emailed=recipients)

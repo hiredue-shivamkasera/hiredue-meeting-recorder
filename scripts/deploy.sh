@@ -3,10 +3,14 @@
 set -euo pipefail
 cd /opt/meeting-recorder/hiredue-meeting-recorder
 PIN=$(cat ATTENDEE_COMMIT)
-if ! docker image inspect "attendee:$PIN" >/dev/null 2>&1; then
-  (cd /opt/meeting-recorder/attendee && git fetch -q && git checkout -q "$PIN" && docker build -t "attendee:$PIN" .)
+PATCH_SUM=$(cat patches/*.patch 2>/dev/null | sha256sum | cut -c1-8)
+TAG="attendee:$PIN-$PATCH_SUM"
+if ! docker image inspect "$TAG" >/dev/null 2>&1; then
+  # Upstream at the pinned commit plus our patches (encoder quality). `git apply` fails loudly if a patch stops applying after a pin bump.
+  (cd /opt/meeting-recorder/attendee && git fetch -q && git checkout -q -f "$PIN" && for p in /opt/meeting-recorder/hiredue-meeting-recorder/patches/*.patch; do [ -e "$p" ] && git apply --recount "$p"; done && docker build -t "$TAG" .)
+  (cd /opt/meeting-recorder/attendee && git checkout -q -- . )
 fi
-docker tag "attendee:$PIN" attendee:pinned
+docker tag "$TAG" attendee:pinned
 docker compose build recorder-glue
 docker compose up -d --remove-orphans
 docker compose ps

@@ -96,6 +96,39 @@ class GoogleClients:
             meta["parents"] = [parent_id]
         return drive.files().create(body=meta, fields="id", supportsAllDrives=True).execute()["id"]
 
+    def copy_doc(self, template_id: str, name: str, folder_id: str) -> dict[str, str]:
+        f = self._svc("drive", "v3").files().copy(fileId=template_id, body={"name": name, "parents": [folder_id]}, fields="id,webViewLink", supportsAllDrives=True).execute()
+        return {"id": f["id"], "link": f["webViewLink"]}
+
+    def fill_placeholders(self, doc_id: str, values: dict[str, str]) -> None:
+        """Replaces {{KEY}} everywhere in the Doc, all tabs. A value with newlines becomes several paragraphs that inherit the placeholder's style and bullet."""
+        reqs = [{"replaceAllText": {"containsText": {"text": "{{" + k + "}}", "matchCase": True}, "replaceText": v}} for k, v in values.items()]
+        self._svc("docs", "v1").documents().batchUpdate(documentId=doc_id, body={"requests": reqs}).execute()
+
+    def link_text(self, doc_id: str, text: str, url: str) -> None:
+        """Turns every run whose content is exactly `text` into a link to `url`, in every tab. Best effort."""
+        try:
+            docs = self._svc("docs", "v1")
+            doc = docs.documents().get(documentId=doc_id, includeTabsContent=True).execute()
+            reqs = []
+            for tab in doc.get("tabs", []):
+                tab_id = tab["tabProperties"]["tabId"]
+                stack = list(tab["documentTab"]["body"].get("content", []))
+                while stack:
+                    el = stack.pop()
+                    if "table" in el:
+                        for row in el["table"]["tableRows"]:
+                            for cell in row["tableCells"]:
+                                stack.extend(cell.get("content", []))
+                    for run in (el.get("paragraph") or {}).get("elements", []):
+                        tr = run.get("textRun")
+                        if tr and tr.get("content", "").rstrip("\n") == text:
+                            reqs.append({"updateTextStyle": {"range": {"tabId": tab_id, "startIndex": run["startIndex"], "endIndex": run["startIndex"] + len(text)}, "textStyle": {"link": {"url": url}}, "fields": "link"}})
+            if reqs:
+                docs.documents().batchUpdate(documentId=doc_id, body={"requests": reqs}).execute()
+        except HttpError as e:
+            log.warning("could not link %s in %s: %s", text, doc_id, e)
+
     def create_doc_from_html(self, title: str, html: str, folder_id: str) -> dict[str, str]:
         """Drive converts HTML into a real Google Doc, headings included. Simpler than the Docs API batchUpdate dance."""
         drive = self._svc("drive", "v3")

@@ -5,16 +5,17 @@ import pytest
 
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
-from recorder_glue.pipeline import RecordingPipeline, build_doc_html, event_people, human_attendees, notes_sections, plain_bullets
+from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, human_attendees, notes_sections, plain_bullets
 
 
-def settings(tmp):
+def settings(tmp, send_email=False):
     return Settings(
         attendee_base_url="http://a", attendee_api_key="k", attendee_webhook_secret="", attendee_calendar_id="cal_1",
         recorder_email="recorder@hiredue.com", bot_name="B", no_rec_tag="[no-rec]", transcription_model="m",
         google_client_id="", google_client_secret="", google_refresh_token="", youtube_playlist_id="PL1",
         drive_root_folder_id="root", litellm_base_url="http://l", litellm_api_key="", notes_model="n",
         email_from="recorder@hiredue.com", db_path=os.path.join(tmp, "j.sqlite3"), work_dir=os.path.join(tmp, "work"),
+        doc_template_id="tpl1", send_email=send_email,
     )
 
 
@@ -48,8 +49,8 @@ class FakeGoogle:
         self.docs = []
         self.emails = []
         self.shares = []
-        self.checklists = []
-        self.tabs = []
+        self.filled = []
+        self.links = []
         self.fail_upload_once = fail_upload_once
 
     def video_status(self, video_id):
@@ -69,12 +70,6 @@ class FakeGoogle:
     def share_with_group(self, file_id, group, role):
         return True
 
-    def make_checklist(self, doc_id, heading="Action Items"):
-        self.checklists.append((doc_id, heading))
-
-    def add_transcript_tab(self, doc_id, transcript_lines, first_tab_title="Notes", tab_title="Transcript"):
-        self.tabs.append((doc_id, tab_title, list(transcript_lines)))
-        return "tab2"
 
     def add_to_playlist(self, playlist_id, video_id):
         self.playlist.append((playlist_id, video_id))
@@ -82,9 +77,15 @@ class FakeGoogle:
     def ensure_folder(self, name, parent_id):
         return f"folder:{parent_id}/{name}"
 
-    def create_doc_from_html(self, title, html, folder_id):
-        self.docs.append((title, folder_id, html))
+    def copy_doc(self, template_id, name, folder_id):
+        self.docs.append((name, folder_id, template_id))
         return {"id": "doc1", "link": "https://docs.google.com/document/d/doc1"}
+
+    def fill_placeholders(self, doc_id, values):
+        self.filled.append((doc_id, values))
+
+    def link_text(self, doc_id, text, url):
+        self.links.append((doc_id, text, url))
 
     def share_with_domain(self, file_id, domain, role="reader"):
         pass
@@ -106,14 +107,14 @@ def test_pipeline_runs_every_step_once(tmp_path):
     p = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, lines: "## Summary\n- hello\n## Decisions\n- (none)\n## Action items\n- (none)\n## Open questions\n- (none)", download=fake_download)
     st = p.run("bot_1")
     assert st["video_id"] == "vid123" and g.playlist == [("PL1", "vid123")] and g.uploads[0][2] == "unlisted"
-    assert g.docs[0][0] == "2026-10-20 Standup" and g.docs[0][1] == "folder:root/2026-10"
-    assert "<h1>Standup</h1>" in g.docs[0][2] and "[00:00:00] Shivam: hello" not in g.docs[0][2]
-    assert g.tabs == [("doc1", "Transcript", ["[00:00:00] Shivam: hello"])]
-    assert "Weekly sync" in g.docs[0][2] and "https://calendar/evt_1" in g.docs[0][2] and "20 Oct 2026, Tue" in g.docs[0][2]
-    assert "Shivam Kasera, Sneha</td>" in g.docs[0][2]
+    assert g.docs == [("2026-10-20 Standup", "folder:root/2026-10", "tpl1")]
+    values = g.filled[0][1]
+    assert values["DATE"] == "20th Oct 2026, Tue" and values["TITLE"] == "Standup" and values["ATTENDEES"] == "Shivam Kasera, Sneha"
+    assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello"
+    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello" and not any("youtu" in v for v in values.values())
+    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
-    assert g.checklists == [("doc1", "Action Items")]
-    assert g.emails == [("recorder@hiredue.com", ["shivam.kasera@hiredue.com", "guest@example.com"], "Notes: Standup")]
+    assert g.emails == []  # SEND_EMAIL is off by default
     assert att.deleted == []  # recordings are kept unless DELETE_ATTENDEE_DATA=true
     assert JobStore(s.db_path).get("bot_1")["status"] == "done"
 
@@ -127,7 +128,7 @@ def test_pipeline_resumes_after_failure_without_duplicate_upload(tmp_path):
         p.run("bot_2")
     assert jobs.get("bot_2")["status"] == "failed" and "youtube down" in jobs.get("bot_2")["last_error"]
     p.run("bot_2")
-    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 1
+    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 0
     assert jobs.get("bot_2")["status"] == "done" and jobs.get("bot_2")["attempts"] == 2
 
 
@@ -138,7 +139,7 @@ def test_rerun_of_done_job_does_nothing_twice(tmp_path):
     p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, l: "## Summary\n- x", download=fake_download)
     p.run("bot_3")
     p.run("bot_3")
-    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 1 and len(g.shares) == 2 and att.deleted == []
+    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 0 and len(g.shares) == 2 and att.deleted == []
 
 
 def test_human_attendees_drops_bot_and_rooms():
@@ -146,9 +147,17 @@ def test_human_attendees_drops_bot_and_rooms():
     assert human_attendees(att, "recorder@hiredue.com") == ["a@hiredue.com"]
 
 
-def test_doc_html_escapes_title_and_keeps_transcript_out():
-    html = build_doc_html("T <x>", "2026-10-20", "## Summary\n- ok", "https://youtu.be/v", ["[00:00:00] A: <script>"], "bot")
-    assert "<script>" not in html and "<h1>T &lt;x&gt;</h1>" in html and "Transcript tab" in html
+def test_email_only_when_enabled(tmp_path):
+    s = settings(str(tmp_path), send_email=True)
+    att, g = FakeAttendee(), FakeGoogle()
+    RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, l: "## Summary\n- x", download=fake_download).run("bot_9")
+    assert g.emails == [("recorder@hiredue.com", ["shivam.kasera@hiredue.com", "guest@example.com"], "Notes: Standup")]
+
+
+def test_bullet_lines_and_date_label():
+    assert bullet_lines("- one\n  - two\n- (none)") == "one\ntwo"
+    assert bullet_lines("- (none)") == "(none)" and bullet_lines("") == "(none)"
+    assert date_label("2026-10-01") == "1st Oct 2026, Thu" and date_label("2026-10-12") == "12th Oct 2026, Mon" and date_label("2026-10-23") == "23rd Oct 2026, Fri"
 
 
 def test_webhook_dedupe(tmp_path):
@@ -191,9 +200,3 @@ def test_event_people_skips_declined_recorder_and_rooms_and_keeps_organizer_firs
 def test_notes_sections_split_and_strip_checkboxes():
     sec = notes_sections("## Summary\n- [ ] one\n## Decisions\n- (none)\n## Action items\n- [x] Shivam: ship it, Friday\n## Open questions\n- why")
     assert sec == {"summary": "- one", "decisions": "- (none)", "action items": "- Shivam: ship it, Friday", "open questions": "- why"}
-
-
-def test_doc_html_follows_template_order():
-    h = build_doc_html("Sync", "2026-10-16", "## Summary\n- s\n## Decisions\n- d\n## Action items\n- a\n## Open questions\n- q", "https://youtu.be/v", ["[00:00:00] A: hi"], "bot", [{"email": "x@hiredue.com", "name": "X"}], "https://cal/1", "Plan the week")
-    order = [h.index(k) for k in ("<h1>Sync</h1>", "16 Oct 2026, Fri", ">X<", "https://cal/1", "<h2>Agenda</h2>", "Plan the week", "<h2>Notes</h2>", "<h3>Decisions</h3>", "<h3>Open questions</h3>", "<h2>Action Items</h2>")]
-    assert order == sorted(order)
