@@ -57,6 +57,11 @@ class GoogleClients:
             return
         self._svc("youtube", "v3").playlistItems().insert(part="snippet", body={"snippet": {"playlistId": playlist_id, "resourceId": {"kind": "youtube#video", "videoId": video_id}}}).execute()
 
+    def channel_titles(self) -> list[str]:
+        """Titles of the channels the YouTube token can act as. Empty when the token was minted for an account with no channel."""
+        page = self._svc("youtube", "v3").channels().list(part="snippet", mine=True).execute()
+        return [i["snippet"]["title"] for i in page.get("items", [])]
+
     def ensure_playlist(self, title: str) -> str:
         yt = self._svc("youtube", "v3")
         page = yt.playlists().list(part="snippet", mine=True, maxResults=50).execute()

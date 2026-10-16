@@ -36,6 +36,7 @@ def main() -> None:
     ap.add_argument("--client-json", required=True)
     ap.add_argument("--secrets", default=".secrets/secrets.json")
     ap.add_argument("--youtube", action="store_true", help="mint the brand channel token (YouTube scopes only) instead of the account token")
+    ap.add_argument("--expect-channel", default="HireDue Team", help="with --youtube: refuse to save a token whose channel has a different title")
     args = ap.parse_args()
     scopes = YOUTUBE_SCOPES if args.youtube else ACCOUNT_SCOPES
     key = "google_youtube_refresh_token" if args.youtube else "google_refresh_token"
@@ -77,6 +78,11 @@ def main() -> None:
     tok = json.load(urllib.request.urlopen("https://oauth2.googleapis.com/token", data))
     if "refresh_token" not in tok:
         raise SystemExit("No refresh token returned. Revoke the app at myaccount.google.com/permissions and rerun.")
+    if args.youtube:
+        check = json.load(urllib.request.urlopen("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true&access_token=" + urllib.parse.quote(tok["access_token"])))
+        names = [i["snippet"]["title"] for i in check.get("items", [])]
+        if args.expect_channel not in names:
+            raise SystemExit(f"NOT SAVED. This token belongs to channel {names or 'NONE'}, not {args.expect_channel!r}. On Google's chooser, click the entry named {args.expect_channel!r} that sits under the person's name, then rerun.")
     jq = subprocess.run(
         ["jq", "--arg", "rt", tok["refresh_token"], "--arg", "cid", c["client_id"], "--arg", "cs", c["client_secret"], f".meeting_recorder.{key}=$rt | .meeting_recorder.google_oauth_client_id=$cid | .meeting_recorder.google_oauth_client_secret=$cs", args.secrets],
         capture_output=True, text=True, check=True,
@@ -85,9 +91,7 @@ def main() -> None:
         f.write(jq.stdout)
     print("Refresh token saved to", args.secrets, f"(meeting_recorder.{key}). Granted scopes:", tok.get("scope", ""))
     if args.youtube:
-        check = json.load(urllib.request.urlopen("https://www.googleapis.com/youtube/v3/channels?part=snippet&mine=true&access_token=" + urllib.parse.quote(tok["access_token"])))
-        names = [i["snippet"]["title"] for i in check.get("items", [])]
-        print("This token uploads to channel:", names or "NONE. You picked an account without a channel; rerun and choose HireDue Team on the chooser.")
+        print("This token uploads to channel:", names)
 
 
 if __name__ == "__main__":

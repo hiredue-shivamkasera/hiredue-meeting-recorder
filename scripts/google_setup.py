@@ -14,6 +14,7 @@ from recorder_glue.google_clients import GoogleClients  # noqa: E402
 
 SECRETS = os.environ.get("SECRETS", ".secrets/secrets.json")
 PLAYLIST = "Meeting Recordings"
+CHANNEL = "HireDue Team"
 FOLDER = "Meeting Recordings"
 
 
@@ -25,6 +26,9 @@ def main() -> None:
     g.share_with_domain(folder_id, "hiredue.com", "reader")
     playlist_id = mr.get("youtube_playlist_id", "")
     if not playlist_id and mr.get("google_youtube_refresh_token"):
+        names = g.channel_titles()
+        if CHANNEL not in names:
+            sys.exit(f"the YouTube token belongs to {names or 'no channel'}, not {CHANNEL!r}; rerun google_oauth_bootstrap.py --youtube and pick {CHANNEL!r} on the chooser")
         playlist_id = g.ensure_playlist(PLAYLIST)
     elif not playlist_id:
         print("no google_youtube_refresh_token yet: run google_oauth_bootstrap.py --youtube, then rerun this for the playlist")
