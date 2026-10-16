@@ -37,6 +37,9 @@ class FakeAttendee:
     def delete_data(self, bot_id):
         self.deleted.append(bot_id)
 
+    def participant_names(self, bot_id):
+        return ["Shivam Kasera", "Sneha", "B"]  # B is the bot name in these tests
+
 
 class FakeGoogle:
     def __init__(self, fail_upload_once=False):
@@ -107,6 +110,7 @@ def test_pipeline_runs_every_step_once(tmp_path):
     assert "<h1>Standup</h1>" in g.docs[0][2] and "[00:00:00] Shivam: hello" not in g.docs[0][2]
     assert g.tabs == [("doc1", "Transcript", ["[00:00:00] Shivam: hello"])]
     assert "Weekly sync" in g.docs[0][2] and "https://calendar/evt_1" in g.docs[0][2] and "20 Oct 2026, Tue" in g.docs[0][2]
+    assert "Shivam Kasera, Sneha</td>" in g.docs[0][2]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
     assert g.checklists == [("doc1", "Action Items")]
     assert g.emails == [("recorder@hiredue.com", ["shivam.kasera@hiredue.com", "guest@example.com"], "Notes: Standup")]
@@ -181,7 +185,7 @@ def test_event_people_skips_declined_recorder_and_rooms_and_keeps_organizer_firs
         {"email": "b@hiredue.com", "displayName": "B"}, {"email": "shivam.kasera@hiredue.com", "organizer": True}]}}
     out = event_people(ev, "recorder@hiredue.com")
     assert [p["email"] for p in out["people"]] == ["shivam.kasera@hiredue.com", "b@hiredue.com"]
-    assert out["people"][1]["name"] == "B" and out["calendar_link"] == "https://cal/x" and out["agenda"] == "agenda"
+    assert out["people"][0]["name"] == "Shivam Kasera" and out["people"][1]["name"] == "B" and out["calendar_link"] == "https://cal/x" and out["agenda"] == "agenda"
 
 
 def test_notes_sections_split_and_strip_checkboxes():

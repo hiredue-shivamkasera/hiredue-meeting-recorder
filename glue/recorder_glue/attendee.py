@@ -23,6 +23,23 @@ class AttendeeClient:
             yield from body.get("results", [])
             url = body.get("next")
 
+    def participant_names(self, bot_id: str) -> list[str]:
+        """Distinct names of the humans Meet showed in the call, in order of first appearance; empty if Attendee has nothing."""
+        names: list[str] = []
+        url: str | None = f"/bots/{bot_id}/participant_events"
+        while url:
+            r = self._http.get(url)
+            if r.status_code >= 400:
+                return names
+            body = r.json()
+            for ev in body.get("results", []):
+                n = (ev.get("participant_name") or "").strip()
+                if n and n not in names:
+                    names.append(n)
+            nxt = body.get("next")
+            url = nxt.split("/api/v1", 1)[1] if nxt and "/api/v1" in nxt else None
+        return names
+
     def create_bot(self, payload: dict[str, Any]) -> dict[str, Any]:
         r = self._http.post("/bots", json=payload)
         if r.status_code >= 400:

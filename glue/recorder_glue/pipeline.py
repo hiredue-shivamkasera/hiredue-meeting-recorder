@@ -75,8 +75,13 @@ def event_people(event: dict[str, Any], recorder_email: str) -> dict[str, Any]:
         if isinstance(a, dict) and a.get("responseStatus") == "declined":
             continue
         seen.add(email)
-        people.append({"email": email, "name": (a.get("displayName") if isinstance(a, dict) else None) or email.split("@")[0]})
+        people.append({"email": email, "name": (a.get("displayName") if isinstance(a, dict) else None) or pretty_name(email)})
     return {"people": people, "calendar_link": raw.get("htmlLink", ""), "agenda": (raw.get("description") or "").strip()}
+
+
+def pretty_name(email: str) -> str:
+    """shivam.kasera@hiredue.com -> Shivam Kasera, for invitees Google gives no display name for."""
+    return " ".join(part.capitalize() for part in re.split(r"[._-]+", email.split("@")[0]) if part)
 
 
 def date_label(date: str) -> str:
@@ -107,7 +112,7 @@ def plain_bullets(notes_md: str) -> str:
     return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
 
 
-def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str, people: list[dict[str, str]] | None = None, calendar_link: str = "", agenda: str = "") -> str:
+def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str, people: list[dict[str, str]] | None = None, calendar_link: str = "", agenda: str = "", attended: list[str] | None = None) -> str:
     """Same shape as the team's meeting-notes template: header table, Agenda, Notes, Action Items. The transcript goes into a second tab afterwards, so transcript_lines only decides the footer note."""
     sec = notes_sections(notes_md)
 
@@ -118,7 +123,7 @@ def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, trans
     def link(url: str) -> str:
         return f"<a href='{html.escape(url)}'>{html.escape(url)}</a>" if url else "(none)"
 
-    attendees = ", ".join(html.escape(p.get("name") or p.get("email", "")) for p in people or []) or "(see calendar invite)"
+    attendees = ", ".join(html.escape(n) for n in (attended or [p.get("name") or p.get("email", "") for p in people or []])) or "(see calendar invite)"
     rows = [("Date", html.escape(date_label(date))), ("Attendees", attendees), ("Calendar", link(calendar_link)), ("Recording", link(youtube_url))]
     table = "<table>" + "".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>"
     agenda_html = markdown.markdown(agenda) if agenda else "<ul><li>(no agenda in the invite)</li></ul>"
@@ -198,9 +203,13 @@ class RecordingPipeline:
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(title, date, lines), notes_version=notes_mod.NOTES_VERSION)
 
+        if "attended" not in st:
+            # Who Meet actually showed in the call, for the Attendees row. Sharing still follows the invite, because Meet gives names, not emails.
+            st = self.jobs.save_state(bot_id, attended=[n for n in self.attendee.participant_names(bot_id) if n != self.s.bot_name])
+
         if "doc" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
-            doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id, people, st["event"]["calendar_link"], st["event"]["agenda"]), folder)
+            doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id, people, st["event"]["calendar_link"], st["event"]["agenda"], st["attended"]), folder)
             self.google.add_transcript_tab(doc["id"], lines)
             self.google.make_checklist(doc["id"], "Action Items")
             st = self.jobs.save_state(bot_id, doc=doc)

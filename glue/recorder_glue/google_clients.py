@@ -138,11 +138,7 @@ class GoogleClients:
         ]}).execute()
         new_tab = res["replies"][1]["addDocumentTab"]["tabProperties"]["tabId"]
         body = "\n".join(transcript_lines) if transcript_lines else "No transcript was produced."
-        heading = f"{tab_title}\n"
-        docs.documents().batchUpdate(documentId=doc_id, body={"requests": [
-            {"insertText": {"location": {"tabId": new_tab, "index": 1}, "text": heading + body}},
-            {"updateParagraphStyle": {"range": {"tabId": new_tab, "startIndex": 1, "endIndex": len(heading)}, "paragraphStyle": {"namedStyleType": "HEADING_1"}, "fields": "namedStyleType"}},
-        ]}).execute()
+        docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"insertText": {"location": {"tabId": new_tab, "index": 1}, "text": body}}]}).execute()
         return new_tab
 
     def make_checklist(self, doc_id: str, heading: str = "Action Items") -> None:
@@ -171,7 +167,9 @@ class GoogleClients:
                     end = el["endIndex"]
             if start is None or end is None:
                 return
-            docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"createParagraphBullets": {"range": {"tabId": tab_id, "startIndex": start, "endIndex": end}, "bulletPreset": "BULLET_CHECKBOX"}}]}).execute()
+            # HTML import puts every bullet in the Doc on one shared list, so the checkbox preset would spread to all of them. Detaching the range first gives it a list of its own.
+            rng = {"tabId": tab_id, "startIndex": start, "endIndex": end}
+            docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"deleteParagraphBullets": {"range": rng}}, {"createParagraphBullets": {"range": rng, "bulletPreset": "BULLET_CHECKBOX"}}]}).execute()
         except HttpError as e:
             log.warning("could not make checklist in %s: %s", doc_id, e)
 
