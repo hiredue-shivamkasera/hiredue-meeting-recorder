@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any
 
-PLACEHOLDERS = ["DATE", "TITLE", "ATTENDEES", "INTERACTION", "CALENDAR", "AGENDA", "NOTES", "DECISIONS", "QUESTIONS", "ACTIONS", "TRANSCRIPT"]
+PLACEHOLDERS = ["DATE", "TITLE", "ATTENDEES", "INTERACTION", "CALENDAR", "RECORDING", "AGENDA", "NOTES", "DECISIONS", "QUESTIONS", "ACTIONS", "TRANSCRIPT"]
 
 # Paragraph order of the Notes tab. (text, named style, alignment or None, bullet preset or None)
 SKELETON: list[tuple[str, str, str | None, str | None]] = [
@@ -26,7 +26,7 @@ SKELETON: list[tuple[str, str, str | None, str | None]] = [
     ("Action Items", "HEADING_2", None, None),
     ("{{ACTIONS}}", "NORMAL_TEXT", None, "BULLET_CHECKBOX"),
 ]
-TABLE_ROWS = [("Attendees", "{{ATTENDEES}}"), ("Interaction", "{{INTERACTION}}"), ("Calendar", "{{CALENDAR}}")]
+TABLE_ROWS = [("Attendees", "{{ATTENDEES}}"), ("Interaction", "{{INTERACTION}}"), ("Calendar", "{{CALENDAR}}"), ("Recording", "{{RECORDING}}")]
 A4 = {"width": {"magnitude": 595.2755905511812, "unit": "PT"}, "height": {"magnitude": 841.8897637795277, "unit": "PT"}}
 PT = lambda n: {"magnitude": n, "unit": "PT"}  # noqa: E731
 

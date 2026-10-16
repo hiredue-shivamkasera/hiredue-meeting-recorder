@@ -121,8 +121,8 @@ def bullet_lines(section_md: str) -> str:
     return "\n".join(items) if items else "(none)"
 
 
-def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None) -> dict[str, str]:
-    """What goes into each {{PLACEHOLDER}} of the template. No video link: recordings are reached from YouTube, not from the notes."""
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "") -> dict[str, str]:
+    """What goes into each {{PLACEHOLDER}} of the template."""
     sec = notes_sections(notes_md)
     attendees = ", ".join(attended or [p.get("name") or p["email"] for p in people]) or "(see calendar invite)"
     agenda = event.get("agenda") or ""
@@ -132,6 +132,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "ATTENDEES": attendees,
         "INTERACTION": "Google Meet, recorded",
         "CALENDAR": event.get("calendar_link") or "(none)",
+        "RECORDING": youtube_url or "(none)",
         "AGENDA": bullet_lines(agenda) if agenda else "(no agenda in the invite)",
         "NOTES": bullet_lines(sec.get("summary", "")),
         "DECISIONS": bullet_lines(sec.get("decisions", "")),
@@ -216,10 +217,11 @@ class RecordingPipeline:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"])
+            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url)
             self.google.fill_placeholders(doc["id"], values)
-            if st["event"].get("calendar_link"):
-                self.google.link_text(doc["id"], st["event"]["calendar_link"], st["event"]["calendar_link"])
+            for url in (st["event"].get("calendar_link"), youtube_url):
+                if url:
+                    self.google.link_text(doc["id"], url, url)
             st = self.jobs.save_state(bot_id, doc=doc)
 
         if "shared" not in st:

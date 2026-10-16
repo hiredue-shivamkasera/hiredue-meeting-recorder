@@ -111,8 +111,8 @@ def test_pipeline_runs_every_step_once(tmp_path):
     values = g.filled[0][1]
     assert values["DATE"] == "20th Oct 2026, Tue" and values["TITLE"] == "Standup" and values["ATTENDEES"] == "Shivam Kasera, Sneha"
     assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello"
-    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello" and not any("youtu" in v for v in values.values())
-    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1")]
+    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello" and values["RECORDING"] == "https://youtu.be/vid123"
+    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
     assert g.emails == []  # SEND_EMAIL is off by default
     assert att.deleted == []  # recordings are kept unless DELETE_ATTENDEE_DATA=true
