@@ -49,7 +49,7 @@ def test_records_when_recorder_is_organizer():
 
 def test_bot_request_shape():
     req = build_bot_request(event(), bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe")
-    assert req["meeting_url"].startswith("https://meet.google.com/")
+    assert "meeting_url" not in req  # Attendee returns 400 if it is sent alongside calendar_event_id
     assert req["calendar_event_id"] == "evt_1"
     assert req["deduplication_key"] == "event:evt_1"
     assert req["recording_settings"] == {"format": "mp4", "view": "speaker_view"}

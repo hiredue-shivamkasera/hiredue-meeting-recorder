@@ -25,7 +25,8 @@ class AttendeeClient:
 
     def create_bot(self, payload: dict[str, Any]) -> dict[str, Any]:
         r = self._http.post("/bots", json=payload)
-        r.raise_for_status()
+        if r.status_code >= 400:
+            raise RuntimeError(f"Attendee refused the bot ({r.status_code}): {r.text[:500]}")
         return r.json()
 
     def delete_bot(self, bot_id: str) -> None:

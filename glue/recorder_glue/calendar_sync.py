@@ -61,7 +61,6 @@ def _parse_time(value: str | None) -> datetime | None:
 def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str) -> dict[str, Any]:
     title = (event.get("name") or "Meeting")[:200]
     return {
-        "meeting_url": event["meeting_url"],
         "bot_name": bot_name,
         "calendar_event_id": event["id"],
         "deduplication_key": f"event:{event['id']}",
