@@ -88,3 +88,15 @@ def test_doc_hides_video_link_when_guests_are_invited():
 
 def test_can_see():
     assert can_see("a@hiredue.com", ["A@hiredue.com"], ADMINS) and can_see("shivam.kasera@hiredue.com", [], ADMINS) and not can_see("b@hiredue.com", ["a@hiredue.com"], ADMINS)
+
+
+def test_last_recording_says_how_long_ago_and_whether_it_worked():
+    jobs = [job("b1", "Standup", ["a@hiredue.com"]), job("b2", "Board", ["a@hiredue.com"], status="failed")]
+    jobs[0]["updated_at"] = (NOW - timedelta(hours=2)).isoformat(); jobs[0]["state"]["video_confirmed"] = "succeeded"; jobs[0]["state"]["shared"] = []
+    jobs[1]["updated_at"] = (NOW - timedelta(minutes=5)).isoformat(); jobs[1]["last_error"] = "RuntimeError: YouTube refused"
+    last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
+    assert last["title"] == "Standup" and last["ago"] == "2 h ago" and last["verdict"] == "delivered: video, notes, shared" and not last["lit"]
+    jobs.reverse()
+    last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
+    assert last["title"] == "Board" and last["ago"] == "5 min ago" and last["verdict"].startswith("FAILED") and last["lit"]
+    assert dashboard.relative((NOW - timedelta(days=3)).isoformat(), NOW) == "3 d ago" and dashboard.relative(NOW.isoformat(), NOW) == "just now"

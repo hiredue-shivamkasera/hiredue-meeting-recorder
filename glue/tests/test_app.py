@@ -127,7 +127,7 @@ def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
     r = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "a@hiredue.com"})
     assert r.status_code == 200
     page = r.text
-    assert "Standup" in page and "will record" in page and "Live one" in page and "Old sync" in page and "https://docs/d1" in page and "https://youtu.be/v1" in page and "Healthy" in page
+    assert "Standup" in page and "Will record" in page and "Live one" in page and "Old sync" in page and "https://docs/d1" in page and "https://youtu.be/v1" in page and "Ready to record" in page
     other = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
     assert "Old sync" not in other and "Standup" not in other
     assert client.get("/").status_code == 401

@@ -1,0 +1,22 @@
+[
+  {
+    "antipattern": "wide-tracking",
+    "name": "Wide letter spacing on body text",
+    "description": "Letter spacing above 0.05em on body text disrupts natural character groupings and slows reading. Reserve wide tracking for short uppercase labels only.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/Users/shivam/Desktop/Ventures/HireDue/hiredue-dev/hiredue-meeting-recorder/glue/recorder_glue/templates/base.html",
+    "line": 0,
+    "snippet": "letter-spacing: 0.06em on body text"
+  },
+  {
+    "antipattern": "pulsing-dot",
+    "name": "Pulsing status dot",
+    "description": "Small pulsing status dots simulate liveness decoratively. Reserve pulse animation for indicators tied to genuinely live, changing data; a static indicator with clear labeling is honest and calmer.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/Users/shivam/Desktop/Ventures/HireDue/hiredue-dev/hiredue-meeting-recorder/glue/recorder_glue/templates/base.html",
+    "line": 0,
+    "snippet": ".status.live::before — 8x8px dot with infinite \"pulse\" animation"
+  }
+]

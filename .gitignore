@@ -7,3 +7,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 .env.telemetry
+.impeccable/ref/
+.impeccable/serve.out
+.impeccable/answer.out
+.impeccable/review/

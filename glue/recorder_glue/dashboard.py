@@ -21,6 +21,14 @@ def _ist(iso: str | None) -> datetime | None:
         return None
 
 
+def _short_date(ymd: str) -> str:
+    """2026-10-16 -> 16 Oct 2026."""
+    try:
+        return datetime.strptime(ymd, "%Y-%m-%d").strftime("%d %b %Y").lstrip("0")
+    except ValueError:
+        return ymd
+
+
 def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...]) -> list[dict[str, Any]]:
     """Finished and in-flight recordings the user may see, newest first."""
     out = []
@@ -36,6 +44,7 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "bot_id": j["bot_id"],
             "title": meta.get("title") or j["bot_id"],
             "date": meta.get("date") or (j.get("created_at") or "")[:10],
+            "date_label": _short_date(meta.get("date") or (j.get("created_at") or "")[:10]),
             "people": ", ".join(pretty_name(e) for e in people) or "—",
             "attended": ", ".join(st.get("attended") or []),
             "doc": (st.get("doc") or {}).get("link", ""),
@@ -90,6 +99,40 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
             "why": why,
         })
     return sorted(out, key=lambda m: m["start_sort"])
+
+
+def relative(iso: str | None, now: datetime) -> str:
+    """'35 min ago', '2 h ago', '3 d ago'."""
+    try:
+        t = datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=timezone.utc)
+    s = max(0, int((now - t).total_seconds()))
+    if s < 90:
+        return "just now"
+    if s < 3600:
+        return f"{s // 60} min ago"
+    if s < 86400:
+        return f"{s // 3600} h ago"
+    return f"{s // 86400} d ago"
+
+
+def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime) -> dict[str, Any] | None:
+    """The most recent recording the user may see, with a one-line verdict on whether everything was delivered."""
+    for m in recorded_meetings(jobs, user, admins):
+        row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
+        st = row.get("state") or {}
+        if m["status"] == "done":
+            parts = [p for p, ok in (("video", st.get("video_confirmed")), ("notes", st.get("doc")), ("shared", st.get("shared") is not None)) if ok]
+            verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
+        elif m["status"] == "failed":
+            verdict, lit = "FAILED: " + (m["error"] or "see Health"), True
+        else:
+            verdict, lit = m["status"].replace("_", " "), False
+        return {**m, "ago": relative(row.get("updated_at"), now), "verdict": verdict, "lit": lit}
+    return None
 
 
 def happening_now(bots: list[dict[str, Any]]) -> list[dict[str, Any]]:

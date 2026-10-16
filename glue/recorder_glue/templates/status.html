@@ -1,16 +1,29 @@
 {% extends "base.html" %}
 {% block title %}Recorder health{% endblock %}
 {% block body %}
-<div class="card">
-  <div class="verdict {{ 'ok' if health.ready else 'bad' }}">{{ 'Ready to record' if health.ready else 'Not ready' }}</div>
-  <div class="muted">{{ health.verdict if not health.ready else 'Every dependency answered correctly a moment ago.' }} Checked {{ health.checked_at }}. Live checks, page refreshes every minute.</div>
-</div>
-<div class="card"><h2>Checks</h2>
-<table class="checks">
-{% for name, c in health.checks.items() %}
-<tr><td style="color:{{ '#1a7f37' if c.ok else ('#b42318' if name in critical else '#9a6700') }}">{{ '✔' if c.ok else ('✘' if name in critical else '⚠') }}</td>
-<td><b>{{ labels.get(name, name) }}</b><div class="sub">{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="sub">· {{ r }}</div>{% endfor %}</td></tr>
-{% endfor %}
-</table></div>
-<p class="muted">A meeting is recorded when recorder@hiredue.com is on the invite, the invite has a Google Meet link, the title does not contain [no-rec], and nobody switched it off on the Meetings page. The bot joins at the start time and waits up to 20 minutes for the first person.</p>
+<section class="panel strip" aria-label="Health">
+  <div>
+    <span class="lbl">Recorder</span>
+    {% if health.ready %}<span class="verdict">Ready to record</span><div class="why">Every dependency answered correctly at {{ health.checked_at }}.</div>
+    {% else %}<span class="verdict lit">Not ready</span><div class="why">Failed: {{ health.verdict|replace('NOT READY: ', '') }}. The rows lit below say what and why.</div>{% endif %}
+  </div>
+  <div><span class="lbl">How this works</span><div class="sub">Every row is checked live when the page loads, nothing is cached. The page reloads itself every minute, so it can stay open during a call.</div></div>
+  <div><span class="lbl">When is a meeting recorded</span><div class="sub">recorder@hiredue.com on the invite, a Google Meet link, no [no-rec] in the title, not switched off on the Meetings page. The bot joins at the start and waits 20 minutes for the first person.</div></div>
+</section>
+<meta http-equiv="refresh" content="60">
+<section class="panel" aria-label="Checks">
+  <div class="panel-head"><h2>Checks</h2><span class="meta">{{ health.checks|length }} live · {{ health.checked_at }}</span></div>
+  <table class="board">
+    <thead><tr><th>Result</th><th>Check</th><th>Detail</th></tr></thead>
+    <tbody>
+    {% for name, c in health.checks.items() %}
+    <tr>
+      <td class="s">{% if c.ok %}<span class="status">OK</span>{% elif name in critical %}<span class="status lit">Fail</span>{% else %}<span class="status lit">Check</span>{% endif %}</td>
+      <td class="m"><div class="title">{{ labels.get(name, name) }}</div></td>
+      <td><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="people mono" style="font-size:12px;margin-top:3px">{{ r }}</div>{% endfor %}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</section>
 {% endblock %}

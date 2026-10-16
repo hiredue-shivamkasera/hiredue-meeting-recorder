@@ -231,7 +231,7 @@ def status(request: Request):
     """Live pre-meeting check. HTML for a browser, JSON for everything else."""
     summary = _health(request)
     if "text/html" in request.headers.get("accept", ""):
-        return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS)
+        return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS, clock=datetime.now(timezone.utc).astimezone(dashboard.IST).strftime("%H:%M IST"))
     return summary
 
 
@@ -243,12 +243,17 @@ def home(request: Request):
     now = datetime.now(timezone.utc)
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     health = _health(request)
+    jobs = worker.jobs.recent(500)
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now)
     return _render(
         request, "dashboard.html", page="dashboard", user=user, health=health,
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
-        upcoming=dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now),
-        recorded=dashboard.recorded_meetings(worker.jobs.recent(500), user, s.admin_emails),
+        upcoming=upcoming,
+        next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),
+        recorded=dashboard.recorded_meetings(jobs, user, s.admin_emails),
+        last=dashboard.last_recording(jobs, user, s.admin_emails, now),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
+        clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
     )
 
 
