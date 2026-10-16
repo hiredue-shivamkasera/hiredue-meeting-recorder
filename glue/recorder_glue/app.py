@@ -124,7 +124,8 @@ class Worker:
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
-        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides())
+        live_event_ids = {(b.get("metadata") or {}).get("event_id") for b in self.attendee.active_bots()} - {None, ""}
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides(), live_event_ids=live_event_ids)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         return counts

@@ -90,3 +90,18 @@ def test_reconcile_never_cancels_a_bot_already_in_the_call():
     live = event(name="x [no-rec]", bots=[{"id": "bot_9", "state": "joined_recording"}])
     reconcile(client, RULE, [live], bot_name="B", transcription_model="m", now=NOW)
     assert client.deleted == []
+
+
+def test_started_meeting_is_handed_over_by_meeting_url():
+    from datetime import timedelta
+    started = event(start_time=(NOW - timedelta(seconds=3)).isoformat())
+    req = build_bot_request(started, bot_name="B", transcription_model="m", now=NOW)
+    assert req["meeting_url"] == started["meeting_url"]
+    assert "calendar_event_id" not in req  # Attendee would reject a join_at three seconds in the past
+    assert req["deduplication_key"] == "event:evt_1" and req["metadata"]["event_id"] == "evt_1"
+
+
+def test_reconcile_does_not_resend_a_bot_already_in_a_started_meeting():
+    client = FakeAttendee()
+    counts = reconcile(client, RULE, [event()], bot_name="B", transcription_model="m", now=NOW, live_event_ids={"evt_1"})
+    assert counts["unchanged"] == 1 and client.created == []

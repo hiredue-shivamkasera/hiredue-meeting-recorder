@@ -69,11 +69,16 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200) -> dict[str, Any]:
+def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200, now: datetime | None = None) -> dict[str, Any]:
+    """A meeting that has not started is handed to Attendee by calendar_event_id, so it joins at the event's start. One that has already started is handed over by meeting_url instead: Attendee derives join_at from the event and rejects any join_at in the past, even by seconds, and it refuses meeting_url alongside calendar_event_id."""
     title = (event.get("name") or "Meeting")[:200]
+    now = now or datetime.now(timezone.utc)
+    start = _parse_time(event.get("start_time"))
+    started = start is not None and start <= now
+    handle = {"meeting_url": event.get("meeting_url") or ""} if started else {"calendar_event_id": event["id"]}
     return {
         "bot_name": bot_name,
-        "calendar_event_id": event["id"],
+        **handle,
         "deduplication_key": f"event:{event['id']}",
         "metadata": {"event_id": event["id"], "title": title, "start_time": event.get("start_time") or ""},
         "recording_settings": {"format": "mp4", "view": "speaker_view"},
@@ -93,15 +98,18 @@ def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
 
 
-def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None) -> dict[str, int]:
-    """Create or cancel bots so each event matches the rule. Returns counts for logging and tests."""
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None, live_event_ids: set[str] | None = None) -> dict[str, int]:
+    """Create or cancel bots so each event matches the rule. Returns counts for logging and tests. live_event_ids are the event ids carried in the metadata of bots that are still active: a bot sent into an already-running meeting is created by meeting_url, so Attendee does not link it to the event and it would otherwise be created again on every sync."""
     counts = {"created": 0, "cancelled": 0, "unchanged": 0}
     for event in events:
         wants = rule.wants_bot(event, now, overrides)
         existing = active_bots(event)
+        if not existing and event["id"] in (live_event_ids or set()):
+            counts["unchanged"] += 1
+            continue
         if wants and not existing:
             try:
-                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model, initial_wait_seconds=initial_wait_seconds))
+                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model, initial_wait_seconds=initial_wait_seconds, now=now))
                 log.info("bot %s scheduled for event %s (%s)", bot.get("id"), event["id"], event.get("name"))
                 counts["created"] += 1
             except Exception:
