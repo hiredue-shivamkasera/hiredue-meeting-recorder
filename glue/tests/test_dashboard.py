@@ -1,0 +1,90 @@
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from recorder_glue import dashboard
+from recorder_glue.access import can_see
+from recorder_glue.calendar_sync import Rule, event_key
+from recorder_glue.pipeline import doc_values
+
+ADMINS = ("shivam.kasera@hiredue.com",)
+NOW = datetime(2026, 10, 16, 6, 0, tzinfo=timezone.utc)
+
+
+def job(bot_id, title, people, video="vid", doc="https://docs/x", status="done", skipped=None):
+    st = {"meta": {"title": title, "date": "2026-10-16", "meeting_url": "https://meet.google.com/a"}, "event": {"people": [{"email": p, "name": p} for p in people]}, "video_id": video, "doc": {"link": doc}, "attended": []}
+    if skipped:
+        st["skipped"] = skipped
+    return {"bot_id": bot_id, "status": status, "state": st, "created_at": "2026-10-16T06:00:00"}
+
+
+def test_people_see_only_their_meetings_and_admins_see_all():
+    jobs = [job("b1", "Standup", ["a@hiredue.com", "b@hiredue.com"]), job("b2", "Board", ["c@hiredue.com"]), job("b3", "Empty", ["a@hiredue.com"], skipped="nobody joined")]
+    assert [m["title"] for m in dashboard.recorded_meetings(jobs, "a@hiredue.com", ADMINS)] == ["Standup"]
+    assert [m["title"] for m in dashboard.recorded_meetings(jobs, "shivam.kasera@hiredue.com", ADMINS)] == ["Standup", "Board"]
+    assert dashboard.recorded_meetings(jobs, "nobody@hiredue.com", ADMINS) == []
+    m = dashboard.recorded_meetings(jobs, "a@hiredue.com", ADMINS)[0]
+    assert m["video"] == "https://youtu.be/vid" and m["doc"] == "https://docs/x"
+
+
+def event(name, start, people, bots=(), recorder=True, url="https://meet.google.com/a", key="g1"):
+    att = [{"email": p} for p in people] + ([{"email": "recorder@hiredue.com"}] if recorder else [])
+    return {"id": "evt_" + key, "platform_uuid": key, "name": name, "start_time": start.isoformat(), "end_time": (start + timedelta(minutes=30)).isoformat(), "meeting_url": url, "attendees": att, "bots": [{"state": s} for s in bots], "raw": {"organizer": {"email": people[0]}, "attendees": att, "htmlLink": "https://cal/" + key}}
+
+
+def test_upcoming_filters_and_explains():
+    soon = NOW + timedelta(hours=2)
+    events = [
+        event("Standup", soon, ["a@hiredue.com"], bots=["scheduled"], key="g1"),
+        event("Board", soon, ["c@hiredue.com"], key="g2"),
+        event("No link", soon, ["a@hiredue.com"], url="", key="g3"),
+        event("Off", soon, ["a@hiredue.com"], key="g4"),
+        event("Far", NOW + timedelta(days=20), ["a@hiredue.com"], key="g5"),
+    ]
+    rows = dashboard.upcoming_meetings(events, "a@hiredue.com", ADMINS, "recorder@hiredue.com", {"g4": False}, NOW)
+    by = {r["title"]: r for r in rows}
+    assert set(by) == {"Standup", "No link", "Off"}
+    assert by["Standup"]["will_record"] and by["Standup"]["why"] == "bot scheduled" and by["Standup"]["can_toggle"]
+    assert not by["No link"]["will_record"] and by["No link"]["why"] == "no Google Meet link" and not by["No link"]["can_toggle"]
+    assert not by["Off"]["will_record"] and by["Off"]["why"] == "switched off" and by["Off"]["record_switch"] is False
+    assert len(dashboard.upcoming_meetings(events, "shivam.kasera@hiredue.com", ADMINS, "recorder@hiredue.com", {}, NOW)) == 4
+
+
+def test_rule_honours_overrides_and_running_meetings():
+    rule = Rule("recorder@hiredue.com", "[no-rec]")
+    running = event("Running", NOW - timedelta(minutes=10), ["a@hiredue.com"], key="g9")
+    assert rule.wants_bot(running, NOW)  # started 10 minutes ago, ends in 20: join now
+    over = event("Over", NOW - timedelta(hours=2), ["a@hiredue.com"], key="g10")
+    assert not rule.wants_bot(over, NOW)
+    future = event("Future", NOW + timedelta(hours=1), ["a@hiredue.com"], key="g11")
+    assert rule.wants_bot(future, NOW) and not rule.wants_bot(future, NOW, {"g11": False}) and rule.wants_bot(future, NOW, {"g11": True})
+    assert event_key(future) == "g11"
+
+
+def test_record_now_builds_an_immediate_bot_shared_with_the_requester():
+    req, seed = dashboard.record_now_request("join here https://meet.google.com/abc-defg-hij?authuser=0", "sneha@hiredue.com", "HireDue Recorder", "m")
+    assert req["meeting_url"] == "https://meet.google.com/abc-defg-hij" and "join_at" not in req and "calendar_event_id" not in req
+    assert req["google_meet_settings"]["use_login"] and req["metadata"]["requested_by"] == "sneha@hiredue.com"
+    assert seed["event"]["people"] == [{"email": "sneha@hiredue.com", "name": "Sneha"}]
+    with pytest.raises(ValueError):
+        dashboard.record_now_request("https://zoom.us/j/1", "x@hiredue.com", "B", "m")
+
+
+def test_schedule_request_validates_and_adds_the_requester():
+    spec = dashboard.schedule_request({"title": "Sync", "date": "2026-10-20", "time": "10:30", "minutes": "45", "attendees": "a@hiredue.com, guest@example.com recorder@hiredue.com", "record": "on"}, "me@hiredue.com", "recorder@hiredue.com")
+    assert spec["attendees"] == ["me@hiredue.com", "a@hiredue.com", "guest@example.com"]
+    assert spec["start_iso"].startswith("2026-10-20T10:30:00+05:30") and spec["end_iso"].startswith("2026-10-20T11:15:00+05:30") and spec["record"]
+    assert not dashboard.schedule_request({"title": "x", "date": "2026-10-20", "time": "10:30"}, "me@hiredue.com", "recorder@hiredue.com")["record"]
+    with pytest.raises(ValueError):
+        dashboard.schedule_request({"title": "", "date": "2026-10-20", "time": "10:30"}, "me@hiredue.com", "recorder@hiredue.com")
+
+
+def test_doc_hides_video_link_when_guests_are_invited():
+    internal = [{"email": "a@hiredue.com", "name": "A"}]
+    mixed = internal + [{"email": "g@example.com", "name": "G"}]
+    assert doc_values("T", "2026-10-16", "", [], internal, {}, None, "https://youtu.be/v", "hiredue.com", "https://m/glue")["RECORDING"] == "https://youtu.be/v"
+    assert "https://m/glue" in doc_values("T", "2026-10-16", "", [], mixed, {}, None, "https://youtu.be/v", "hiredue.com", "https://m/glue")["RECORDING"]
+
+
+def test_can_see():
+    assert can_see("a@hiredue.com", ["A@hiredue.com"], ADMINS) and can_see("shivam.kasera@hiredue.com", [], ADMINS) and not can_see("b@hiredue.com", ["a@hiredue.com"], ADMINS)

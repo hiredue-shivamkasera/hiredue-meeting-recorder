@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Meeting recorder{% endblock %}</title>
+<style>
+  :root { --ok:#1a7f37; --warn:#9a6700; --bad:#b42318; --ink:#1f2328; --muted:#656d76; --line:#d0d7de; --bg:#f6f8fa; --card:#fff; --accent:#0969da; }
+  * { box-sizing:border-box }
+  body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color:var(--ink); background:var(--bg); font-size:15px; line-height:1.45 }
+  header { background:var(--card); border-bottom:1px solid var(--line); }
+  .wrap { max-width:1100px; margin:0 auto; padding:0 20px }
+  header .wrap { display:flex; align-items:center; gap:18px; height:60px }
+  header h1 { font-size:18px; margin:0; font-weight:600 }
+  header nav a { color:var(--muted); text-decoration:none; margin-right:14px } header nav a.active, header nav a:hover { color:var(--ink) }
+  .spacer { flex:1 } .who { color:var(--muted); font-size:13px }
+  .pill { display:inline-flex; align-items:center; gap:6px; padding:4px 10px; border-radius:999px; font-weight:600; font-size:13px; text-decoration:none; color:#fff }
+  .pill.ok { background:var(--ok) } .pill.bad { background:var(--bad) } .pill.warn { background:var(--warn) }
+  main { padding:24px 0 60px }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:18px 20px; margin-bottom:20px }
+  .card h2 { font-size:16px; margin:0 0 12px; display:flex; align-items:center; gap:10px } .card h2 .count { color:var(--muted); font-weight:400; font-size:13px }
+  table { width:100%; border-collapse:collapse } th { text-align:left; font-size:12px; color:var(--muted); font-weight:600; text-transform:uppercase; letter-spacing:.03em; padding:6px 8px; border-bottom:1px solid var(--line) }
+  td { padding:10px 8px; border-bottom:1px solid #eaeef2; vertical-align:top } tr:last-child td { border-bottom:0 }
+  td.nowrap, th.nowrap { white-space:nowrap } .muted { color:var(--muted); font-size:13px }
+  a { color:var(--accent) } a.btn, button.btn { display:inline-block; padding:7px 12px; border-radius:6px; border:1px solid var(--line); background:#fff; color:var(--ink); font-weight:600; font-size:13px; cursor:pointer; text-decoration:none }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:#fff } .btn.small { padding:4px 9px; font-size:12px } .btn.danger { color:var(--bad) }
+  form.inline { display:inline } .tag { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600 }
+  .tag.ok { background:#dafbe1; color:var(--ok) } .tag.off { background:#f3f4f6; color:var(--muted) } .tag.bad { background:#ffebe9; color:var(--bad) } .tag.warn { background:#fff8c5; color:var(--warn) } .tag.live { background:#ddf4ff; color:var(--accent) }
+  .flash { padding:10px 14px; border-radius:8px; margin-bottom:18px; background:#dafbe1; color:var(--ok); border:1px solid #aceebb } .flash.bad { background:#ffebe9; color:var(--bad); border-color:#ffcecb }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:20px } @media (max-width:800px) { .grid { grid-template-columns:1fr } }
+  label { display:block; font-size:13px; font-weight:600; margin:10px 0 4px } input[type=text], input[type=url], input[type=date], input[type=time], input[type=number], textarea { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:inherit }
+  .row { display:flex; gap:12px } .row > div { flex:1 } .check { display:flex; align-items:center; gap:8px; margin-top:12px; font-weight:500 }
+  .search { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; font:inherit; margin-bottom:10px }
+  .verdict { font-size:30px; font-weight:700; margin:4px 0 2px } .verdict.ok { color:var(--ok) } .verdict.bad { color:var(--bad) }
+  .checks td:first-child { width:32px; font-size:18px } .sub { color:var(--muted); font-size:13px }
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <h1>Meeting recorder</h1>
+  <nav><a href="{{ base }}/" class="{{ 'active' if page == 'dashboard' else '' }}">Meetings</a><a href="{{ base }}/status" class="{{ 'active' if page == 'status' else '' }}">Health</a></nav>
+  <div class="spacer"></div>
+  {% if health %}<a class="pill {{ 'ok' if health.ready else 'bad' }}" href="{{ base }}/status" title="{{ health.verdict }}">{{ '●' }} {{ 'Healthy' if health.ready else 'Needs attention' }}</a>{% endif %}
+  <span class="who">{{ user }}</span>
+</div></header>
+<main><div class="wrap">
+{% if flash %}<div class="flash {{ 'bad' if flash_bad else '' }}">{{ flash }}</div>{% endif %}
+{% block body %}{% endblock %}
+</div></main>
+</body></html>

@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block body %}
+{% if now_list %}
+<div class="card"><h2>Happening now</h2><table>
+<tr><th>Meeting</th><th>Bot</th><th></th></tr>
+{% for m in now_list %}<tr><td>{{ m.title }}</td><td><span class="tag live">{{ m.state }}</span></td><td class="nowrap">{% if m.meeting_url %}<a href="{{ m.meeting_url }}" target="_blank">Open Meet</a>{% endif %}</td></tr>{% endfor %}
+</table></div>
+{% endif %}
+
+<div class="grid">
+<div class="card"><h2>Record a meeting that is already running</h2>
+<p class="muted">Paste the Google Meet link. The bot joins within a minute. If recorder@ is not on the invite, someone in the call has to admit it when it knocks. The notes Doc is shared with you.</p>
+<form method="post" action="{{ base }}/record-now">
+  <label for="meeting_url">Google Meet link</label>
+  <input type="url" id="meeting_url" name="meeting_url" placeholder="https://meet.google.com/abc-defg-hij" required>
+  <div style="margin-top:12px"><button class="btn primary" type="submit">Send the recorder now</button></div>
+</form></div>
+
+<div class="card"><h2>Schedule a meeting</h2>
+<p class="muted">Creates the calendar invite with a Meet link, from recorder@'s calendar, and sends it to everyone listed. You are added automatically.</p>
+<form method="post" action="{{ base }}/schedule">
+  <label for="title">Title</label><input type="text" id="title" name="title" required>
+  <div class="row"><div><label for="date">Date</label><input type="date" id="date" name="date" value="{{ today }}" required></div>
+  <div><label for="time">Start (IST)</label><input type="time" id="time" name="time" value="10:00" required></div>
+  <div><label for="minutes">Minutes</label><input type="number" id="minutes" name="minutes" value="30" min="5" max="480"></div></div>
+  <label for="attendees">Attendees (emails, comma separated)</label><input type="text" id="attendees" name="attendees" placeholder="sanglap@hiredue.com, guest@example.com">
+  <label for="description">Agenda (optional, appears in the notes)</label><textarea id="description" name="description" rows="2"></textarea>
+  <label class="check"><input type="checkbox" name="record" checked> Record this meeting</label>
+  <div style="margin-top:12px"><button class="btn primary" type="submit">Create invite</button></div>
+</form></div>
+</div>
+
+<div class="card"><h2>Upcoming <span class="count">next 7 days, {{ upcoming|length }} with the recorder invited</span></h2>
+{% if upcoming %}<table>
+<tr><th class="nowrap">When</th><th>Meeting</th><th>People</th><th>Recording</th><th></th></tr>
+{% for m in upcoming %}<tr>
+<td class="nowrap">{{ m.when }}</td>
+<td>{% if m.calendar_link %}<a href="{{ m.calendar_link }}" target="_blank">{{ m.title }}</a>{% else %}{{ m.title }}{% endif %}{% if m.meeting_url %} <a class="muted" href="{{ m.meeting_url }}" target="_blank">Meet</a>{% endif %}</td>
+<td class="muted">{{ m.people }}</td>
+<td><span class="tag {{ 'ok' if m.will_record else 'off' }}">{{ 'will record' if m.will_record else 'not recording' }}</span> <span class="muted">{{ m.why }}</span></td>
+<td class="nowrap">{% if m.can_toggle %}<form class="inline" method="post" action="{{ base }}/events/{{ m.key }}/record"><input type="hidden" name="record" value="{{ 'no' if m.record_switch else 'yes' }}"><button class="btn small {{ 'danger' if m.record_switch else '' }}" type="submit">{{ 'Switch off' if m.record_switch else 'Switch on' }}</button></form>{% endif %}</td>
+</tr>{% endfor %}
+</table>{% else %}<p class="muted">No upcoming meetings with recorder@hiredue.com on the invite. Add recorder@hiredue.com to any Google Calendar invite with a Meet link and it will appear here.</p>{% endif %}
+</div>
+
+<div class="card"><h2>Recorded meetings <span class="count">{{ recorded|length }} you were part of</span></h2>
+<input class="search" type="text" placeholder="Filter by title, person or date" oninput="var q=this.value.toLowerCase();document.querySelectorAll('#rec tr[data-row]').forEach(function(r){r.style.display=r.textContent.toLowerCase().indexOf(q)>-1?'':'none'})">
+<table id="rec">
+<tr><th class="nowrap">Date</th><th>Meeting</th><th>People</th><th>Notes</th><th>Video</th><th>Status</th></tr>
+{% for m in recorded %}<tr data-row>
+<td class="nowrap">{{ m.date }}</td>
+<td>{{ m.title }}</td>
+<td class="muted">{{ m.attended or m.people }}</td>
+<td class="nowrap">{% if m.doc %}<a href="{{ m.doc }}" target="_blank">Notes & transcript</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+<td class="nowrap">{% if m.video %}<a href="{{ m.video }}" target="_blank">Watch</a>{% else %}<span class="muted">—</span>{% endif %}</td>
+<td>{% if m.status == 'done' %}<span class="tag ok">done</span>{% elif m.status == 'failed' %}<span class="tag bad">failed</span><div class="sub">{{ m.error }}</div>{% else %}<span class="tag warn">{{ m.status }}</span>{% endif %}</td>
+</tr>{% endfor %}
+{% if not recorded %}<tr><td colspan="6" class="muted">Nothing yet. Recordings appear here about ten minutes after a meeting ends.</td></tr>{% endif %}
+</table></div>
+{% endblock %}

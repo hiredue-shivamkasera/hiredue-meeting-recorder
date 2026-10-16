@@ -16,6 +16,7 @@ log = logging.getLogger(__name__)
 
 ACCOUNT_SCOPES = [
     "https://www.googleapis.com/auth/calendar.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.send",
 ]
@@ -54,6 +55,22 @@ class GoogleClients:
             if status:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
+
+    def create_event(self, summary: str, start_iso: str, end_iso: str, attendees: list[str], description: str = "", timezone: str = "Asia/Kolkata") -> dict[str, str]:
+        """A calendar event on recorder@'s own calendar with a fresh Google Meet link, invitations sent to the attendees. Needs the calendar.events scope on the account token."""
+        import uuid
+
+        body: dict[str, Any] = {
+            "summary": summary,
+            "description": description,
+            "start": {"dateTime": start_iso, "timeZone": timezone},
+            "end": {"dateTime": end_iso, "timeZone": timezone},
+            "attendees": [{"email": a} for a in attendees],
+            "conferenceData": {"createRequest": {"requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}},
+            "guestsCanModify": True,
+        }
+        ev = self._svc("calendar", "v3").events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates="all").execute()
+        return {"id": ev["id"], "link": ev.get("htmlLink", ""), "meet": ev.get("hangoutLink", "")}
 
     def probe(self, root_folder_id: str, template_id: str) -> str:
         """Touches Drive, Docs and YouTube with the real tokens; raises on the first thing that is broken."""

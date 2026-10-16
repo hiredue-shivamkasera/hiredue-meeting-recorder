@@ -1,6 +1,6 @@
 """The recording rule and the reconcile loop.
 
-A calendar event gets a bot when recorder@ is an attendee, the event has a Google Meet link, its title does not carry the no-record tag, and it has not already started. Everything else is off. Deciding is a pure function so the rule is testable without Attendee.
+A calendar event gets a bot when recorder@ is an attendee, the event has a Google Meet link, its title does not carry the no-record tag, nobody switched it off on the dashboard, and it has not ended yet. A meeting that is already running gets a bot that joins straight away, which is how "add the recorder to a running meeting" works. Deciding is a pure function so the rule is testable without Attendee.
 """
 from __future__ import annotations
 
@@ -22,9 +22,12 @@ class Rule:
     recorder_email: str
     no_rec_tag: str
 
-    def wants_bot(self, event: dict[str, Any], now: datetime | None = None) -> bool:
+    def wants_bot(self, event: dict[str, Any], now: datetime | None = None, overrides: dict[str, bool] | None = None) -> bool:
         now = now or datetime.now(timezone.utc)
         if event.get("is_deleted"):
+            return False
+        override = (overrides or {}).get(event_key(event))
+        if override is False:
             return False
         url = event.get("meeting_url") or ""
         if "meet.google.com/" not in url:
@@ -35,8 +38,11 @@ class Rule:
         if not self._recorder_invited(event):
             return False
         start = _parse_time(event.get("start_time"))
-        if start is None or start < now - timedelta(minutes=1):
+        end = _parse_time(event.get("end_time"))
+        if start is None:
             return False
+        if start < now - timedelta(minutes=1) and (end is None or end <= now):
+            return False  # over, or started with no known end
         return True
 
     def _recorder_invited(self, event: dict[str, Any]) -> bool:
@@ -47,6 +53,11 @@ class Rule:
                 return True
         organizer = ((event.get("raw") or {}).get("organizer") or {}).get("email", "")
         return organizer.lower() == self.recorder_email
+
+
+def event_key(event: dict[str, Any]) -> str:
+    """The Google event id when Attendee gives it, else Attendee's own id."""
+    return event.get("platform_uuid") or event.get("id") or ""
 
 
 def _parse_time(value: str | None) -> datetime | None:
@@ -82,11 +93,11 @@ def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
 
 
-def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200) -> dict[str, int]:
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None) -> dict[str, int]:
     """Create or cancel bots so each event matches the rule. Returns counts for logging and tests."""
     counts = {"created": 0, "cancelled": 0, "unchanged": 0}
     for event in events:
-        wants = rule.wants_bot(event, now)
+        wants = rule.wants_bot(event, now, overrides)
         existing = active_bots(event)
         if wants and not existing:
             try:

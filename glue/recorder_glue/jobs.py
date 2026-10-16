@@ -17,6 +17,8 @@ class JobStore:
                 "CREATE TABLE IF NOT EXISTS jobs (bot_id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '{}', last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
             )
             c.execute("CREATE TABLE IF NOT EXISTS seen_webhooks (idempotency_key TEXT PRIMARY KEY, received_at TEXT NOT NULL)")
+            # Per-meeting "record" switch flipped from the dashboard. Keyed by the Google event id so it survives Attendee re-syncs.
+            c.execute("CREATE TABLE IF NOT EXISTS event_overrides (event_key TEXT PRIMARY KEY, record INTEGER NOT NULL, set_by TEXT, updated_at TEXT NOT NULL)")
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
@@ -36,6 +38,19 @@ class JobStore:
                 return True
             c.execute("INSERT INTO seen_webhooks VALUES (?, ?)", (idempotency_key, self._now()))
             return False
+
+    def set_override(self, event_key: str, record: bool, set_by: str = "") -> None:
+        with self._lock, self._conn() as c:
+            c.execute("INSERT INTO event_overrides VALUES (?, ?, ?, ?) ON CONFLICT(event_key) DO UPDATE SET record = excluded.record, set_by = excluded.set_by, updated_at = excluded.updated_at", (event_key, int(record), set_by, self._now()))
+
+    def overrides(self) -> dict[str, bool]:
+        with self._lock, self._conn() as c:
+            return {r["event_key"]: bool(r["record"]) for r in c.execute("SELECT event_key, record FROM event_overrides").fetchall()}
+
+    def seed(self, bot_id: str, **state: Any) -> None:
+        """Creates the job row with state already filled, for bots the dashboard starts outside the calendar."""
+        self.upsert(bot_id)
+        self.save_state(bot_id, **state)
 
     def upsert(self, bot_id: str, kind: str = "recording") -> None:
         with self._lock, self._conn() as c:

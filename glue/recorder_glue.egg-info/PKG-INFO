@@ -10,6 +10,9 @@ Requires-Dist: google-api-python-client>=2.140
 Requires-Dist: google-auth>=2.34
 Requires-Dist: google-auth-httplib2>=0.2
 Requires-Dist: markdown>=3.7
+Requires-Dist: jinja2>=3.1
+Requires-Dist: PyJWT[crypto]>=2.9
+Requires-Dist: python-multipart>=0.0.9
 Provides-Extra: test
 Requires-Dist: pytest>=8; extra == "test"
 Requires-Dist: pytest-asyncio>=0.24; extra == "test"

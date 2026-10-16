@@ -37,6 +37,10 @@ class Settings:
     initial_wait_seconds: int = 1200
     alone_grace_seconds: int = 300
     docker_socket: str = "/var/run/docker.sock"
+    access_aud: str = ""
+    access_team_domain: str = "hiredue.cloudflareaccess.com"
+    admin_emails: tuple[str, ...] = ("shivam.kasera@hiredue.com",)
+    public_base_url: str = "https://meetings.hiredue.com/glue"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -72,4 +76,8 @@ class Settings:
             initial_wait_seconds=int(e("INITIAL_WAIT_SECONDS", "1200")),
             alone_grace_seconds=int(e("ALONE_GRACE_SECONDS", "300")),
             docker_socket=e("DOCKER_SOCKET", "/var/run/docker.sock"),
+            access_aud=e("ACCESS_AUD", ""),
+            access_team_domain=e("ACCESS_TEAM_DOMAIN", "hiredue.cloudflareaccess.com"),
+            admin_emails=tuple(x.strip().lower() for x in e("ADMIN_EMAILS", "shivam.kasera@hiredue.com").split(",") if x.strip()),
+            public_base_url=e("PUBLIC_BASE_URL", "https://meetings.hiredue.com/glue").rstrip("/"),
         )

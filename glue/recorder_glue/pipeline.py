@@ -121,8 +121,9 @@ def bullet_lines(section_md: str) -> str:
     return "\n".join(items) if items else "(none)"
 
 
-def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "") -> dict[str, str]:
-    """What goes into each {{PLACEHOLDER}} of the template."""
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "") -> dict[str, str]:
+    """What goes into each {{PLACEHOLDER}} of the template. The video link is written only when every invitee is a colleague; outside guests can read the Doc, so a meeting with guests points staff at the dashboard instead."""
+    internal_only = all(p["email"].endswith("@" + email_domain) for p in people) if people else True
     sec = notes_sections(notes_md)
     attendees = ", ".join(attended or [p.get("name") or p["email"] for p in people]) or "(see calendar invite)"
     agenda = event.get("agenda") or ""
@@ -132,7 +133,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "ATTENDEES": attendees,
         "INTERACTION": "Google Meet, recorded",
         "CALENDAR": event.get("calendar_link") or "(none)",
-        "RECORDING": youtube_url or "(none)",
+        "RECORDING": (youtube_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
         "AGENDA": bullet_lines(agenda) if agenda else "(no agenda in the invite)",
         "NOTES": bullet_lines(sec.get("summary", "")),
         "DECISIONS": bullet_lines(sec.get("decisions", "")),
@@ -221,7 +222,7 @@ class RecordingPipeline:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url)
+            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url, self.s.email_domain, self.s.public_base_url)
             self.google.fill_placeholders(doc["id"], values)
             for url in (st["event"].get("calendar_link"), youtube_url):
                 if url:

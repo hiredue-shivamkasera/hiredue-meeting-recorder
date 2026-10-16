@@ -105,3 +105,29 @@ def test_worker_leaves_only_when_nobody_is_left(tmp_path):
     time.sleep(0.2)
     assert w.attendee.left == ["bot_1"]
     assert w.on_participant_event("bot_1", "join") == "join noted"
+
+
+def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    client, worker = make_client(tmp_path)
+    soon = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+
+    class FakeAttendee:
+        def calendar_events(self, cal):
+            yield {"id": "evt_1", "platform_uuid": "g1", "name": "Standup", "start_time": soon, "end_time": soon, "meeting_url": "https://meet.google.com/a", "attendees": [{"email": "recorder@hiredue.com"}], "bots": [{"state": "scheduled"}], "raw": {"organizer": {"email": "a@hiredue.com"}, "attendees": [{"email": "recorder@hiredue.com"}], "htmlLink": "https://cal/1"}}
+
+        def active_bots(self):
+            return [{"id": "bot_9", "state": "joined_recording", "metadata": {"title": "Live one"}, "meeting_url": "https://meet.google.com/z"}]
+
+    worker.attendee = FakeAttendee()
+    worker.jobs.seed("bot_1", meta={"title": "Old sync", "date": "2026-10-10"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}]}, video_id="v1", doc={"link": "https://docs/d1"})
+    worker.jobs.mark("bot_1", "done")
+    monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
+    r = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "a@hiredue.com"})
+    assert r.status_code == 200
+    page = r.text
+    assert "Standup" in page and "will record" in page and "Live one" in page and "Old sync" in page and "https://docs/d1" in page and "https://youtu.be/v1" in page and "Healthy" in page
+    other = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
+    assert "Old sync" not in other and "Standup" not in other
+    assert client.get("/").status_code == 401

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Recorder health{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="verdict {{ 'ok' if health.ready else 'bad' }}">{{ 'Ready to record' if health.ready else 'Not ready' }}</div>
+  <div class="muted">{{ health.verdict if not health.ready else 'Every dependency answered correctly a moment ago.' }} Checked {{ health.checked_at }}. Live checks, page refreshes every minute.</div>
+</div>
+<div class="card"><h2>Checks</h2>
+<table class="checks">
+{% for name, c in health.checks.items() %}
+<tr><td style="color:{{ '#1a7f37' if c.ok else ('#b42318' if name in critical else '#9a6700') }}">{{ '✔' if c.ok else ('✘' if name in critical else '⚠') }}</td>
+<td><b>{{ labels.get(name, name) }}</b><div class="sub">{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="sub">· {{ r }}</div>{% endfor %}</td></tr>
+{% endfor %}
+</table></div>
+<p class="muted">A meeting is recorded when recorder@hiredue.com is on the invite, the invite has a Google Meet link, the title does not contain [no-rec], and nobody switched it off on the Meetings page. The bot joins at the start time and waits up to 20 minutes for the first person.</p>
+{% endblock %}

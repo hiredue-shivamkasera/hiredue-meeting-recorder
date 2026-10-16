@@ -1,0 +1,143 @@
+"""What the dashboard shows and does. Reads: the glue's job store (finished recordings), Attendee's calendar events (upcoming) and active bots. Writes: per-meeting record switches, ad-hoc bots, calendar events on recorder@'s calendar. Every list is filtered to what the signed-in person was invited to, unless they are an admin."""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from .access import can_see
+from .calendar_sync import event_key
+from .pipeline import event_people, pretty_name
+
+IST = timezone(timedelta(hours=5, minutes=30))
+LIVE_STATES = ("scheduled", "staged", "joining", "waiting_room", "joined_not_recording", "joined_recording", "joined_recording_paused")
+IN_CALL_STATES = ("joining", "waiting_room", "joined_not_recording", "joined_recording", "joined_recording_paused", "leaving")
+
+
+def _ist(iso: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat((iso or "").replace("Z", "+00:00")).astimezone(IST)
+    except ValueError:
+        return None
+
+
+def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...]) -> list[dict[str, Any]]:
+    """Finished and in-flight recordings the user may see, newest first."""
+    out = []
+    for j in jobs:
+        st = j.get("state") or {}
+        meta = st.get("meta") or {}
+        people = [p["email"] for p in (st.get("event") or {}).get("people", [])]
+        if not can_see(user, people, admins):
+            continue
+        if st.get("skipped"):
+            continue
+        out.append({
+            "bot_id": j["bot_id"],
+            "title": meta.get("title") or j["bot_id"],
+            "date": meta.get("date") or (j.get("created_at") or "")[:10],
+            "people": ", ".join(pretty_name(e) for e in people) or "—",
+            "attended": ", ".join(st.get("attended") or []),
+            "doc": (st.get("doc") or {}).get("link", ""),
+            "video": f"https://youtu.be/{st['video_id']}" if st.get("video_id") else "",
+            "status": j.get("status", ""),
+            "error": (j.get("last_error") or "")[:160],
+            "meeting_url": meta.get("meeting_url", ""),
+        })
+    return out
+
+
+def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7) -> list[dict[str, Any]]:
+    """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
+    out = []
+    for ev in events:
+        start = _ist(ev.get("start_time"))
+        if start is None or ev.get("is_deleted"):
+            continue
+        if not (now.astimezone(IST) - timedelta(hours=1) <= start <= now.astimezone(IST) + timedelta(days=days)):
+            continue
+        people = event_people(ev, recorder_email)["people"]
+        if not can_see(user, [p["email"] for p in people], admins):
+            continue
+        invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or []) or (((ev.get("raw") or {}).get("organizer") or {}).get("email", "").lower() == recorder_email)
+        states = [b.get("state") for b in ev.get("bots") or []]
+        live = [s for s in states if s in LIVE_STATES]
+        key = event_key(ev)
+        record = overrides.get(key, True)
+        if not invited:
+            why = "recorder not invited"
+        elif not ev.get("meeting_url"):
+            why = "no Google Meet link"
+        elif not record:
+            why = "switched off"
+        elif live:
+            why = "bot " + live[0].replace("_", " ")
+        elif start <= now.astimezone(IST):
+            why = "finished" if states else "no bot was sent"
+        else:
+            why = "waiting for sync"
+        out.append({
+            "key": key,
+            "title": ev.get("name") or "(untitled)",
+            "when": start.strftime("%a %d %b, %H:%M"),
+            "start_sort": start.isoformat(),
+            "people": ", ".join(p["name"] for p in people) or "—",
+            "meeting_url": ev.get("meeting_url") or "",
+            "calendar_link": (ev.get("raw") or {}).get("htmlLink", ""),
+            "will_record": bool(invited and ev.get("meeting_url") and record),
+            "record_switch": record,
+            "can_toggle": bool(invited and ev.get("meeting_url")) and start > now.astimezone(IST),
+            "why": why,
+        })
+    return sorted(out, key=lambda m: m["start_sort"])
+
+
+def happening_now(bots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [{"title": (b.get("metadata") or {}).get("title") or b.get("id"), "state": (b.get("state") or "").replace("_", " "), "meeting_url": b.get("meeting_url", "")} for b in bots if b.get("state") in IN_CALL_STATES]
+
+
+MEET_RE = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
+
+
+def record_now_request(meeting_url: str, user: str, bot_name: str, transcription_model: str) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The bot request for an ad-hoc recording and the state the job starts with, so the Doc is shared with whoever pressed the button."""
+    m = MEET_RE.search(meeting_url or "")
+    if not m:
+        raise ValueError("That is not a Google Meet link (expected https://meet.google.com/xxx-xxxx-xxx)")
+    url = m.group(0)
+    stamp = datetime.now(timezone.utc)
+    title = f"Ad-hoc recording {stamp.astimezone(IST).strftime('%d %b %H:%M')}"
+    req = {
+        "meeting_url": url,
+        "bot_name": bot_name,
+        "deduplication_key": f"adhoc:{url}:{stamp.strftime('%Y%m%d%H%M')}",
+        "metadata": {"title": title, "start_time": stamp.isoformat(), "requested_by": user},
+        "recording_settings": {"format": "mp4", "view": "speaker_view"},
+        "transcription_settings": {"openai": {"model": transcription_model}},
+        "google_meet_settings": {"use_login": True, "login_mode": "always"},
+        "automatic_leave_settings": {"only_participant_in_meeting_timeout_seconds": 600, "waiting_room_timeout_seconds": 600, "silence_timeout_seconds": 1800, "silence_activate_after_seconds": 1800},
+    }
+    seed = {"event": {"people": [{"email": user, "name": pretty_name(user)}], "calendar_link": "", "agenda": f"Ad-hoc recording started from the dashboard by {pretty_name(user)}."}}
+    return req, seed
+
+
+def schedule_request(form: dict[str, str], user: str, recorder_email: str) -> dict[str, Any]:
+    """Validates the schedule form. Returns kwargs for GoogleClients.create_event plus the record flag."""
+    title = (form.get("title") or "").strip()
+    if not title:
+        raise ValueError("Give the meeting a title")
+    try:
+        start = datetime.strptime(f"{form.get('date', '')} {form.get('time', '')}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+    except ValueError as e:
+        raise ValueError("Pick a date and a start time") from e
+    minutes = int(form.get("minutes") or 30)
+    if not 5 <= minutes <= 480:
+        raise ValueError("Duration must be between 5 minutes and 8 hours")
+    raw = re.split(r"[,\s;]+", form.get("attendees") or "")
+    attendees = []
+    for a in [user, *raw]:
+        a = a.strip().lower()
+        if a and "@" in a and a != recorder_email and a not in attendees:
+            attendees.append(a)
+    record = (form.get("record") or "").lower() in ("on", "true", "yes", "1")
+    return {"summary": title, "start_iso": start.isoformat(), "end_iso": (start + timedelta(minutes=minutes)).isoformat(), "attendees": attendees, "description": (form.get("description") or "").strip(), "record": record}

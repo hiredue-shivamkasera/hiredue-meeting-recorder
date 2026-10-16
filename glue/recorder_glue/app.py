@@ -12,7 +12,8 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.templating import Jinja2Templates
 
 from . import signature
 from .attendee import AttendeeClient
@@ -22,6 +23,8 @@ from .google_clients import GoogleClients
 from .jobs import JobStore
 from .pipeline import RecordingPipeline
 from . import status as status_mod
+from . import access, dashboard
+from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
     """One JSON object per line so Loki's json parser can filter on level and logger."""
@@ -119,7 +122,7 @@ class Worker:
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
-        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds)
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides())
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         return counts
@@ -181,9 +184,16 @@ def sync_now(request: Request) -> dict[str, str]:
     return {"status": "queued"}
 
 
-@app.get("/status")
-def status(request: Request):
-    """Live pre-meeting check. HTML for a browser, JSON for everything else."""
+templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
+
+
+def _user(request: Request) -> str:
+    s: Settings = request.app.state.settings
+    return access.user_email(request, s.access_aud, s.access_team_domain)
+
+
+def _health(request: Request) -> dict[str, Any]:
+    """Every dependency, checked live. Used by /status and for the pill on the dashboard."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     now = datetime.now(timezone.utc)
@@ -194,9 +204,8 @@ def status(request: Request):
         return [m.get("id", "") for m in r.json().get("data", [])]
 
     def recording_now() -> dict[str, Any]:
-        bots = worker.attendee.active_bots()
-        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {b.get('state')}" for b in bots]
-        return status_mod.ok(f"{len(live)} bot(s) active", rows=live)
+        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {b.get('state')}" for b in worker.attendee.active_bots() if b.get("state") in dashboard.IN_CALL_STATES]
+        return status_mod.ok(f"{len(live)} bot(s) in a call", rows=live)
 
     deps: dict[str, status_mod.CheckFn] = {
         "attendee_api": lambda: status_mod.ok(worker.attendee.ping()),
@@ -209,10 +218,91 @@ def status(request: Request):
         "recent_jobs": lambda: status_mod.check_recent_jobs(worker.jobs.recent(5)),
         "recording_now": recording_now,
     }
-    summary = status_mod.summarize(status_mod.run_checks(deps), now)
+    return status_mod.summarize(status_mod.run_checks(deps), now)
+
+
+def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
+    s: Settings = request.app.state.settings
+    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+
+
+@app.get("/status")
+def status(request: Request):
+    """Live pre-meeting check. HTML for a browser, JSON for everything else."""
+    summary = _health(request)
     if "text/html" in request.headers.get("accept", ""):
-        return HTMLResponse(status_mod.render_html(summary))
+        return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS)
     return summary
+
+
+@app.get("/")
+def home(request: Request):
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    now = datetime.now(timezone.utc)
+    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
+    health = _health(request)
+    return _render(
+        request, "dashboard.html", page="dashboard", user=user, health=health,
+        now_list=dashboard.happening_now(worker.attendee.active_bots()),
+        upcoming=dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now),
+        recorded=dashboard.recorded_meetings(worker.jobs.recent(500), user, s.admin_emails),
+        today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
+    )
+
+
+def _back(request: Request, ok: str = "", err: str = "") -> RedirectResponse:
+    s: Settings = request.app.state.settings
+    from urllib.parse import urlencode
+
+    q = urlencode({"ok": ok} if ok else {"err": err})
+    return RedirectResponse(f"{s.public_base_url}/?{q}", status_code=303)
+
+
+@app.post("/record-now")
+async def record_now(request: Request):
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    form = await request.form()
+    try:
+        req, seed = dashboard.record_now_request(str(form.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
+        bot = worker.attendee.create_bot(req)
+        worker.jobs.seed(bot["id"], **seed)
+        log.info("ad-hoc bot %s for %s requested by %s", bot["id"], req["meeting_url"], user)
+        return _back(request, ok=f"Recorder sent to {req['meeting_url']}. It joins within a minute; admit it if it knocks.")
+    except Exception as e:  # noqa: BLE001
+        return _back(request, err=f"Could not send the recorder: {e}")
+
+
+@app.post("/schedule")
+async def schedule(request: Request):
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    form = {k: str(v) for k, v in (await request.form()).items()}
+    try:
+        spec = dashboard.schedule_request(form, user, s.recorder_email)
+        record = spec.pop("record")
+        ev = worker.google.create_event(**spec)
+        if not record:
+            worker.jobs.set_override(ev["id"], False, set_by=user)
+        worker.enqueue("sync")
+        return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}")
+    except Exception as e:  # noqa: BLE001
+        return _back(request, err=f"Could not create the meeting: {e}")
+
+
+@app.post("/events/{event_key}/record")
+async def toggle_record(event_key: str, request: Request):
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    form = await request.form()
+    record = str(form.get("record", "yes")).lower() in ("yes", "on", "true", "1")
+    worker.jobs.set_override(event_key, record, set_by=user)
+    worker.enqueue("sync")
+    return _back(request, ok="Recording switched " + ("on" if record else "off") + " for that meeting.")
 
 
 @app.get("/jobs")

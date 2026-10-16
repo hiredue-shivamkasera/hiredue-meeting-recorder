@@ -116,7 +116,8 @@ def test_pipeline_runs_every_step_once(tmp_path):
     values = g.filled[0][1]
     assert values["DATE"] == "20th Oct 2026, Tue" and values["TITLE"] == "Standup" and values["ATTENDEES"] == "Shivam Kasera, Sneha"
     assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello"
-    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello" and values["RECORDING"] == "https://youtu.be/vid123"
+    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello"
+    assert values["RECORDING"].startswith("HireDue staff: open it on the meetings dashboard")  # guest@example.com is on the invite, so no video link in the Doc
     assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
     assert g.descriptions == [("vid123", "Notes and transcript: https://docs.google.com/document/d/doc1\n\nRecorded by the HireDue meeting recorder on 2026-10-20.")]
