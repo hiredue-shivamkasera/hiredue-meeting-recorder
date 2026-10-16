@@ -92,7 +92,7 @@
       <td><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.attended or m.people }}</div>{% if m.emailed %}<div class="mt-0.5 text-xs text-muted-foreground">Emailed to {{ m.emailed.to|length }} {{ 'person' if m.emailed.to|length == 1 else 'people' }}</div>{% endif %}</td>
       <td class="hidden lg:table-cell text-muted-foreground">{{ m.attended or m.people }}</td>
       <td>{% if m.status == 'done' %}{{ badge('Delivered', 'success') }}{% elif m.status == 'failed' %}<div class="flex flex-col items-start gap-1">{{ badge('Failed', 'destructive') }}<span class="hidden max-w-xs text-xs text-muted-foreground sm:inline">{{ m.error }}</span></div>{% else %}{{ badge(m.status|replace('_', ' ')|capitalize, 'info') }}{% endif %}</td>
-      <td class="pr-6"><div class="flex flex-wrap justify-end gap-2">
+      <td class="pr-6 whitespace-nowrap"><div class="flex justify-end gap-2">
         {% if m.doc %}<a class="btn btn-outline btn-sm" href="{{ m.doc }}" target="_blank">{{ icon('file', 'h-3.5 w-3.5') }}Notes</a>{% endif %}
         {% if m.video %}<a class="btn btn-outline btn-sm" href="{{ m.video }}" target="_blank">{{ icon('play', 'h-3.5 w-3.5') }}Watch</a>{% endif %}
         {% if m.has_notes %}<form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/email" class="inline"><button class="btn btn-outline btn-sm" type="submit" title="Emails the notes as plain text to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
