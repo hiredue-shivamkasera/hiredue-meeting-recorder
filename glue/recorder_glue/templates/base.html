@@ -14,7 +14,7 @@
 <body class="min-h-full">
 <script>try{if(localStorage.getItem('sidebar')==='collapsed')document.documentElement.setAttribute('data-sidebar','collapsed')}catch(e){}</script>
 <div class="flex min-h-screen">
-  <aside class="sidebar hidden shrink-0 flex-col border-r bg-background md:sticky md:top-0 md:flex md:h-screen md:overflow-y-auto" aria-label="Sidebar">
+  <aside class="sidebar hidden shrink-0 flex-col border-r md:sticky md:top-0 md:flex md:h-screen md:overflow-y-auto" aria-label="Sidebar">
     <div class="flex h-14 shrink-0 items-center gap-2 border-b px-3">
       <a href="{{ base }}/" class="flex min-w-0 items-center gap-2 font-semibold"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-white"></span></span><span class="label truncate">Meeting recorder</span></a>
       <button type="button" class="collapse-btn ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground" title="Collapse sidebar" aria-label="Collapse sidebar" onclick="var r=document.documentElement,c=r.getAttribute('data-sidebar')==='collapsed';if(c)r.removeAttribute('data-sidebar');else r.setAttribute('data-sidebar','collapsed');try{localStorage.setItem('sidebar',c?'open':'collapsed')}catch(e){}"><svg class="chev h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg></button>
