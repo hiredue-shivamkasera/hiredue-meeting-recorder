@@ -29,8 +29,8 @@ def test_summary_and_html():
     now = datetime(2026, 10, 16, 6, 0, tzinfo=timezone.utc)
     checks = status.run_checks({"attendee_api": lambda: status.ok("HTTP 200"), "google": lambda: 1 / 0, "recent_jobs": lambda: status.fail("1 failed", rows=["failed: X"])})
     s = status.summarize(checks, now)
-    assert not s["ready"] and s["verdict"] == "NOT READY: Google: Drive folder, Doc template, YouTube channel" and s["warnings"] == ["recent_jobs"]
-    assert s["failed"] == [status.LABELS["google"]] and checks["google"]["fix"].startswith("Mint the account token")
+    assert not s["ready"] and s["verdict"] == "NOT READY: Google (Drive, Docs, YouTube)" and s["warnings"] == ["recent_jobs"]
+    assert s["failed"] == ["Google (Drive, Docs, YouTube)"] and checks["google"]["fix"].startswith("Mint the account token")
     assert "ZeroDivisionError" in checks["google"]["detail"]
     page = status.render_html(s)
     assert "NOT READY: Google" in page and "failed: X" in page

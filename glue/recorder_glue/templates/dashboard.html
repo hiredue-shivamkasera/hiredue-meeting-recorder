@@ -8,14 +8,14 @@
   </div>
   <div>
     <span class="lbl">Last recording</span>
-    {% if last %}<div class="big">{{ last.title }}</div>
-    <div style="margin-top:6px"><span class="ago">{{ last.ago }}</span>{% if last.lit %}<span class="status lit">Failed</span><span class="reason">{{ last.verdict|replace('FAILED: ', '') }}</span>{% elif last.status == 'done' %}<span class="status">Delivered</span><span class="reason">{{ last.verdict|replace('delivered: ', '') }}</span>{% else %}<span class="status live">{{ last.verdict }}</span>{% endif %}</div>
+    {% if last %}<div class="line"><span class="big">{{ last.title }}</span><span class="ago">{{ last.ago }}</span>{% if last.lit %}<span class="status lit">Failed</span>{% elif last.status == 'done' %}<span class="status">Delivered</span>{% else %}<span class="status live">{{ last.verdict }}</span>{% endif %}</div>
+    <div class="sub">{% if last.lit %}{{ last.verdict|replace('FAILED: ', '') }}{% elif last.status == 'done' %}{{ last.verdict|replace('delivered: ', '') }}{% endif %}</div>
     <div class="links">{% if last.doc %}<a href="{{ last.doc }}" target="_blank">Notes{{ ext() }}</a>{% endif %}{% if last.video %}<a href="{{ last.video }}" target="_blank">Watch{{ ext() }}</a>{% endif %}</div>
     {% else %}<div class="sub">Nothing recorded yet that you were part of.</div>{% endif %}
   </div>
   <div>
     <span class="lbl">Next up</span>
-    {% if next_up %}<div class="big">{{ next_up.title }}</div><div class="sub"><span class="mono">{{ next_up.when }}</span> · <span class="status {{ '' if next_up.will_record else 'dim' }}">{{ 'Will record' if next_up.will_record else 'Not recording' }}</span></div>
+    {% if next_up %}<div class="big">{{ next_up.title }}</div><div class="sub"><span class="mono">{{ next_up.when }}</span><span class="sep">·</span><span class="status {{ '' if next_up.will_record else 'dim' }}">{{ 'Will record' if next_up.will_record else 'Not recording' }}</span></div>
     {% else %}<div class="sub">No meeting with the recorder invited in the next 7 days.</div>{% endif %}
   </div>
 </section>
@@ -84,7 +84,7 @@
       <td class="p"><span class="people">{{ m.attended or m.people }}</span></td>
       <td class="n">{% if m.doc %}<a class="mono" style="font-size:12px;letter-spacing:.06em;text-transform:uppercase" href="{{ m.doc }}" target="_blank">Notes{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
       <td class="n">{% if m.video %}<a class="mono" style="font-size:12px;letter-spacing:.06em;text-transform:uppercase" href="{{ m.video }}" target="_blank">Watch{{ ext() }}</a>{% else %}<span class="status dim">—</span>{% endif %}</td>
-      <td class="s">{% if m.status == 'done' %}<span class="status">Delivered</span>{% elif m.status == 'failed' %}<span class="status lit">Failed</span><span class="reason">{{ m.error }}</span><form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" style="margin-top:8px"><button class="btn ghost sm" type="submit">Retry from the failed step</button></form>{% else %}<span class="status live">{{ m.status|replace('_', ' ') }}</span>{% endif %}</td>
+      <td class="s">{% if m.status == 'done' %}<span class="status">Delivered</span>{% elif m.status == 'failed' %}<span class="status lit">Failed</span><span class="reason">{{ m.error }}</span><form method="post" action="{{ base }}/recordings/{{ m.bot_id }}/retry" style="margin-top:8px"><button class="btn ghost sm" type="submit" title="Reruns the pipeline from the step that failed">Retry</button></form>{% else %}<span class="status live">{{ m.status|replace('_', ' ') }}</span>{% endif %}</td>
     </tr>{% endfor %}
     </tbody>
   </table>

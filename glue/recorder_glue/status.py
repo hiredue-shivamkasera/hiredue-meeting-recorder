@@ -132,6 +132,9 @@ LABELS = {
 }
 
 
+# One-phrase names for the verdict line, where the full label's own colon would read as a second label.
+SHORT_LABELS = {"attendee_api": "Attendee API", "attendee_containers": "Attendee containers", "calendar": "calendar connection", "google": "Google (Drive, Docs, YouTube)", "ai_models": "AI models", "disk": "VM disk"}
+
 RECOVERY = {
     "attendee_api": "On the VM: `docker compose logs attendee-app` and `docker compose up -d attendee-app`.",
     "attendee_containers": "On the VM: `cd /opt/meeting-recorder/hiredue-meeting-recorder && docker compose up -d`, then reload this page.",
@@ -151,8 +154,8 @@ def summarize(checks: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any
     for name, c in checks.items():
         if not c["ok"]:
             c["fix"] = RECOVERY.get(name, "")
-    failed_labels = ", ".join(LABELS.get(n, n) for n in critical_failed)
-    return {"ready": not critical_failed, "verdict": "READY" if not critical_failed else "NOT READY: " + failed_labels, "failed": [LABELS.get(n, n) for n in critical_failed], "warnings": warnings, "checked_at": now.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": checks}
+    failed_labels = ", ".join(SHORT_LABELS.get(n, LABELS.get(n, n)) for n in critical_failed)
+    return {"ready": not critical_failed, "verdict": "READY" if not critical_failed else "NOT READY: " + failed_labels, "failed": [SHORT_LABELS.get(n, LABELS.get(n, n)) for n in critical_failed], "warnings": warnings, "checked_at": now.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": checks}
 
 
 
