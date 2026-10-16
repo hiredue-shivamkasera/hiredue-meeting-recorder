@@ -6,7 +6,7 @@
    Sign in as recorder@hiredue.com when Google asks.
 2. YouTube token (the HireDue Team brand channel):
      python3 scripts/google_oauth_bootstrap.py --client-json .secrets/keys/<client_secret>.json --youtube
-   Sign in as recorder@hiredue.com, then on the "Choose an account" page pick "HireDue Team", not recorder@'s own name. recorder@ must already be a manager of that channel.
+   Sign in as any owner or manager of the channel (shivam.kasera@ is the owner). Google then lists that person and, indented under them, "HireDue Team": click HireDue Team. Clicking the person gives a token with no channel, which the script reports on its last line.
 
 A brand channel is a separate Google identity with no Drive or Gmail, which is why one token cannot cover both. Tokens are written to .secrets/secrets.json (meeting_recorder.google_refresh_token and meeting_recorder.google_youtube_refresh_token) and never printed.
 """
@@ -44,9 +44,10 @@ def main() -> None:
     c = c.get("installed") or c.get("web")
     state = secrets.token_urlsafe(16)
     redirect = f"http://localhost:{PORT}/callback"
-    url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(
-        {"client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent", "state": state, "login_hint": "recorder@hiredue.com"}
-    )
+    params = {"client_id": c["client_id"], "redirect_uri": redirect, "response_type": "code", "scope": " ".join(scopes), "access_type": "offline", "prompt": "consent select_account", "state": state}
+    if not args.youtube:
+        params["login_hint"] = "recorder@hiredue.com"  # the channel token can be minted by any owner or manager of HireDue Team, so no hint there
+    url = "https://accounts.google.com/o/oauth2/v2/auth?" + urllib.parse.urlencode(params)
     code_holder: dict[str, str] = {}
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -65,7 +66,7 @@ def main() -> None:
             pass
 
     if args.youtube:
-        print("Opening the consent screen. Sign in as recorder@hiredue.com, then pick the HireDue Team channel on the account chooser, not recorder@ itself.")
+        print("Opening the consent screen. Sign in as any owner or manager of the HireDue Team channel. When Google lists that account AND \"HireDue Team\" under it, click HireDue Team. Clicking the person instead gives a token with no channel.")
     else:
         print("Opening the consent screen. Sign in as recorder@hiredue.com.")
     webbrowser.open(url)
