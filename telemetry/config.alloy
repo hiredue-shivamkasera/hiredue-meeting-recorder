@@ -1,0 +1,119 @@
+// Ships every container's stdout and stderr on this VM to the HireDue observability stack at obs.hiredue.com as OTLP logs, plus CPU, memory, disk and load from the host. The collector there only accepts a Cognito ID token; the cognito-token service writes one to /tokens/id_token and this file re-reads it when it changes.
+
+local.file "id_token" {
+  filename       = "/tokens/id_token"
+  is_secret      = true
+  detector       = "poll"
+  poll_frequency = "1m"
+}
+
+otelcol.auth.bearer "cognito" {
+  token = local.file.id_token.content
+}
+
+// Logs: Docker API -> Loki-style entries -> OTLP, one stream per Compose service.
+discovery.docker "vm" {
+  host = "unix:///var/run/docker.sock"
+}
+
+discovery.relabel "containers" {
+  targets = discovery.docker.vm.targets
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    regex         = "(?:recorder-)?(.+)"
+    target_label  = "service_name"
+    replacement   = "recorder-$1"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+loki.source.docker "vm" {
+  host             = "unix:///var/run/docker.sock"
+  targets          = discovery.relabel.containers.output
+  forward_to       = [otelcol.receiver.loki.default.receiver]
+  refresh_interval = "15s"
+}
+
+otelcol.receiver.loki "default" {
+  output {
+    logs = [otelcol.processor.transform.labels.input]
+  }
+}
+
+// Host metrics: node exporter -> scrape -> OTLP. Four collectors only, to stay inside the Mimir cardinality budget.
+prometheus.exporter.unix "host" {
+  set_collectors = ["cpu", "meminfo", "filesystem", "loadavg"]
+  procfs_path    = "/host/proc"
+  sysfs_path     = "/host/sys"
+  rootfs_path    = "/rootfs"
+
+  filesystem {
+    mount_points_exclude = "^/(dev|proc|run|sys|boot|var/lib/docker/.+)($|/)"
+    fs_types_exclude     = "^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tmpfs|tracefs)$"
+  }
+}
+
+prometheus.scrape "host" {
+  targets         = prometheus.exporter.unix.host.targets
+  forward_to      = [otelcol.receiver.prometheus.default.receiver]
+  scrape_interval = "60s"
+}
+
+otelcol.receiver.prometheus "default" {
+  output {
+    metrics = [otelcol.processor.transform.labels.input]
+  }
+}
+
+// Loki on obs-vm indexes exactly service.name, service.version, deployment.environment and os.type, so those are the attributes worth setting.
+otelcol.processor.transform "labels" {
+  error_mode = "ignore"
+
+  log_statements {
+    context    = "log"
+    statements = [
+      `set(resource.attributes["service.name"], resource.attributes["service_name"]) where resource.attributes["service_name"] != nil`,
+      `set(resource.attributes["service.name"], attributes["service_name"]) where attributes["service_name"] != nil`,
+      `set(resource.attributes["deployment.environment"], "prod")`,
+      `set(resource.attributes["os.type"], "linux")`,
+      `set(resource.attributes["host.name"], "vm-meeting-recorder")`,
+    ]
+  }
+
+  metric_statements {
+    context    = "resource"
+    statements = [
+      `set(attributes["service.name"], "meeting-recorder-vm")`,
+      `set(attributes["service.instance.id"], "vm-meeting-recorder")`,
+      `set(attributes["deployment.environment"], "prod")`,
+      `set(attributes["host.name"], "vm-meeting-recorder")`,
+    ]
+  }
+
+  output {
+    logs    = [otelcol.processor.batch.default.input]
+    metrics = [otelcol.processor.batch.default.input]
+  }
+}
+
+otelcol.processor.batch "default" {
+  timeout = "5s"
+
+  output {
+    logs    = [otelcol.exporter.otlphttp.obs.input]
+    metrics = [otelcol.exporter.otlphttp.obs.input]
+  }
+}
+
+otelcol.exporter.otlphttp "obs" {
+  client {
+    endpoint = "https://obs.hiredue.com"
+    auth     = otelcol.auth.bearer.cognito.handler
+  }
+}

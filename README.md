@@ -11,7 +11,8 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 | `docker-compose.yml` | Attendee (app, worker, scheduler), Postgres, Redis, Caddy and the glue service on one VM |
 | `caddy/Caddyfile` | Port 80 reverse proxy. TLS terminates at Cloudflare |
 | `glue/` | `recorder-glue`, the FastAPI service that turns Attendee webhooks into YouTube uploads, Docs and emails |
-| `scripts/render-env.sh` | Builds the two `.env` files on the VM from `.secrets/secrets.json`. Never commit the output |
+| `scripts/render-env.sh` | Builds the three `.env` files and `.pg_password` from `.secrets/secrets.json`. Never commit the output |
+| `telemetry/` | Alloy config that ships every container's logs and the VM's CPU, memory, disk and load to `obs.hiredue.com`, plus the script that keeps its Cognito token fresh. In Grafana: Loki `{service_name="recorder-glue"}` (or any other Compose service name with the `recorder-` prefix) and Mimir `{service_name="meeting-recorder-vm"}`. Alert rules live in `hiredue-platform/stack/grafana/provisioning/alerting/alerts.yaml`, group `meeting-recorder` |
 | `scripts/google_oauth_bootstrap.py` | One-time: mints the refresh token for recorder@hiredue.com |
 | `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
 | `ATTENDEE_COMMIT` | The upstream commit the image is built from |

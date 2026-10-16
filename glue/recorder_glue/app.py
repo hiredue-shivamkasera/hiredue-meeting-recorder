@@ -19,7 +19,19 @@ from .google_clients import GoogleClients
 from .jobs import JobStore
 from .pipeline import RecordingPipeline
 
-logging.basicConfig(level=logging.INFO, format='{"ts":"%(asctime)s","level":"%(levelname)s","logger":"%(name)s","msg":%(message)r}')
+class _JsonFormatter(logging.Formatter):
+    """One JSON object per line so Loki's json parser can filter on level and logger."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        line = {"ts": self.formatTime(record), "level": record.levelname, "logger": record.name, "msg": record.getMessage()}
+        if record.exc_info:
+            line["exc"] = self.formatException(record.exc_info)
+        return json.dumps(line)
+
+
+_handler = logging.StreamHandler()
+_handler.setFormatter(_JsonFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[_handler])
 log = logging.getLogger("recorder_glue")
 
 

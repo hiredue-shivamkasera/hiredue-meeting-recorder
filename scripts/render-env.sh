@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renders .env.attendee, .env.glue and .pg_password from .secrets/secrets.json. Run from the hiredue-dev directory, then scp the three files to the VM. Never commit the outputs.
+# Renders .env.attendee, .env.glue, .env.telemetry and .pg_password from .secrets/secrets.json. Run from the hiredue-dev directory, then scp the three files to the VM. Never commit the outputs.
 set -euo pipefail
 S=${SECRETS:-.secrets/secrets.json}
 OUT=${OUT:-hiredue-meeting-recorder}
@@ -20,6 +20,7 @@ sed -e "s|^ATTENDEE_API_KEY=.*|ATTENDEE_API_KEY=$(g attendee_api_key)|" \
     -e "s|^DRIVE_ROOT_FOLDER_ID=.*|DRIVE_ROOT_FOLDER_ID=$(g drive_root_folder_id)|" \
     -e "s|^LITELLM_API_KEY=.*|LITELLM_API_KEY=$(g litellm_key)|" \
     "$OUT/.env.glue.example" > "$OUT/.env.glue"
+sed -e "s|^COGNITO_PASSWORD=.*|COGNITO_PASSWORD=$(jq -r '.cognito.backend_telemetry_password // empty' "$S")|" "$OUT/.env.telemetry.example" > "$OUT/.env.telemetry"
 g postgres_password > "$OUT/.pg_password"
-chmod 600 "$OUT/.env.attendee" "$OUT/.env.glue" "$OUT/.pg_password"
-echo "rendered $OUT/.env.attendee $OUT/.env.glue $OUT/.pg_password"
+chmod 600 "$OUT/.env.attendee" "$OUT/.env.glue" "$OUT/.env.telemetry" "$OUT/.pg_password"
+echo "rendered $OUT/.env.attendee $OUT/.env.glue $OUT/.env.telemetry $OUT/.pg_password"

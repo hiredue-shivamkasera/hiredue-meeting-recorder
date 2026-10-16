@@ -106,6 +106,41 @@ services:
     depends_on: [attendee-app, recorder-glue]
     networks: [recorder]
 
+  cognito-token:
+    image: python:3.12-alpine
+    command: ["python3", "-u", "/app/cognito_token.py"]
+    env_file: .env.telemetry
+    volumes:
+      - ./telemetry/cognito_token.py:/app/cognito_token.py:ro
+      - tokens:/tokens
+    healthcheck:
+      test: ["CMD", "test", "-s", "/tokens/id_token"]
+      interval: 10s
+      timeout: 3s
+      retries: 30
+    restart: unless-stopped
+    networks: [recorder]
+
+  alloy:
+    image: grafana/alloy:v1.20.1
+    hostname: vm-meeting-recorder
+    user: "0"
+    pid: host
+    command: ["run", "--storage.path=/var/lib/alloy/data", "--disable-reporting", "/etc/alloy/config.alloy"]
+    volumes:
+      - ./telemetry/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/rootfs:ro
+      - tokens:/tokens:ro
+      - alloy:/var/lib/alloy/data
+    restart: unless-stopped
+    depends_on:
+      cognito-token:
+        condition: service_healthy
+    networks: [recorder]
+
 secrets:
   pg_password:
     file: ./.pg_password
@@ -113,6 +148,8 @@ secrets:
 volumes:
   postgres:
   glue:
+  tokens:
+  alloy:
 
 networks:
   recorder:

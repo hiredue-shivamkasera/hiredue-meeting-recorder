@@ -6,3 +6,4 @@ glue/.venv/
 __pycache__/
 *.pyc
 .pytest_cache/
+.env.telemetry
