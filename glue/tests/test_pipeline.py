@@ -20,8 +20,9 @@ def settings(tmp, send_email=False):
 
 
 class FakeAttendee:
-    def __init__(self):
+    def __init__(self, names=("Shivam Kasera", "Sneha", "B")):
         self.deleted = []
+        self.names = list(names)
 
     def get_bot(self, bot_id):
         return {"id": bot_id, "meeting_url": "https://meet.google.com/x", "metadata": {"title": "Standup", "start_time": "2026-10-20T03:30:00Z", "event_id": "evt_1"}}
@@ -39,7 +40,7 @@ class FakeAttendee:
         self.deleted.append(bot_id)
 
     def participant_names(self, bot_id):
-        return ["Shivam Kasera", "Sneha", "B"]  # B is the bot name in these tests
+        return self.names  # B is the bot name in these tests
 
 
 class FakeGoogle:
@@ -200,3 +201,11 @@ def test_event_people_skips_declined_recorder_and_rooms_and_keeps_organizer_firs
 def test_notes_sections_split_and_strip_checkboxes():
     sec = notes_sections("## Summary\n- [ ] one\n## Decisions\n- (none)\n## Action items\n- [x] Shivam: ship it, Friday\n## Open questions\n- why")
     assert sec == {"summary": "- one", "decisions": "- (none)", "action items": "- Shivam: ship it, Friday", "open questions": "- why"}
+
+
+def test_nobody_joined_means_no_upload_and_no_doc(tmp_path):
+    s = settings(str(tmp_path))
+    att, g = FakeAttendee(names=["B"]), FakeGoogle()
+    st = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, l: "## Summary\n- x", download=fake_download).run("bot_7")
+    assert st["skipped"] == "nobody joined" and g.uploads == [] and g.docs == [] and g.shares == []
+    assert JobStore(s.db_path).get("bot_7")["status"] == "done"

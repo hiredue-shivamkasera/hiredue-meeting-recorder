@@ -192,6 +192,14 @@ class RecordingPipeline:
             st = self.jobs.save_state(bot_id, event=self._event(st["meta"].get("event_id")))
         people = st["event"]["people"]
 
+        if "attended" not in st:
+            # Who Meet actually showed in the call. Sharing still follows the invite, because Meet gives names, not emails.
+            st = self.jobs.save_state(bot_id, attended=[n for n in self.attendee.participant_names(bot_id) if n != self.s.bot_name])
+        if not st["attended"]:
+            # The bot sat alone until its leave timer fired: nobody to record, nothing worth uploading or writing up.
+            log.info("bot %s: nobody joined, skipping upload and Doc", bot_id)
+            return self.jobs.save_state(bot_id, skipped="nobody joined")
+
         if "video_id" not in st:
             rec = self.attendee.recording(bot_id)
             path = self.download(rec["url"], bot_id)
@@ -207,10 +215,6 @@ class RecordingPipeline:
 
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(title, date, lines), notes_version=notes_mod.NOTES_VERSION)
-
-        if "attended" not in st:
-            # Who Meet actually showed in the call, for the Attendees row. Sharing still follows the invite, because Meet gives names, not emails.
-            st = self.jobs.save_state(bot_id, attended=[n for n in self.attendee.participant_names(bot_id) if n != self.s.bot_name])
 
         if "doc" not in st:
             if not self.s.doc_template_id:
