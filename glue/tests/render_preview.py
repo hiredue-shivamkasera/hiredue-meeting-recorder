@@ -81,5 +81,6 @@ for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("
     path = "/status" if name.startswith("status") else "/"
     r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": "shivam.kasera@hiredue.com", "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
-    open(f".impeccable/review/{name}.html", "w").write(r.text)
+    # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
+    open(f".impeccable/review/{name}.html", "w").write(r.text.replace("</head>", "<style>header{position:static!important}</style></head>", 1))
     print("wrote", f".impeccable/review/{name}.html", len(r.text), "bytes")
