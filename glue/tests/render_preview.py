@@ -53,12 +53,16 @@ for bot, title, date, hours, status in rows:
     w.jobs.mark(bot, status, error="RuntimeError: YouTube refused video (uploadStatus rejected)" if status == "failed" else None)
     import sqlite3
     c = sqlite3.connect("/tmp/preview.sqlite3"); c.execute("UPDATE jobs SET updated_at=? WHERE bot_id=?", ((NOW - timedelta(hours=hours)).isoformat(), bot)); c.commit(); c.close()
-health_ok = {"ready": True, "verdict": "READY", "warnings": [], "checked_at": NOW.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": {
-    "attendee_api": {"ok": True, "detail": "HTTP 200"}, "attendee_containers": {"ok": True, "detail": "all 6 containers running, worker up 3 hours"},
-    "calendar": {"ok": True, "detail": "connected, last sync 2026-10-16T13:33:44+05:30"}, "upcoming": {"ok": True, "detail": "2 meeting(s); 0 without a bot", "rows": ["16 Oct 19:30 Weekly product sync: bot scheduled", "16 Oct 22:30 Candidate debrief: bot scheduled"]},
-    "google": {"ok": True, "detail": "Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"}, "ai_models": {"ok": True, "detail": "gpt-4o-mini-transcribe and deepseek-v4-flash available"},
-    "disk": {"ok": True, "detail": "45.4 GB free of 65 GB"}, "recent_jobs": {"ok": False, "detail": "1 failed among the last 5", "rows": ["done: Recorder test T3", "failed: Hiring pipeline review (RuntimeError: YouTube refused)"]}, "recording_now": {"ok": True, "detail": "1 bot(s) in a call", "rows": ["GTM standup: joined_recording"]}}}
-health_bad = dict(health_ok, ready=False, verdict="NOT READY: google", checks=dict(health_ok["checks"], google={"ok": False, "detail": "RefreshError: invalid_grant: Token has been expired or revoked."}))
+from recorder_glue import status as status_mod  # noqa: E402
+
+checks_ok = {
+    "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
+    "calendar": status_mod.ok("connected, last sync 2026-10-16T13:33:44+05:30"), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["16 Oct 19:30 Weekly product sync: bot scheduled", "16 Oct 22:30 Candidate debrief: bot scheduled"]),
+    "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("gpt-4o-mini-transcribe and deepseek-v4-flash available"),
+    "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: Recorder test T3", "failed: Hiring pipeline review (RuntimeError: YouTube refused)"]), "recording_now": status_mod.ok("1 bot(s) in a call", rows=["GTM standup: joined recording"])}
+checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant: Token has been expired or revoked."))
+health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
+health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 os.makedirs(".impeccable/review", exist_ok=True)
 for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("status", health_ok), ("status-notready", health_bad)):
     app_mod._health = lambda request, h=h: h

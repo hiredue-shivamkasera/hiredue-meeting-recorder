@@ -204,7 +204,7 @@ def _health(request: Request) -> dict[str, Any]:
         return [m.get("id", "") for m in r.json().get("data", [])]
 
     def recording_now() -> dict[str, Any]:
-        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {b.get('state')}" for b in worker.attendee.active_bots() if b.get("state") in dashboard.IN_CALL_STATES]
+        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {(b.get('state') or '').replace('_', ' ')}" for b in worker.attendee.active_bots() if b.get("state") in dashboard.IN_CALL_STATES]
         return status_mod.ok(f"{len(live)} bot(s) in a call", rows=live)
 
     deps: dict[str, status_mod.CheckFn] = {
@@ -249,7 +249,7 @@ def home(request: Request):
         request, "dashboard.html", page="dashboard", user=user, health=health,
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
-        next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),
+        next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
         recorded=dashboard.recorded_meetings(jobs, user, s.admin_emails),
         last=dashboard.last_recording(jobs, user, s.admin_emails, now),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
@@ -297,6 +297,18 @@ async def schedule(request: Request):
         return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}")
     except Exception as e:  # noqa: BLE001
         return _back(request, err=f"Could not create the meeting: {e}")
+
+
+@app.post("/recordings/{bot_id}/retry")
+def retry_recording(bot_id: str, request: Request):
+    """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    worker.jobs.upsert(bot_id)
+    worker.jobs.reset_for_retry(bot_id)
+    worker.enqueue("recording", bot_id)
+    log.info("retry of %s requested by %s", bot_id, user)
+    return _back(request, ok="Retrying from the failed step. Reload in a minute.")
 
 
 @app.post("/events/{event_key}/record")

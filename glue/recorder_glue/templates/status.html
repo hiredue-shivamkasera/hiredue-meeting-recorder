@@ -3,9 +3,8 @@
 {% block body %}
 <section class="panel strip" aria-label="Health">
   <div>
-    <span class="lbl">Recorder</span>
     {% if health.ready %}<span class="verdict">Ready to record</span><div class="why">Every dependency answered correctly at {{ health.checked_at }}.</div>
-    {% else %}<span class="verdict lit">Not ready</span><div class="why">Failed: {{ health.verdict|replace('NOT READY: ', '') }}. The rows lit below say what and why.</div>{% endif %}
+    {% else %}<span class="verdict lit">Not ready</span><div class="why">Failed: {{ health.failed|join(', ') }}. The lit rows below say what happened and what to do.</div>{% endif %}
   </div>
   <div><span class="lbl">How this works</span><div class="sub">Every row is checked live when the page loads, nothing is cached. The page reloads itself every minute, so it can stay open during a call.</div></div>
   <div><span class="lbl">When is a meeting recorded</span><div class="sub">recorder@hiredue.com on the invite, a Google Meet link, no [no-rec] in the title, not switched off on the Meetings page. The bot joins at the start and waits 20 minutes for the first person.</div></div>
@@ -20,7 +19,7 @@
     <tr>
       <td class="s">{% if c.ok %}<span class="status">OK</span>{% elif name in critical %}<span class="status lit">Fail</span>{% else %}<span class="status lit">Check</span>{% endif %}</td>
       <td class="m"><div class="title">{{ labels.get(name, name) }}</div></td>
-      <td><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="people mono" style="font-size:12px;margin-top:3px">{{ r }}</div>{% endfor %}</td>
+      <td><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="people mono" style="font-size:12px;margin-top:3px">{{ r }}</div>{% endfor %}{% if not c.ok and c.fix %}<span class="fix">To fix: {{ c.fix|replace('`', '') }}</span>{% endif %}</td>
     </tr>
     {% endfor %}
     </tbody>

@@ -119,12 +119,6 @@ def run_checks(deps: dict[str, CheckFn], timeout: float = 25.0) -> dict[str, dic
     return out
 
 
-def summarize(checks: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any]:
-    critical_failed = [n for n in CRITICAL if n in checks and not checks[n]["ok"]]
-    warnings = [n for n, c in checks.items() if not c["ok"] and n not in CRITICAL]
-    return {"ready": not critical_failed, "verdict": "READY" if not critical_failed else "NOT READY: " + ", ".join(critical_failed), "warnings": warnings, "checked_at": now.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": checks}
-
-
 LABELS = {
     "attendee_api": "Attendee API (bot platform)",
     "attendee_containers": "Attendee containers on the VM",
@@ -136,6 +130,31 @@ LABELS = {
     "recent_jobs": "Recent recordings",
     "recording_now": "Recording right now",
 }
+
+
+RECOVERY = {
+    "attendee_api": "On the VM: `docker compose logs attendee-app` and `docker compose up -d attendee-app`.",
+    "attendee_containers": "On the VM: `cd /opt/meeting-recorder/hiredue-meeting-recorder && docker compose up -d`, then reload this page.",
+    "calendar": "Reconnect recorder@'s calendar: run `scripts/connect_calendar.py` from hiredue-dev, then redeploy the glue.",
+    "google": "Mint the account token again: `scripts/google_oauth_bootstrap.py` signed in as recorder@, then `scripts/render-env.sh` and redeploy the glue.",
+    "ai_models": "Check ai.hiredue.com and the `meeting-recorder` key in LiteLLM; the models must be on that key.",
+    "disk": "On the VM: `docker image prune` and delete MP4s older than three days from the glue's work directory.",
+    "upcoming": "Open the invite: add recorder@hiredue.com, make sure it has a Google Meet link, and switch recording on in the Meetings page.",
+    "recent_jobs": "Open Meetings, find the failed row and press Retry; it reruns from the failed step.",
+    "recording_now": "Informational.",
+}
+
+
+def summarize(checks: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any]:
+    critical_failed = [n for n in CRITICAL if n in checks and not checks[n]["ok"]]
+    warnings = [n for n, c in checks.items() if not c["ok"] and n not in CRITICAL]
+    for name, c in checks.items():
+        if not c["ok"]:
+            c["fix"] = RECOVERY.get(name, "")
+    failed_labels = ", ".join(LABELS.get(n, n) for n in critical_failed)
+    return {"ready": not critical_failed, "verdict": "READY" if not critical_failed else "NOT READY: " + failed_labels, "failed": [LABELS.get(n, n) for n in critical_failed], "warnings": warnings, "checked_at": now.astimezone(IST).strftime("%d %b %Y %H:%M:%S IST"), "checks": checks}
+
+
 
 
 def render_html(summary: dict[str, Any]) -> str:
