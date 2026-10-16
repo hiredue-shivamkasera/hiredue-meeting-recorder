@@ -108,7 +108,7 @@ def plain_bullets(notes_md: str) -> str:
 
 
 def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, transcript_lines: list[str], bot_id: str, people: list[dict[str, str]] | None = None, calendar_link: str = "", agenda: str = "") -> str:
-    """Same shape as the team's meeting-notes template: header table, Agenda, Notes, Action Items, then the transcript."""
+    """Same shape as the team's meeting-notes template: header table, Agenda, Notes, Action Items. The transcript goes into a second tab afterwards, so transcript_lines only decides the footer note."""
     sec = notes_sections(notes_md)
 
     def block(key: str) -> str:
@@ -122,14 +122,13 @@ def build_doc_html(title: str, date: str, notes_md: str, youtube_url: str, trans
     rows = [("Date", html.escape(date_label(date))), ("Attendees", attendees), ("Calendar", link(calendar_link)), ("Recording", link(youtube_url))]
     table = "<table>" + "".join(f"<tr><td><b>{k}</b></td><td>{v}</td></tr>" for k, v in rows) + "</table>"
     agenda_html = markdown.markdown(agenda) if agenda else "<ul><li>(no agenda in the invite)</li></ul>"
-    transcript_html = "<br>".join(html.escape(line) for line in transcript_lines) or "<i>No transcript was produced.</i>"
+    where = "The full transcript is in the Transcript tab." if transcript_lines else "No transcript was produced."
     return (
         f"<html><body><h1>{html.escape(title)}</h1>{table}"
         f"<h2>Agenda</h2>{agenda_html}"
         f"<h2>Notes</h2>{block('summary')}<h3>Decisions</h3>{block('decisions')}<h3>Open questions</h3>{block('open questions')}"
         f"<h2>Action Items</h2>{block('action items')}"
-        f"<h2>Transcript</h2><p>{transcript_html}</p>"
-        f"<p style='color:#777'>Recorded by the HireDue meeting recorder. Bot {html.escape(bot_id)}.</p></body></html>"
+        f"<p style='color:#777'>{where} Recorded by the HireDue meeting recorder, bot {html.escape(bot_id)}.</p></body></html>"
     )
 
 
@@ -202,6 +201,7 @@ class RecordingPipeline:
         if "doc" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.create_doc_from_html(doc_title, build_doc_html(title, date, st["notes_md"], youtube_url, lines, bot_id, people, st["event"]["calendar_link"], st["event"]["agenda"]), folder)
+            self.google.add_transcript_tab(doc["id"], lines)
             self.google.make_checklist(doc["id"], "Action Items")
             st = self.jobs.save_state(bot_id, doc=doc)
 

@@ -127,11 +127,32 @@ class GoogleClients:
             if p.get("type") == "domain" and p.get("domain") == domain:
                 drive.permissions().delete(fileId=file_id, permissionId=p["id"], supportsAllDrives=True).execute()
 
+    def add_transcript_tab(self, doc_id: str, transcript_lines: list[str], first_tab_title: str = "Notes", tab_title: str = "Transcript") -> str:
+        """Renames the first tab and adds a second one holding the transcript as plain paragraphs under a heading. Returns the new tab id."""
+        docs = self._svc("docs", "v1")
+        doc = docs.documents().get(documentId=doc_id, includeTabsContent=True).execute()
+        first_tab = doc["tabs"][0]["tabProperties"]["tabId"]
+        res = docs.documents().batchUpdate(documentId=doc_id, body={"requests": [
+            {"updateDocumentTabProperties": {"tabProperties": {"tabId": first_tab, "title": first_tab_title}, "fields": "title"}},
+            {"addDocumentTab": {"tabProperties": {"title": tab_title, "index": 1}}},
+        ]}).execute()
+        new_tab = res["replies"][1]["addDocumentTab"]["tabProperties"]["tabId"]
+        body = "\n".join(transcript_lines) if transcript_lines else "No transcript was produced."
+        heading = f"{tab_title}\n"
+        docs.documents().batchUpdate(documentId=doc_id, body={"requests": [
+            {"insertText": {"location": {"tabId": new_tab, "index": 1}, "text": heading + body}},
+            {"updateParagraphStyle": {"range": {"tabId": new_tab, "startIndex": 1, "endIndex": len(heading)}, "paragraphStyle": {"namedStyleType": "HEADING_1"}, "fields": "namedStyleType"}},
+        ]}).execute()
+        return new_tab
+
     def make_checklist(self, doc_id: str, heading: str = "Action Items") -> None:
-        """Turns the bullets under the given heading into Docs checkboxes. HTML import cannot produce them, so this runs after the Doc exists. Best effort."""
+        """Turns the bullets under the given heading in the first tab into Docs checkboxes. HTML import cannot produce them, so this runs after the Doc exists. Best effort."""
         try:
             docs = self._svc("docs", "v1")
-            content = docs.documents().get(documentId=doc_id).execute().get("body", {}).get("content", [])
+            doc = docs.documents().get(documentId=doc_id, includeTabsContent=True).execute()
+            tab = doc["tabs"][0]
+            tab_id = tab["tabProperties"]["tabId"]
+            content = tab["documentTab"]["body"].get("content", [])
             start = end = None
             inside = False
             for el in content:
@@ -150,7 +171,7 @@ class GoogleClients:
                     end = el["endIndex"]
             if start is None or end is None:
                 return
-            docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"createParagraphBullets": {"range": {"startIndex": start, "endIndex": end}, "bulletPreset": "BULLET_CHECKBOX"}}]}).execute()
+            docs.documents().batchUpdate(documentId=doc_id, body={"requests": [{"createParagraphBullets": {"range": {"tabId": tab_id, "startIndex": start, "endIndex": end}, "bulletPreset": "BULLET_CHECKBOX"}}]}).execute()
         except HttpError as e:
             log.warning("could not make checklist in %s: %s", doc_id, e)
 

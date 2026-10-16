@@ -46,6 +46,7 @@ class FakeGoogle:
         self.emails = []
         self.shares = []
         self.checklists = []
+        self.tabs = []
         self.fail_upload_once = fail_upload_once
 
     def video_status(self, video_id):
@@ -67,6 +68,10 @@ class FakeGoogle:
 
     def make_checklist(self, doc_id, heading="Action Items"):
         self.checklists.append((doc_id, heading))
+
+    def add_transcript_tab(self, doc_id, transcript_lines, first_tab_title="Notes", tab_title="Transcript"):
+        self.tabs.append((doc_id, tab_title, list(transcript_lines)))
+        return "tab2"
 
     def add_to_playlist(self, playlist_id, video_id):
         self.playlist.append((playlist_id, video_id))
@@ -99,7 +104,8 @@ def test_pipeline_runs_every_step_once(tmp_path):
     st = p.run("bot_1")
     assert st["video_id"] == "vid123" and g.playlist == [("PL1", "vid123")] and g.uploads[0][2] == "unlisted"
     assert g.docs[0][0] == "2026-10-20 Standup" and g.docs[0][1] == "folder:root/2026-10"
-    assert "<h1>Standup</h1>" in g.docs[0][2] and "[00:00:00] Shivam: hello" in g.docs[0][2]
+    assert "<h1>Standup</h1>" in g.docs[0][2] and "[00:00:00] Shivam: hello" not in g.docs[0][2]
+    assert g.tabs == [("doc1", "Transcript", ["[00:00:00] Shivam: hello"])]
     assert "Weekly sync" in g.docs[0][2] and "https://calendar/evt_1" in g.docs[0][2] and "20 Oct 2026, Tue" in g.docs[0][2]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
     assert g.checklists == [("doc1", "Action Items")]
@@ -136,9 +142,9 @@ def test_human_attendees_drops_bot_and_rooms():
     assert human_attendees(att, "recorder@hiredue.com") == ["a@hiredue.com"]
 
 
-def test_doc_html_escapes_transcript():
+def test_doc_html_escapes_title_and_keeps_transcript_out():
     html = build_doc_html("T <x>", "2026-10-20", "## Summary\n- ok", "https://youtu.be/v", ["[00:00:00] A: <script>"], "bot")
-    assert "&lt;script&gt;" in html and "<h1>T &lt;x&gt;</h1>" in html
+    assert "<script>" not in html and "<h1>T &lt;x&gt;</h1>" in html and "Transcript tab" in html
 
 
 def test_webhook_dedupe(tmp_path):
@@ -185,5 +191,5 @@ def test_notes_sections_split_and_strip_checkboxes():
 
 def test_doc_html_follows_template_order():
     h = build_doc_html("Sync", "2026-10-16", "## Summary\n- s\n## Decisions\n- d\n## Action items\n- a\n## Open questions\n- q", "https://youtu.be/v", ["[00:00:00] A: hi"], "bot", [{"email": "x@hiredue.com", "name": "X"}], "https://cal/1", "Plan the week")
-    order = [h.index(k) for k in ("<h1>Sync</h1>", "16 Oct 2026, Fri", ">X<", "https://cal/1", "<h2>Agenda</h2>", "Plan the week", "<h2>Notes</h2>", "<h3>Decisions</h3>", "<h3>Open questions</h3>", "<h2>Action Items</h2>", "<h2>Transcript</h2>")]
+    order = [h.index(k) for k in ("<h1>Sync</h1>", "16 Oct 2026, Fri", ">X<", "https://cal/1", "<h2>Agenda</h2>", "Plan the week", "<h2>Notes</h2>", "<h3>Decisions</h3>", "<h3>Open questions</h3>", "<h2>Action Items</h2>")]
     assert order == sorted(order)
