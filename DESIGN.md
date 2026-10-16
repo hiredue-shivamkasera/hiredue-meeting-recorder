@@ -1,341 +1,355 @@
 ---
 name: Meeting recorder
-description: A departure board for Google Meet recordings, ordered by time, with one lit colour for anything that needs a person.
+description: A shadcn/ui zinc dashboard played straight; white bordered cards on a zinc-50 field, Inter, badges that carry the recorder's state.
 colors:
-  ground: "#E6E8EB"
-  surface: "#FFFFFF"
-  ink: "#0B0D10"
-  slate: "#1C2127"
-  steel: "#6B7178"
-  rule: "#D9DBDE"
-  rule-strong: "#0B0D10"
-  alert: "#FFD400"
-  alert-ink: "#0B0D10"
-  placeholder: "#9AA0A6"
+  background: "hsl(0 0% 100%)"
+  foreground: "hsl(240 10% 3.9%)"
+  primary: "hsl(240 5.9% 10%)"
+  primary-foreground: "hsl(0 0% 98%)"
+  border: "hsl(240 5.9% 90%)"
+  muted: "hsl(240 4.8% 95.9%)"
+  muted-foreground: "hsl(240 3.8% 46.1%)"
+  ring: "hsl(240 5.9% 10%)"
+  page-field: "#fafafa"
+  badge-ink: "#18181b"
+  badge-ink-soft: "#3f3f46"
+  emerald-dot: "#10b981"
+  emerald-icon: "#059669"
+  emerald-text: "#047857"
+  emerald-tint: "#ecfdf5"
+  red-dot: "#ef4444"
+  red-headline: "#dc2626"
+  red-text: "#b91c1c"
+  red-line: "#fecaca"
+  red-tint: "#fef2f2"
+  amber-text: "#92400e"
+  amber-tint: "#fffbeb"
 typography:
-  display:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "22px"
-    fontWeight: 700
-    lineHeight: 1.15
-    letterSpacing: "0.04em"
   headline:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "18px"
-    fontWeight: 700
-    lineHeight: 1.2
-    letterSpacing: "normal"
-  title:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "13px"
-    fontWeight: 700
-    lineHeight: 1.45
-    letterSpacing: "0.12em"
-  subtitle:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif"
-    fontSize: "15px"
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1.5rem"
     fontWeight: 600
-    lineHeight: 1.45
+    lineHeight: "2rem"
+    letterSpacing: "-0.025em"
+  title:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1.125rem"
+    fontWeight: 600
+    lineHeight: "1.75rem"
     letterSpacing: "normal"
-  body:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif"
-    fontSize: "15px"
-    fontWeight: 400
-    lineHeight: 1.45
-    letterSpacing: "normal"
-  body-secondary:
-    fontFamily: "-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial, sans-serif"
-    fontSize: "13px"
-    fontWeight: 400
-    lineHeight: 1.45
-    letterSpacing: "normal"
-  status:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "12px"
-    fontWeight: 400
-    lineHeight: 1.45
-    letterSpacing: "0.08em"
-  control:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "12px"
-    fontWeight: 400
+  card-title:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "1rem"
+    fontWeight: 600
     lineHeight: 1
-    letterSpacing: "0.1em"
-  label:
-    fontFamily: "B612 Mono, ui-monospace, SF Mono, Menlo, monospace"
-    fontSize: "11px"
+    letterSpacing: "-0.025em"
+  body:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.875rem"
     fontWeight: 400
-    lineHeight: 1.45
-    letterSpacing: "0.08em"
+    lineHeight: "1.25rem"
+    letterSpacing: "normal"
+    fontFeature: "\"cv11\", \"ss01\", \"tnum\""
+  body-strong:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 500
+    lineHeight: "1.25rem"
+    letterSpacing: "normal"
+  label:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.875rem"
+    fontWeight: 500
+    lineHeight: 1
+    letterSpacing: "normal"
+  small:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 400
+    lineHeight: "1rem"
+    letterSpacing: "normal"
+  group-row:
+    fontFamily: "Inter, ui-sans-serif, system-ui, sans-serif"
+    fontSize: "0.75rem"
+    fontWeight: 500
+    lineHeight: "1rem"
+    letterSpacing: "0.025em"
 rounded:
-  sm: "2px"
+  lg: "0.5rem"
+  md: "calc(0.5rem - 2px)"
+  full: "9999px"
 spacing:
-  xs: "4px"
-  sm: "8px"
-  md: "12px"
-  cell: "14px"
-  base: "16px"
-  lg: "18px"
-  xl: "20px"
-  gutter: "24px"
-  tail: "72px"
+  "1": "4px"
+  "2": "8px"
+  "3": "12px"
+  "4": "16px"
+  "6": "24px"
+  "8": "32px"
 components:
   button-primary:
-    backgroundColor: "{colors.ink}"
-    textColor: "{colors.surface}"
-    typography: "{typography.control}"
-    rounded: "{rounded.sm}"
-    padding: "10px 16px"
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.primary-foreground}"
+    typography: "{typography.body-strong}"
+    rounded: "{rounded.md}"
+    padding: "8px 16px"
+    height: "36px"
   button-primary-hover:
-    backgroundColor: "{colors.slate}"
-  button-primary-active:
-    backgroundColor: "{colors.alert}"
-    textColor: "{colors.alert-ink}"
-  button-ghost:
-    backgroundColor: "transparent"
-    textColor: "{colors.ink}"
-    typography: "{typography.control}"
-    rounded: "{rounded.sm}"
-    padding: "10px 16px"
-  button-ghost-hover:
-    backgroundColor: "{colors.ground}"
-  button-ghost-active:
-    backgroundColor: "{colors.ink}"
-    textColor: "{colors.surface}"
+    backgroundColor: "rgba(24, 24, 27, 0.9)"
+  button-outline:
+    backgroundColor: "{colors.background}"
+    textColor: "{colors.foreground}"
+    typography: "{typography.body-strong}"
+    rounded: "{rounded.md}"
+    padding: "8px 16px"
+    height: "36px"
+  button-outline-hover:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.primary}"
   button-sm:
-    padding: "7px 11px"
-    typography: "{typography.label}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "0 12px"
+    height: "32px"
+  button-destructive-outline:
+    backgroundColor: "{colors.background}"
+    textColor: "{colors.red-text}"
+    rounded: "{rounded.md}"
+  button-destructive-outline-hover:
+    backgroundColor: "{colors.red-tint}"
   input:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    rounded: "{rounded.sm}"
-    padding: "9px 10px"
-  field-label:
-    textColor: "{colors.steel}"
-    typography: "{typography.label}"
-  panel:
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.sm}"
-  panel-head:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.title}"
-    padding: "14px 18px 10px"
-  status:
-    textColor: "{colors.ink}"
-    typography: "{typography.status}"
-    padding: "2px 0"
-  status-lit:
-    backgroundColor: "{colors.alert}"
-    textColor: "{colors.alert-ink}"
-    typography: "{typography.status}"
+    backgroundColor: "transparent"
+    textColor: "{colors.foreground}"
+    typography: "{typography.body}"
+    rounded: "{rounded.md}"
+    padding: "4px 12px"
+    height: "36px"
+  card:
+    backgroundColor: "{colors.background}"
+    textColor: "{colors.foreground}"
+    rounded: "{rounded.lg}"
+    padding: "24px"
+  badge-secondary:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.badge-ink}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
     padding: "2px 8px"
-  status-dim:
-    textColor: "{colors.steel}"
-    typography: "{typography.status}"
-  verdict:
-    textColor: "{colors.ink}"
-    typography: "{typography.display}"
-    padding: "2px 6px"
-  verdict-lit:
-    backgroundColor: "{colors.alert}"
-    textColor: "{colors.alert-ink}"
-    typography: "{typography.display}"
-    padding: "2px 6px"
+  badge-success:
+    backgroundColor: "{colors.emerald-tint}"
+    textColor: "{colors.emerald-text}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "2px 8px"
+  badge-destructive:
+    backgroundColor: "{colors.red-tint}"
+    textColor: "{colors.red-text}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "2px 8px"
+  badge-warning:
+    backgroundColor: "{colors.amber-tint}"
+    textColor: "{colors.amber-text}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "2px 8px"
+  badge-info:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.badge-ink-soft}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "2px 8px"
+  badge-muted:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.muted-foreground}"
+    typography: "{typography.small}"
+    rounded: "{rounded.md}"
+    padding: "2px 8px"
+  switch-on:
+    backgroundColor: "{colors.primary}"
+    rounded: "{rounded.full}"
+    width: "36px"
+    height: "20px"
+  switch-off:
+    backgroundColor: "{colors.border}"
+    rounded: "{rounded.full}"
+    width: "36px"
+    height: "20px"
+  side-link:
+    textColor: "{colors.muted-foreground}"
+    typography: "{typography.body-strong}"
+    rounded: "{rounded.md}"
+    padding: "8px 12px"
+  side-link-active:
+    backgroundColor: "{colors.muted}"
+    textColor: "{colors.primary}"
   nav-link:
-    textColor: "{colors.steel}"
-    typography: "{typography.control}"
-    padding: "4px 0"
+    textColor: "{colors.muted-foreground}"
+    typography: "{typography.body-strong}"
   nav-link-active:
-    textColor: "{colors.ink}"
-  toggle-track:
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.sm}"
-    width: "44px"
-    height: "22px"
-  toggle-track-on:
-    backgroundColor: "{colors.ink}"
-  flash:
-    backgroundColor: "{colors.surface}"
-    textColor: "{colors.ink}"
-    typography: "{typography.status}"
-    padding: "12px 16px"
+    textColor: "{colors.foreground}"
 ---
 
 # Design System: Meeting recorder
 
 ## Overview
 
-**Creative North Star: "The Gate Board"**
+**Creative North Star: "The Category Standard"**
 
-The dashboard is an airport departure board for a team's Google Meet calls. Everything is ordered by time. Paper-white panels sit on a grey concourse floor, edged with a single 1px ink line. Times, labels, status words and controls are set in B612 Mono, the typeface designed for Airbus cockpit displays, in uppercase with wide tracking; meeting titles and explanations are set in the operating system's own sans so they read as ordinary text. There are no cards, no stat tiles, no hero metric and no traffic-light colours.
+This is a SaaS dashboard in the shadcn/ui zinc idiom, played straight. A white sidebar panel, a zinc-50 page field, white cards with a 1px zinc border and a 1px shadow, Inter at 14px, badges and switches and outline buttons. It refuses nothing the category does and it refuses invention: no themed world, no display face, no signature interaction, no memorable moment by design. The page is used for thirty seconds before a call and should disappear into the task.
 
-One colour carries all the meaning: the yellow fill #FFD400 with black type. It appears only when a person has to do something (NOT READY, FAILED, NO BOT WAS SENT, CHECK) and stays until the thing is dealt with. "OK", "DELIVERED" and "WILL RECORD" are plain ink type; a good state does not need a colour. The board is read in the thirty seconds before a call, so density is high and calm: ruled rows, fixed columns, tabular numerals, and a single authored motion (the lit fill fading in once over 600ms).
+Shivam chose this after seeing a themed direction built ("the design is too much. make it look like a saas dashboard using shadcn components"), and PRODUCT.md records it as a standing preference: familiar over expressive, every time. The whole system is therefore one neutral ramp (zinc) carrying every surface and every piece of text, with four status hues that appear only where the recorder's state is being reported: emerald, red, amber and zinc on badges, dots and one headline.
 
-The world is Operate mode. It accepts the system sans for titles and body on purpose, keeps motion to state changes, and makes every control a plain rectangle. The direction contract placed the wordmark and the person's email inside the status strip; the build moved them to a 56px top bar with the Meetings and Health links, and the strip now carries only the verdict, the last recording and the next meeting. The build is the record.
+Density is the shadcn default: 24px card padding, 16px table cells, 36px controls. Tables live inside cards on laptops and become stacked rows on phones. Nothing moves except a 150ms colour change on hover and the switch thumb sliding.
 
 **Key Characteristics:**
-- Time orders everything; rows are sorted by departure and arrivals by date.
-- One alert colour, used as a fill, held until a person acts; no green, no red.
-- Two faces with fixed jobs: B612 Mono for instrument text, system sans for prose.
-- Paper panels with a 1px ink edge and one soft shadow; row dividers are a lighter 1px rule.
-- Columns never move; narrow screens drop whole columns and reflow rows as whole cells.
-- Controls are rectangles with 2px corners; forms end in a perforated boarding-pass stub.
+- shadcn/ui zinc theme compiled once from Tailwind into a committed stylesheet; no runtime framework
+- One typeface (Inter 400 to 700) at a four-step ramp: 24, 18, 16, 14, with 12 for metadata
+- White cards on a zinc-50 field, separated by 1px zinc-200 borders and a 1px shadow
+- Status is a badge with a word in it; colour is never the only carrier
+- Tables on screens 768px and wider, stacked rows below that
+- Sidebar pinned on the left, collapsible to a 56px rail, remembered per browser
 
 ## Colors
 
-A near-monochrome instrument palette: one grey floor, white paper, ink, two greys for secondary text, and one yellow lamp.
+A single zinc ramp does all the structural work; four muted status hues sit on top of it, each as a 50-tint background with a 700-shade word.
 
 ### Primary
-- **Gate Lamp** (`alert`, #FFD400): the only chromatic colour in the system. Used as a solid fill behind black type, never as a border, tint, icon colour or text colour. It marks states that need a person: the NOT READY verdict, a FAILED recording, a row where NO BOT WAS SENT, a health check marked FAIL or CHECK, the "!" badge on an error flash, the active press of a primary button, and text selection. It stays lit until the underlying state is resolved.
-- **Lamp Ink** (`alert-ink`, #0B0D10): the type colour on a lit fill. Identical to Ink; it exists as its own token so a lit element never has to guess.
+- **Ink** (`hsl(240 5.9% 10%)`, zinc-900): the one filled button per card ("Send the recorder", "Create invite", "Apply"), the switch when on, the logo square, the focus ring, and selected text. Also the text of the secondary and outline badge tones.
+- **Near-black text** (`hsl(240 10% 3.9%)`, zinc-950): all body and heading text; the hover colour of muted links.
 
 ### Neutral
-- **Concourse** (`ground`, #E6E8EB): the page background and the floor the panels sit on. Also the hover fill of ghost buttons and the background behind inline code in a "To fix" line.
-- **Paper** (`surface`, #FFFFFF): panel, input, toggle track, flash and stub backgrounds. Also the text colour on ink buttons and the "OK" badge.
-- **Ink** (`ink`, #0B0D10): all primary text, panel edges, column-header rules, button fills, input borders, the live-state dot, the focus ring, link colour and the nine-square mark in the top bar.
-- **Slate** (`slate`, #1C2127): the hover fill of a primary button. Nowhere else.
-- **Steel** (`steel`, #6B7178): every secondary voice: labels, column headers, reasons under a status word, helper copy, the "who" line in the top bar, inactive nav links, dim status words ("NOT RECORDING", "FINISHED", "—") and the "·" separators.
-- **Row Rule** (`rule`, #D9DBDE): the 1px divider between rows of a board. Nowhere else.
-- **Structure Rule** (`rule-strong`, #0B0D10): the 1px line around panels, under panel heads, under column headers, under the top bar and between status-strip cells. Same value as Ink, kept as a separate token because it names a different job.
-- **Placeholder** (`placeholder`, #9AA0A6): input and textarea placeholder text only.
+- **Page field** (`#fafafa`, zinc-50): the body background behind the cards.
+- **Surface** (`hsl(0 0% 100%)`): cards, the sidebar panel, the phone top bar, outline buttons, alerts, the switch thumb.
+- **Hairline** (`hsl(240 5.9% 90%)`, zinc-200): every border (cards, table rows, inputs, the sidebar's right edge, the footer's top edge) and the switch track when off.
+- **Muted fill** (`hsl(240 4.8% 95.9%)`, zinc-100): hover and active fill on sidebar links and outline buttons, the table group row, the avatar circle, the "To fix" box on the Health page, and the secondary, info and muted badge backgrounds.
+- **Muted text** (`hsl(240 3.8% 46.1%)`, zinc-500): descriptions, table headers, timestamps, people lists, the footer, inactive nav links, icon tint in card headers.
+- **Soft ink** (`#3f3f46`, zinc-700): the info badge word (in-progress states such as "Joined recording").
+
+### Status
+- **Emerald** (dot `#10b981`, tint `#ecfdf5`, word `#047857`, icon `#059669`): Ready, Delivered, Will record, In call, OK. The in-call table row gets the tint at 40% opacity.
+- **Red** (dot `#ef4444`, tint `#fef2f2`, word `#b91c1c`, headline `#dc2626`, line `#fecaca`): Not ready, Failed, Fail. The headline shade is used once, on the Recorder card's "Not ready"; the line shade borders the Retry button and the error alert.
+- **Amber** (tint `#fffbeb`, word `#92400e`): needs a person but is not broken: "Check" on a non-critical health row, "No bot was sent".
+- **Zinc** (`{colors.muted}` with `{colors.muted-foreground}` or soft ink): Not recording, Finished, Skipped, and any in-progress state. Off is not an error.
 
 ### Named Rules
-**The One Lamp Rule.** #FFD400 is the only colour that is not grey or black, and it is always a fill with black type. It is lit only for a state a person must act on, and it holds until that state is gone. A good state is plain ink type. Never add a green, a red, or a second yellow.
+**The Four-Tone Rule.** Emerald means it worked or will work; red means it failed or cannot work; amber means a person should look; zinc means off or still going. A state gets one of these four and nothing else, and the mapping does not change between pages.
 
-**The Two Lines Rule.** The system draws exactly two kinds of line: a 1px ink line for structure (panel edge, panel head, column header, top bar, strip cell divider, input border) and a 1px #D9DBDE line between rows. A dashed 1px ink line is the one exception and it means "tear here" on a boarding-pass stub.
+**The Badge Carries the Word Rule.** Status colour appears only inside a badge, a 8px dot, or the Recorder card's headline, and the badge always contains the word. No row, cell, or button is coloured to signal state.
+
+**The One Filled Button Rule.** Ink-filled buttons are for the action that submits a form; everything else is an outline button. A card has at most one filled button.
 
 ## Typography
 
-**Display Font:** B612 Mono (with ui-monospace, SF Mono, Menlo, monospace)
-**Body Font:** system sans (-apple-system, BlinkMacSystemFont, Segoe UI, Roboto, Helvetica Neue, Arial)
-**Label/Mono Font:** B612 Mono, loaded from Google Fonts at 400, 700 and 400 italic
+**Display Font:** none. The system has no display face.
+**Body Font:** Inter (with ui-sans-serif, system-ui, sans-serif), weights 400, 500, 600, 700 loaded from Google Fonts. Only 400 to 600 are used.
 
-**Character:** A cockpit readout next to ordinary text. B612 Mono does the instrument work (times, labels, status words, counts, control labels, panel titles) and is the only face ever set in uppercase; the platform sans does the human work (meeting titles, reasons, helper copy) at 15px and is never uppercased or tracked. Numerals are tabular everywhere (`font-variant-numeric: tabular-nums` on the body), so times and dates line up down a column.
+**Character:** One face at a short ramp, set with Inter's `cv11`, `ss01` and `tnum` features so numerals line up in tables and times. Nothing is tracked wide, nothing is uppercase except the table group row.
 
 ### Hierarchy
-- **Display** (700, 22px, 1.15, 0.04em, uppercase, B612 Mono): the verdict at the top of the page only ("READY TO RECORD" plain, "NOT READY" on a lit fill). One per page.
-- **Headline** (700, 18px, 1.2, B612 Mono): the time in the first column of the departures board ("20:11", "NOW") and the "2 h ago" figure in the status strip. Shrinks to 15px under 560px.
-- **Title** (700, 13px, 0.12em, uppercase, B612 Mono): panel heads ("DEPARTURES · NEXT 7 DAYS", "RECORD NOW"). The wordmark in the top bar is the same face at 0.14em.
-- **Subtitle** (600, 15px, system sans): the name of a meeting in a board row; 16px in the status strip. Links in a title are unadorned until hovered.
-- **Body** (400, 15px, 1.45, system sans): the page default; health-check detail text.
-- **Body secondary** (400, 13px, system sans, Steel): reasons, helper copy, the people list, stub hints, the "why" line under the verdict. The reason under a status word is 12px.
-- **Status** (400, 12px, 0.08em, uppercase, B612 Mono): status words in a row ("WILL RECORD", "DELIVERED", "OK", "FAILED") and the record toggle label (0.06em).
-- **Control** (400, 12px, 0.1em, uppercase, B612 Mono, line-height 1): button labels and nav links. Small buttons drop to 11px.
-- **Label** (400, 11px, 0.08em, uppercase, B612 Mono, Steel): column headers, field labels, strip labels ("LAST RECORDING", "NEXT UP"), the date line under a time, panel-head meta text, and small mono links ("NOTES ↗", "WATCH ↗", "MEET ↗" at 0.06em).
+- **Headline** (600, 24px/32px, -0.025em): the page title ("Dashboard", "Meetings", "Health") and the value line in each of the three summary cards ("Ready", the last recording's title, the next meeting's title). The Recorder card's value turns red-600 when not ready.
+- **Title** (600, 18px/28px): the Health page's verdict line ("Ready to record" / "Not ready").
+- **Card title** (600, 16px, line-height 1, -0.025em): the heading of every card ("Upcoming", "Schedule a meeting", "Checks").
+- **Body** (400, 14px/20px): table cells, card descriptions, inputs, buttons, the page subtitle. Meeting titles and check names are body at 500.
+- **Label** (500, 14px, line-height 1): form field labels.
+- **Small** (400, 12px/16px): timestamps, people lists, reasons beside a badge, the "Emailed to 2 people" line, the footer, badge text at 500.
+- **Group row** (500, 12px, uppercase, 0.025em): the single divider row inside the Meetings table ("UPCOMING", "RECORDED") and its phone equivalent. This is a table section header, not an eyebrow; it appears nowhere else.
 
 ### Named Rules
-**The Instrument Face Rule.** If a string is a time, a count, a label, a status word, a control label or a panel title, it is B612 Mono, uppercase, tracked between 0.06em and 0.14em. If it is a meeting title, a reason or a sentence, it is the system sans, sentence case, untracked. Mono prose appears only inside inputs and in the per-row detail lines of a health check.
+**The One Face Rule.** Inter for everything. Do not introduce a display, serif or monospace face for titles, numbers or status.
 
-**The Tracking Ladder Rule.** Tracking grows with weight and role: 0.06em small links, 0.08em labels and status words, 0.1em controls and nav, 0.12em panel titles, 0.14em the wordmark. Body text is never tracked.
+**The Numbers Line Up Rule.** `tnum` is on for the whole body, so times, dates and counts sit in columns without extra markup.
 
 ## Layout
 
-One centred column, 1360px wide at most, with a 24px side gutter (14px under 560px). The page is a stack of full-width paper panels separated by 20px: a 56px top bar (mark, wordmark, Meetings and Health links, person and clock on the right), the status strip, the departures board, two boarding-pass forms side by side (420px and the remainder, 20px apart), then the arrivals board. `main` carries 24px top padding and 72px bottom padding.
+The shell is a two-column flex layout: a 240px sidebar on the left and a content column that fills the rest. The sidebar is `position: sticky; top: 0; height: 100vh` from 768px up, with its own scroll, so it stays put while the page scrolls. The collapse button sets `data-sidebar="collapsed"` on `<html>`, which narrows the sidebar to 56px, hides every `.label`, centres the icons and flips the chevron; the choice is stored in `localStorage` and restored by an inline script before first paint so the rail never flashes open. Below 768px the sidebar is hidden and a 56px sticky top bar carries the logo square, three text links and the avatar.
 
-The status strip is a three-cell grid (1.3fr / 1fr / 1fr, minimum 260/260/220px) with 1px ink dividers and 16px 20px cell padding, 96px minimum height. Boards are real tables: 11px uppercase Steel column headers, 10px 18px header padding, 14px 18px cell padding, a 1px Row Rule between rows, no zebra striping, no hover highlight. The time column is as narrow as its contents (`width: 1%`, nowrap). Forms place their fields 12px apart; the three date/time/minutes fields sit in a 10px-gapped three-column grid.
+Content sits in `main` with 16px side padding and 24px top padding on phones, 32px both from 640px up, inside a centred column capped at 1152px (`max-w-6xl`). The page header (title, one-line subtitle, clock on the right) has 24px below it. Cards stack with 24px gaps; the three summary cards sit in a 3-column grid at 768px and up with 16px gaps. The two action forms share a 5-column grid at 1024px and up (2 columns for "Record a running meeting", 3 for "Schedule a meeting"); below that they stack.
 
-Responsive behaviour drops whole things rather than squeezing them. At 1000px: the strip becomes two columns with the third cell spanning full width under a top rule, and the boarding passes stack. At 820px: the People column disappears from both boards and the people list reappears under the meeting title; cell padding tightens to 12px; the three-field grid becomes two columns. At 560px: table headers hide, every row becomes a two-column grid (76px time column, then content; the arrivals board uses 96px and four columns so Notes and Watch sit side by side), the strip stacks into one column, panel heads stack, the person and clock leave the top bar, and the three-field grid becomes one column.
+Tables render from 768px up and are replaced by stacked rows (`divide-y`, 24px side padding, 16px vertical) below. The People column hides below 1024px and its content moves under the meeting title as small muted text. The Actions column is fixed at 21rem so Notes, Watch, Email notes and Retry never wrap on the desktop table.
 
-### Named Rules
-**The Whole Cell Rule.** Columns never shift or shrink text to fit. A narrower screen drops an entire column by priority (People first, then the header row) and reflows each row as whole cells in a grid. Nothing is truncated with an ellipsis.
+Breakpoints are Tailwind's: 640px (sm), 768px (md), 1024px (lg). Spacing follows Tailwind's 4px grid; the steps in use are 4, 8, 12, 16, 24 and 32px.
 
 ## Elevation & Depth
 
-Flat paper on a grey floor. Every panel carries the same soft shadow (`0 2px 8px rgba(11,13,16,.08)`) and a 1px ink edge; the edge does the work and the shadow only lifts the paper off the floor. Nothing changes elevation on hover or focus. Inside a panel, depth is tonal and hairline-thin: a 1px ink line under a head, a 1px Row Rule between rows. A lit state is a flat fill, not a raised chip. Inputs are flat white with a 1px ink border; focus draws a 2px ink outline inset by 1px rather than a glow. Buttons have no shadow in any state.
+Depth is borders first, shadow second. Every surface sits on the zinc-50 field with a 1px zinc-200 border; a `0 1px 2px 0 rgba(0,0,0,.05)` shadow under cards, inputs and switch tracks is the only lift at rest. The only larger shadow is on the 16px switch thumb, so it reads as a knob on its track. Focus is a 2px ink ring offset by 2px on buttons and switches, and a 1px ink ring with no offset on inputs, selects and textareas. Hover never adds shadow; it changes a background or text colour over 150ms.
 
 ### Shadow Vocabulary
-- **Panel lift** (`box-shadow: 0 2px 8px rgba(11,13,16,.08)`): on every `.panel` at rest. The only shadow in the system.
+- **Rest** (`box-shadow: 0 1px 2px 0 rgba(0,0,0,.05)`): cards, inputs, textareas, selects, switch tracks.
+- **Knob** (`box-shadow: 0 10px 15px -3px rgba(0,0,0,.1), 0 4px 6px -4px rgba(0,0,0,.1)`): the switch thumb only.
 
 ### Named Rules
-**The Flat Board Rule.** One shadow, applied to every panel, never to a control, never changed by state. If an element needs to stand out, it gets the lit fill or a 1px ink line, not more shadow.
+**The Hairline Rule.** A surface is defined by its 1px zinc-200 border, not its shadow. If a border is missing, the shadow alone is not enough.
+
+**The Flat Hover Rule.** Hover and active states change colour (muted fill, ink text) and never lift, scale or move.
 
 ## Shapes
 
-Rectangles with the corners barely eased: panels, buttons, inputs, textareas and the toggle track all share a 2px radius. Status words and the verdict are sharp-cornered fills. The only circles are the 8px ink dot before a live status word and the two 16px notches cut into the edges of a boarding-pass stub (half-circles of Concourse grey with a 1px ink edge, clipped so the panel border appears to pass through them). The stub itself is a 1px dashed ink line across the panel. The nine-square mark in the top bar is a 3×3 grid of 18px total with 2px gaps. The external-link arrow is a 10px square SVG with a 1.6px stroke and square caps, the one icon in the system.
-
-Lit fills are set with a negative left margin (-6px on the verdict, -8px on a status word) so the type stays on the column's left edge and the fill hangs outside it.
+Three radii. Cards, alerts and the "Record this meeting" row inside the form are 8px (`rounded-lg`). Buttons, inputs, selects, textareas, badges, sidebar links, the logo square and the "To fix" box are 6px (`rounded-md`). Switches, dots, the avatar circle and the Health page's 40px verdict icon are circles (`rounded-full`). Borders are always 1px in zinc-200, except the switch track, which has a 2px transparent border so the thumb sits inside it. Icons are lucide outlines at 16px with a 2px stroke, inlined as SVG; 14px inside small buttons, 20px in the Health verdict circle.
 
 ## Components
 
 ### Buttons
-- **Shape:** rectangle with eased corners (2px); 12px B612 Mono, 0.1em, uppercase, line-height 1; 10px 16px padding; 150ms transition on background and colour.
-- **Primary:** Ink fill, Paper text, 1px Ink border. Hover: Slate fill. Active: Gate Lamp fill with Lamp Ink text and border (the press shows the alert colour for the duration of the click). Disabled: 40% opacity, default cursor.
-- **Ghost:** transparent fill, Ink text, 1px Ink border. Hover: Concourse fill. Active: Ink fill, Paper text. Used for row-level actions (Switch off, Open Meet, Retry).
-- **Small:** 7px 11px padding, 11px type. The row-action size. Under 560px the label may wrap and aligns left.
-- **Focus:** the global 2px Ink outline, offset 2px.
+- **Shape:** 6px radius (`calc(0.5rem - 2px)`), 36px tall, 8px 16px padding, 14px/500, inline-flex with an 8px gap for a leading icon.
+- **Primary:** ink on near-white (`{colors.primary}` / `{colors.primary-foreground}`); hover drops to 90% opacity ink. One per form.
+- **Outline:** white with a zinc-200 border and foreground text; hover fills zinc-100. This is the default button; all row actions (Notes, Watch, Email notes, Open Meet, All N meetings) are outline.
+- **Small:** 32px tall, 12px 0 padding, 12px text; used for every button that sits in a table row or card header.
+- **Destructive outline:** red-200 border, red-700 text, white background; hover fills red-50. Used only for Retry on a failed recording.
+- **Focus:** 2px ink ring with a 2px white offset. **Disabled:** 50% opacity, no pointer events.
+- `.btn-ghost` (no border, hover fill) is compiled but no template uses it.
 
-### Status words
-- **Style:** 12px B612 Mono, 0.08em, uppercase, 2px vertical padding; inline-block.
-- **Plain:** Ink text, no fill ("WILL RECORD", "DELIVERED", "OK").
-- **Lit:** Gate Lamp fill, Lamp Ink text, 2px 8px padding, -8px left margin; fades in from transparent once over 600ms with the exponential ease-out ("FAILED", "NO BOT WAS SENT", "FAIL", "CHECK"). Reduced-motion users get the fill with no fade.
-- **Dim:** Steel text, no fill ("NOT RECORDING", "FINISHED", "—").
-- **Live:** Ink text preceded by an 8px filled ink dot, 8px gap, static ("JOINED RECORDING", "TRANSCRIBING").
-- **Reason:** an optional 12px Steel sans line under the word, sentence case, untracked, 3px below.
+### Badges
+- **Style:** 12px/500, 2px 8px padding, 6px radius, `white-space: nowrap`, a 1px border that is transparent on every tone except outline.
+- **Tones:** secondary (zinc-100 / zinc-900), outline (zinc-200 border / zinc-900), success (emerald-50 / emerald-700), destructive (red-50 / red-700), warning (amber-50 / amber-800), info (zinc-100 / zinc-700), muted (zinc-100 / zinc-500).
+- **Pairing:** a badge is usually followed by a 12px muted reason ("bot scheduled", "no Google Meet link"). On failed rows the error message sits under the badge in 12px muted text, capped at 20rem.
 
-### Verdict
-- **Style:** 22px B612 Mono 700, 0.04em, uppercase, 2px 6px padding, -6px left margin, inline-block. One per page, top-left cell of the status strip.
-- **Plain:** Ink text ("READY TO RECORD"). **Lit:** Gate Lamp fill, Lamp Ink text ("NOT READY"). A 13px Steel "why" line sits 6px below it.
-
-### Cards / Containers (panels)
-- **Corner Style:** 2px.
-- **Background:** Paper.
-- **Shadow Strategy:** the single panel lift (see Elevation & Depth).
-- **Border:** 1px Structure Rule.
-- **Head:** flex row, baseline-aligned, 14px 18px 10px padding, 1px Structure Rule underneath; a 13px 700 0.12em uppercase mono title on the left and an 11px Steel mono meta line on the right. Under 560px the two stack with a 4px gap and the meta aligns left.
-- **Empty state:** a 14px Steel sans paragraph with 22px 18px padding, written as a plain instruction ("Nothing yet. A recording lands here about ten minutes after a meeting you were in ends.").
-
-### Boards (tables)
-- **Style:** full-width, collapsed borders. Column headers are Labels (11px Steel mono uppercase) with 10px 18px padding over a 1px Structure Rule; cells are 14px 18px, top-aligned, divided by 1px Row Rule, no divider after the last row. No zebra, no row hover.
-- **Time cell:** 18px mono 700 with an 11px uppercase Steel date line under it ("20:11" / "FRI 16 OCT"; "NOW" / "IN CALL" for a call in progress).
-- **Meeting cell:** 15px 600 sans title; a small mono "MEET ↗" link 10px to its right; the people list hidden until the People column drops.
-- **Action cell:** right-aligned, as narrow as its ghost small button.
-- **Filter:** a 12px 18px row above the arrivals board, under a 1px Structure Rule, holding a Label and a mono input at most 420px wide.
+### Cards / Containers
+- **Corner Style:** 8px.
+- **Background:** white on the zinc-50 field.
+- **Shadow Strategy:** rest shadow (see Elevation).
+- **Border:** 1px zinc-200.
+- **Internal Padding:** header 24px with a 6px gap between title and description; content 24px with no top padding. Cards that hold a table drop the horizontal and bottom content padding so rows run edge to edge, and the first and last cells carry 24px padding to line up with the header.
+- **Summary card:** header padding reduced to 8px below, title at 14px/500 with a 16px muted lucide icon on the right; the value line is the headline style; a 12px muted line and, if there are actions, a row of small outline buttons 12px below.
 
 ### Inputs / Fields
-- **Style:** 1px Ink border, Paper fill, 2px corners, 9px 10px padding, 13px B612 Mono text, Ink caret, Placeholder grey hint text. A Label sits 5px above each field; fields are 12px apart.
-- **Focus:** 2px Ink outline inset by 1px, no glow, no colour change.
-- **Error / Disabled:** not styled; validation is native HTML (`required`, `pattern`, `type=url`).
+- **Style:** transparent background, 1px zinc-200 border, 6px radius, 36px tall, 4px 12px padding, 14px text, rest shadow, muted placeholder. Textarea: 60px minimum, 8px 12px padding. Select: same box as input. Search input: 32px left padding with a 16px muted search icon absolutely placed at 10px.
+- **Label:** 14px/500, line-height 1, 8px above the field; an optional hint in 400 muted text inline ("Agenda (optional, appears in the notes)"). Help text under a field is 12px muted.
+- **Focus:** 1px ink ring, no offset, border unchanged. **Disabled:** 50% opacity, not-allowed cursor.
+- **Form rhythm:** 16px between fields, 8px between a label and its field; related fields (date, time, minutes) sit in a 3-column grid from 640px up.
 
-### Record toggle
-- **Style:** a 44×22px Paper track with a 1px Ink border and 2px corners; a 16px Ink square knob 2px from the top-left; a 12px 0.06em uppercase mono label 10px to the right.
-- **On:** track fills Ink, knob turns Paper and slides 22px right over 150ms with the exponential ease-out. Keyboard focus draws the 2px Ink outline around the track.
-
-### Boarding-pass stub
-A form panel's footer: a 1px dashed Ink line across the top, 14px 18px padding, a 12px Steel sans hint on the left ("Joins as HireDue Recorder") and the primary button on the right, with 16px half-circle notches cut into both edges at the tear line. The stub is where the submit lives; nothing else goes in it.
-
-### Flash
-A 12px mono message under the top bar with a 1px Ink border, Paper fill, 12px 16px padding and 20px below. It opens with a badge: "OK" in Paper on an Ink fill for success, "!" in Lamp Ink on Gate Lamp for an error.
+### Switch
+- **Track:** 36 by 20px pill, 2px transparent border, rest shadow; ink when on, zinc-200 when off. 150ms colour transition.
+- **Thumb:** 16px white circle with the knob shadow, slides 16px over 150ms.
+- **Markup:** a `<button role="switch" aria-checked>` inside a one-field POST form, so it works without JavaScript; the form in "Schedule a meeting" uses a `<label>` around a visually hidden checkbox instead.
 
 ### Navigation
-- **Style:** a 56px top bar (52px under 560px) under a 1px Structure Rule: the nine-square Ink mark, the wordmark (13px mono 700, 0.14em, uppercase), then the section links 22px apart, then the person's email and the IST clock on the right in 11px Steel mono.
-- **Links:** 12px mono 0.1em uppercase, Steel, 4px vertical padding, 2px transparent bottom border. Hover: Ink. Active page: Ink text with a 2px Ink bottom border. No hover transition.
+- **Sidebar link:** 14px/500 muted text, 16px lucide icon, 12px gap, 8px 12px padding, 6px radius; hover and active fill zinc-100 and turn the text ink. The Health link carries an 8px dot (emerald or red) at its right edge, and a 6px version pinned to the icon's corner when the rail is collapsed.
+- **Sidebar frame:** 56px top row with the 24px ink logo square, the name at 14px/600, and a 28px collapse button; 8px padding around the link list; a bottom row with a 32px zinc-100 avatar showing the first two letters of the email, name at 14px/500 and email at 12px muted.
+- **Phone top bar:** 56px, sticky, white with a bottom hairline; logo square, three 14px/500 text links (muted, foreground when active, no fill), avatar on the right.
 
-### Links in text
-Ink, underlined with a 1px line offset 3px; hover thickens the line to 2px. External links in mono carry the 10px arrow SVG after the word, 4px gap. Links inside a meeting title are not underlined until hovered.
+### Table
+- **Style:** 14px, full width inside a card. Header cells 40px tall, 16px side padding, 500 weight, muted, left aligned, with a bottom hairline. Body cells 16px padding, middle aligned, a bottom hairline on every row but the last, hover fills zinc-100 at 50%.
+- **Group row:** a single full-width cell with zinc-100 at 60%, 8px vertical padding, 12px uppercase 500 muted text; divides "Upcoming" from "Recorded" on the Meetings page.
+- **In-call row:** emerald-50 at 40% as the row background, "Now" / "in call" in the When column.
+- **Phone rows:** the same data as a stacked block: title at 500, a 12px muted line with date and people, the badge on the right, actions in a wrapping row 12px below.
+
+### Alert
+- **Style:** white, 1px border, 8px radius, 12px 16px padding, 14px text, a 16px icon with a 12px gap. Default tone uses the zinc hairline and a check-circle icon; `alert-bad` uses a red-200 border, red-700 text and an alert-circle icon. Used for the flash message after a POST, 24px above the page content.
 
 ## Do's and Don'ts
 
 ### Do:
-- **Do** set every time, count, label, status word, control label and panel title in B612 Mono, uppercase, tracked 0.06em to 0.14em (the Instrument Face Rule).
-- **Do** keep meeting titles, reasons and helper copy in the system sans at 15px or 13px, sentence case, untracked.
-- **Do** use #FFD400 only as a solid fill with #0B0D10 type, only for a state a person must act on, and keep it lit until that state is resolved (the One Lamp Rule).
-- **Do** give every panel the same 1px ink edge, 2px corners and `0 2px 8px rgba(11,13,16,.08)` shadow, and nothing else a shadow.
-- **Do** separate rows with a 1px #D9DBDE line and structure with a 1px #0B0D10 line (the Two Lines Rule).
-- **Do** put a sentence-case reason under every status word that is not self-explanatory ("no Google Meet link", "bot scheduled").
-- **Do** fade a newly lit fill in once over 600ms with `cubic-bezier(.19,1,.22,1)`, and give controls 150ms state transitions; honour `prefers-reduced-motion` by removing the fade.
-- **Do** drop whole columns by priority (People at 820px, the header row at 560px) and reflow rows as whole cells.
-- **Do** end a form panel in a boarding-pass stub holding the single submit button.
-- **Do** use tabular numerals everywhere and keep times in the first column of a board.
+- **Do** put every new surface in a white 8px card with a 1px zinc-200 border and the rest shadow, on the zinc-50 field.
+- **Do** report state as a badge with a word, in one of the four tones (emerald, red, amber, zinc), with the reason in 12px muted text beside it.
+- **Do** use outline buttons by default and reserve the ink-filled button for the one action that submits a form.
+- **Do** keep tables for 768px and up and provide a stacked `divide-y` row version for phones with the same data.
+- **Do** inline lucide outline icons as SVG at 16px (14px in small buttons) with `stroke-width="2"` and `aria-hidden="true"`.
+- **Do** make every control work as a plain HTML form; the only script is the sidebar's one-line collapse toggle.
+- **Do** keep the type ramp to 24 / 18 / 16 / 14 / 12 in Inter 400 to 600.
 
 ### Don't:
-- **Don't** add green, red, or any second colour for status. A good state is plain ink type.
-- **Don't** use #FFD400 as text, border, icon colour or a tint; it is a fill with black type or nothing.
-- **Don't** uppercase or track the system sans, and don't set body prose in the mono face.
-- **Don't** build cards, stat tiles, pills with rounded ends or a hero metric; the status strip and the boards are the whole vocabulary.
-- **Don't** add hover highlights, zebra stripes or row shadows to a board.
-- **Don't** change elevation on hover or focus, or add a second shadow value.
-- **Don't** animate anything on page load; the only authored motion is the lit fill's one-time fade and the 150ms control transitions.
-- **Don't** truncate text with an ellipsis or let a column shrink its type; drop the column instead.
-- **Don't** use a radius larger than 2px on anything that is not the live dot or a stub notch.
-- **Don't** introduce an icon beyond the 10px external-link arrow; states are words, not glyphs.
+- **Don't** introduce a second typeface, a themed world, or a "memorable moment"; the standing brand commitment is the shadcn/ui dashboard idiom, played straight.
+- **Don't** colour a row, cell, button or heading to signal status; the Recorder card headline and the Health verdict are the only coloured text, and both sit next to a dot or icon that carries the same state.
+- **Don't** use a shadow larger than `0 1px 2px 0 rgba(0,0,0,.05)` on anything but the switch thumb, and don't lift elements on hover.
+- **Don't** animate anything beyond 150ms colour transitions and the switch thumb's 150ms slide; no pulsing dots, no entrance motion.
+- **Don't** use uppercase or wide tracking outside the table group row.
+- **Don't** use solid status fills (emerald-500, red-500) for anything larger than an 8px dot.
