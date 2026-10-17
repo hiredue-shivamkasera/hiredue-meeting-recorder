@@ -105,3 +105,9 @@ def test_reconcile_does_not_resend_a_bot_already_in_a_started_meeting():
     client = FakeAttendee()
     counts = reconcile(client, RULE, [event()], bot_name="B", transcription_model="m", now=NOW, live_event_ids={"evt_1"})
     assert counts["unchanged"] == 1 and client.created == []
+
+
+def test_reconcile_does_not_send_another_bot_after_the_meeting_was_recorded():
+    client = FakeAttendee()
+    counts = reconcile(client, RULE, [event()], bot_name="B", transcription_model="m", now=NOW, finished_event_ids={"evt_1"})
+    assert counts["unchanged"] == 1 and client.created == []

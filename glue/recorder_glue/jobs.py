@@ -91,6 +91,16 @@ class JobStore:
         with self._conn() as c:
             return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at")]
 
+    def recorded_event_ids(self) -> set[str]:
+        """Calendar events that already produced a recording job the glue acted on. A job the glue skipped because nobody joined does not count, so a meeting whose first bot was dropped by Meet can still get a second one."""
+        out: set[str] = set()
+        for row in self.recent(2000):
+            st = row.get("state") or {}
+            eid = (st.get("meta") or {}).get("event_id")
+            if eid and not st.get("skipped"):
+                out.add(eid)
+        return out
+
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._conn() as c:
             rows = c.execute("SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()

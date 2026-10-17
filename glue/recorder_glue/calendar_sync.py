@@ -98,14 +98,17 @@ def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
 
 
-def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None, live_event_ids: set[str] | None = None) -> dict[str, int]:
-    """Create or cancel bots so each event matches the rule. Returns counts for logging and tests. live_event_ids are the event ids carried in the metadata of bots that are still active: a bot sent into an already-running meeting is created by meeting_url, so Attendee does not link it to the event and it would otherwise be created again on every sync."""
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None, live_event_ids: set[str] | None = None, finished_event_ids: set[str] | None = None) -> dict[str, int]:
+    """Create or cancel bots so each event matches the rule. Returns counts for logging and tests. live_event_ids are the event ids carried in the metadata of bots that are still active: a bot sent into an already-running meeting is created by meeting_url, so Attendee does not link it to the event and it would otherwise be created again on every sync. finished_event_ids are events whose recording already happened (a job exists) or whose bot the glue sent home after everyone left; without them the sync would send a fresh bot into the empty meeting for as long as the event's time window lasts."""
     counts = {"created": 0, "cancelled": 0, "unchanged": 0}
     for event in events:
         wants = rule.wants_bot(event, now, overrides)
         existing = active_bots(event)
         if not existing and event["id"] in (live_event_ids or set()):
             counts["unchanged"] += 1
+            continue
+        if not existing and event["id"] in (finished_event_ids or set()):
+            counts["unchanged"] += 1  # the meeting was recorded, or the glue sent its bot home because everyone left; the event's time window is not a reason to send another
             continue
         if wants and not existing:
             try:

@@ -55,6 +55,7 @@ class Worker:
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
+        self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
         self._timer_lock = threading.Lock()
 
     @property
@@ -97,6 +98,9 @@ class Worker:
                 return
             log.info("bot %s: alone for %ss, leaving", bot_id, self.s.alone_grace_seconds)
             self.attendee.leave(bot_id)
+            eid = ((self.attendee.get_bot(bot_id) or {}).get("metadata") or {}).get("event_id")
+            if eid:
+                self._left_events.add(eid)
         except Exception:
             log.exception("bot %s: leave check failed", bot_id)
 
@@ -125,7 +129,8 @@ class Worker:
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
         live_event_ids = {(b.get("metadata") or {}).get("event_id") for b in self.attendee.active_bots()} - {None, ""}
-        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides(), live_event_ids=live_event_ids)
+        finished_event_ids = self.jobs.recorded_event_ids() | self._left_events
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides(), live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         return counts
