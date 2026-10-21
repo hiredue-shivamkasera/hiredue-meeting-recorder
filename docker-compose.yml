@@ -65,10 +65,10 @@ services:
       attendee-migrate:
         condition: service_completed_successfully
 
-  # The worker runs the bots. One Chrome per meeting, so give it shared memory and the whole CPU.
+  # The worker runs the bots. One Chrome per meeting, so give it shared memory and the whole CPU. Four slots, not two: a bot holds a slot for the whole call, and with two overlapping calls the per-utterance transcription tasks queued behind them until a call ended, so Attendee gave up on the transcript (2026-10-21).
   attendee-worker:
     <<: *attendee
-    command: ["celery", "-A", "attendee", "worker", "-l", "INFO", "--concurrency", "2"]
+    command: ["celery", "-A", "attendee", "worker", "-l", "INFO", "--concurrency", "4"]
     environment:
       DJANGO_SETTINGS_MODULE: attendee.settings.production
       POSTGRES_HOST: postgres

@@ -1,0 +1,11 @@
+--- a/bots/bot_controller/bot_controller.py
++++ b/bots/bot_controller/bot_controller.py
+@@ -91,7 +91,7 @@
+ 
+ class BotController:
+     # Default wait time for utterance termination (5 minutes)
+-    UTTERANCE_TERMINATION_WAIT_TIME_SECONDS = 300
++    UTTERANCE_TERMINATION_WAIT_TIME_SECONDS = 1800  # HireDue: transcription can lag behind a long call when both worker slots hold bots; 5 minutes threw away most of a 40-minute transcript
+ 
+     def use_streaming_transcription(self):
+         provider = self.get_recording_transcription_provider()
