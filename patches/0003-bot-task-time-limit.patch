@@ -1,0 +1,11 @@
+--- a/bots/tasks/run_bot_task.py
++++ b/bots/tasks/run_bot_task.py
+@@ -10,7 +10,7 @@
+ logger = logging.getLogger(__name__)
+ 
+ 
+-@shared_task(bind=True, soft_time_limit=3600)
++@shared_task(bind=True, soft_time_limit=21600)  # HireDue: a bot task lives for the whole call; one hour is shorter than a long meeting
+ def run_bot(self, bot_id):
+     logger.info(f"Running bot {bot_id}")
+     bot_controller = BotController(bot_id)
