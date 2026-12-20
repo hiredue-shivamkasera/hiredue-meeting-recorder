@@ -113,7 +113,8 @@ def peak_moment(events: list[dict[str, Any]], bot_name: str, recording_started_m
 def strip_plan(duration_s: float) -> dict[str, int]:
     """The filmstrip's layout: one frame every interval_s seconds, at most STRIP_MAX_FRAMES, in a grid STRIP_COLS wide of TILE_W x TILE_H tiles. Frame k shows second k * interval_s and sits at column k % cols, row k // cols."""
     interval = max(STRIP_MIN_INTERVAL_S, math.ceil(duration_s / STRIP_MAX_FRAMES))
-    count = max(1, min(STRIP_MAX_FRAMES, int(duration_s // interval)))
+    # One short of duration / interval: fps never emits the frame at the very end, and a tile it did not fill comes out black.
+    count = max(1, min(STRIP_MAX_FRAMES, math.ceil(duration_s / interval) - 1))
     cols = min(STRIP_COLS, count)
     return {"interval_s": interval, "cols": cols, "rows": math.ceil(count / cols), "count": count, "tile_w": TILE_W, "tile_h": TILE_H}
 

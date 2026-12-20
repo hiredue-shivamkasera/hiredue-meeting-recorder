@@ -60,8 +60,9 @@ def test_without_a_recording_start_the_bots_join_stands_in():
 
 
 def test_strip_plan_caps_frames_and_lays_out_a_grid():
-    assert strip_plan(3600) == {"interval_s": 30, "cols": 10, "rows": 12, "count": 120, "tile_w": 160, "tile_h": 90}
-    assert strip_plan(100) == {"interval_s": 2, "cols": 10, "rows": 5, "count": 50, "tile_w": 160, "tile_h": 90}
+    assert strip_plan(3600) == {"interval_s": 30, "cols": 10, "rows": 12, "count": 119, "tile_w": 160, "tile_h": 90}
+    assert strip_plan(3700) == {"interval_s": 31, "cols": 10, "rows": 12, "count": 119, "tile_w": 160, "tile_h": 90}
+    assert strip_plan(100) == {"interval_s": 2, "cols": 10, "rows": 5, "count": 49, "tile_w": 160, "tile_h": 90}
     assert strip_plan(7) == {"interval_s": 2, "cols": 3, "rows": 1, "count": 3, "tile_w": 160, "tile_h": 90}
 
 
@@ -134,7 +135,7 @@ def test_thumbnail_and_filmstrip_are_made_newest_first_and_stored(tmp_path):
     assert t.candidates() == ["bot_new", "bot_old"]
     assert t.run_once() == 2
     st = jobs.state("bot_new")
-    assert st["thumb"] == "thumbs/bot_new.jpg" and st["thumb_at_s"] == pytest.approx(700) and st["strip"]["count"] == 120 and st["strip"]["blob"] == "thumbs/bot_new-strip.jpg"
+    assert st["thumb"] == "thumbs/bot_new.jpg" and st["thumb_at_s"] == pytest.approx(700) and st["strip"]["count"] == 119 and st["strip"]["blob"] == "thumbs/bot_new-strip.jpg"
     assert blobs.uploaded["thumbs/bot_new.jpg"][1] == "image/jpeg" and "thumbs/bot_old-strip.jpg" in blobs.uploaded
     assert t.candidates() == [] and list((tmp_path / "thumbs").iterdir()) == []  # local JPEGs cleaned up
 
