@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+from datetime import datetime
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -71,6 +72,18 @@ class GoogleClients:
         }
         ev = self._svc("calendar", "v3").events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates="all").execute()
         return {"id": ev["id"], "link": ev.get("htmlLink", ""), "meet": ev.get("hangoutLink", "")}
+
+    def calendar_changes(self, updated_min: datetime) -> list[dict[str, str]]:
+        """Id and last-modified time of every event on recorder@'s calendar edited since updated_min, deleted ones included. Asks for two fields only, so a quiet minute costs one small read."""
+        svc = self._svc("calendar", "v3")
+        out: list[dict[str, str]] = []
+        page: str | None = None
+        while True:
+            body = svc.events().list(calendarId="primary", updatedMin=updated_min.isoformat(), showDeleted=True, maxResults=250, pageToken=page, fields="items(id,updated),nextPageToken").execute()
+            out.extend(body.get("items", []))
+            page = body.get("nextPageToken")
+            if not page:
+                return out
 
     def probe(self, root_folder_id: str, template_id: str) -> str:
         """Touches Drive, Docs and YouTube with the real tokens; raises on the first thing that is broken."""

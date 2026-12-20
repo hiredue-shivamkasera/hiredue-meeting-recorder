@@ -6,6 +6,7 @@ import logging
 import os
 import queue
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -19,6 +20,7 @@ from fastapi.templating import Jinja2Templates
 from . import signature
 from .attendee import AttendeeClient
 from .calendar_sync import Rule, reconcile
+from .calendar_watch import WATCH_INTERVAL_SECONDS, CalendarWatch
 from .config import Settings
 from .google_clients import GoogleClients
 from .jobs import JobStore
@@ -53,6 +55,11 @@ class Worker:
         self._google: GoogleClients | None = None
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
+        # Calendar syncs get their own thread: on the recording queue a webhook-triggered sync once waited two minutes behind a YouTube upload while a meeting was starting.
+        self._sync_wanted = threading.Event()
+        self._sync_thread = threading.Thread(target=self._sync_loop, name="glue-sync", daemon=True)
+        self._watch_thread = threading.Thread(target=self._watch_loop, name="glue-watch", daemon=True)
+        self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -67,8 +74,10 @@ class Worker:
     def start(self) -> None:
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
-        self._q.put(("sync", ""))
+        self._sync_wanted.set()
         self._thread.start()
+        self._sync_thread.start()
+        self._watch_thread.start()
 
     def on_participant_event(self, bot_id: str, event_type: str) -> str:
         """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
@@ -105,6 +114,9 @@ class Worker:
             log.exception("bot %s: leave check failed", bot_id)
 
     def enqueue(self, kind: str, ref: str = "") -> None:
+        if kind == "sync":
+            self._sync_wanted.set()  # requests that pile up while a sync runs collapse into one more
+            return
         if kind == "recording":
             self.jobs.upsert(ref)
         self._q.put((kind, ref))
@@ -113,14 +125,32 @@ class Worker:
         while True:
             kind, ref = self._q.get()
             try:
-                if kind == "sync":
-                    self.sync()
-                elif kind == "recording":
+                if kind == "recording":
                     RecordingPipeline(self.s, self.attendee, self.google, self.jobs).run(ref)
             except Exception:
                 log.exception("job %s %s failed", kind, ref)
             finally:
                 self._q.task_done()
+
+    def _sync_loop(self) -> None:
+        while True:
+            self._sync_wanted.wait()
+            self._sync_wanted.clear()
+            try:
+                self.sync()
+            except Exception:
+                log.exception("calendar sync failed")
+
+    def _watch_loop(self) -> None:
+        """Once a minute: if recorder@'s calendar changed, have Attendee resync now; its webhook then wakes the sync thread."""
+        while True:
+            time.sleep(WATCH_INTERVAL_SECONDS)
+            try:
+                if self.s.attendee_calendar_id and self.calendar_watch.changed(datetime.now(timezone.utc)):
+                    self.attendee.request_calendar_sync(self.s.attendee_calendar_id)
+                    log.info("calendar changed, Attendee resync requested")
+            except Exception:
+                log.exception("calendar watch failed")
 
     def sync(self) -> dict[str, int]:
         if not self.s.attendee_calendar_id:
