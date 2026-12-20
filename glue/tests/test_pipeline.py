@@ -1,21 +1,20 @@
 import os
-import tempfile
 
 import pytest
 
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
-from recorder_glue.pipeline import RecordingPipeline, bullet_lines, date_label, event_people, first_names, human_attendees, notes_as_text, notes_email, notes_sections, plain_bullets
+from recorder_glue.pipeline import RecordingPipeline, request_action, bullet_lines, date_label, event_people, first_names, human_attendees, notes_as_text, notes_email, notes_sections, plain_bullets
 
 
-def settings(tmp, send_email=False):
+def settings(tmp):
     return Settings(
         attendee_base_url="http://a", attendee_api_key="k", attendee_webhook_secret="", attendee_calendar_id="cal_1",
         recorder_email="recorder@hiredue.com", bot_name="B", no_rec_tag="[no-rec]", transcription_model="m",
         google_client_id="", google_client_secret="", google_refresh_token="", youtube_playlist_id="PL1",
         drive_root_folder_id="root", litellm_base_url="http://l", litellm_api_key="", notes_model="n",
         email_from="recorder@hiredue.com", db_path=os.path.join(tmp, "j.sqlite3"), work_dir=os.path.join(tmp, "work"),
-        doc_template_id="tpl1", send_email=send_email,
+        doc_template_id="tpl1",
     )
 
 
@@ -23,18 +22,20 @@ class FakeAttendee:
     def __init__(self, names=("Shivam Kasera", "Sneha", "B")):
         self.deleted = []
         self.names = list(names)
+        self.recording_calls = 0
 
     def get_bot(self, bot_id):
-        return {"id": bot_id, "meeting_url": "https://meet.google.com/x", "metadata": {"title": "Standup", "start_time": "2026-10-20T03:30:00Z", "event_id": "evt_1"}}
+        return {"id": bot_id, "meeting_url": "https://meet.google.com/x", "metadata": {"title": "Standup", "start_time": "2026-10-20T03:30:00Z", "event_id": "evt_1"}, "events": [{"type": "joined_meeting", "created_at": "2026-10-20T03:31:00Z"}, {"type": "left_meeting", "created_at": "2026-10-20T04:01:00Z"}]}
 
     def recording(self, bot_id):
-        return {"url": "https://blob/x.mp4"}
+        self.recording_calls += 1
+        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1}
 
     def transcript(self, bot_id):
         return [{"speaker_name": "Shivam", "timestamp_ms": 0, "duration_ms": 1, "transcription": {"transcript": "hello"}}]
 
     def calendar_events(self, calendar_id, updated_after=None):
-        yield {"id": "evt_1", "attendees": [{"email": "recorder@hiredue.com"}], "raw": {"organizer": {"email": "shivam.kasera@hiredue.com"}, "htmlLink": "https://calendar/evt_1", "description": "Weekly sync", "attendees": [{"email": "recorder@hiredue.com", "self": True}, {"email": "guest@example.com", "displayName": "Guest"}, {"email": "no@hiredue.com", "responseStatus": "declined"}]}}
+        yield {"id": "evt_1", "attendees": [{"email": "recorder@hiredue.com"}], "raw": {"recurringEventId": "series_abc", "organizer": {"email": "shivam.kasera@hiredue.com"}, "htmlLink": "https://calendar/evt_1", "description": "Weekly sync", "attendees": [{"email": "recorder@hiredue.com", "self": True}, {"email": "guest@example.com", "displayName": "Guest"}, {"email": "no@hiredue.com", "responseStatus": "declined"}]}}
 
     def delete_data(self, bot_id):
         self.deleted.append(bot_id)
@@ -53,6 +54,8 @@ class FakeGoogle:
         self.filled = []
         self.links = []
         self.descriptions = []
+        self.drive_uploads = []
+        self.public = []
         self.fail_upload_once = fail_upload_once
 
     def video_status(self, video_id):
@@ -62,7 +65,7 @@ class FakeGoogle:
         if self.fail_upload_once:
             self.fail_upload_once = False
             raise RuntimeError("youtube down")
-        self.uploads.append((os.path.basename(path), title, privacy))
+        self.uploads.append((os.path.basename(path), title, privacy, description))
         return "vid123"
 
     def set_video_description(self, video_id, description):
@@ -74,7 +77,6 @@ class FakeGoogle:
 
     def share_with_group(self, file_id, group, role):
         return True
-
 
     def add_to_playlist(self, playlist_id, video_id):
         self.playlist.append((playlist_id, video_id))
@@ -95,70 +97,153 @@ class FakeGoogle:
     def share_with_domain(self, file_id, domain, role="reader"):
         pass
 
+    def upload_file(self, path, name, folder_id, mimetype="video/mp4"):
+        self.drive_uploads.append((name, folder_id, mimetype))
+        return {"id": "file1", "link": "https://drive.google.com/file/d/file1/view"}
+
+    def share_with_anyone(self, file_id, role="reader"):
+        self.public.append((file_id, role))
+
     def send_email(self, sender, to, subject, html, plain=False):
         self.emails.append((sender, to, subject))
 
 
-def fake_download(url, bot_id):
-    fd, path = tempfile.mkstemp(suffix=".mp4")
-    os.write(fd, b"mp4")
-    os.close(fd)
-    return path
+class CountingDownload:
+    def __init__(self):
+        self.calls = 0
+
+    def __call__(self, url, path):
+        self.calls += 1
+        with open(path, "wb") as f:
+            f.write(b"mp4")
 
 
-def test_pipeline_runs_every_step_once(tmp_path):
+NOTES = "## Summary\n- hello\n## Decisions\n- (none)\n## Action items\n- (none)\n## Open questions\n- (none)"
+
+
+def make(tmp_path, att=None, g=None, download=None):
     s = settings(str(tmp_path))
-    att, g = FakeAttendee(), FakeGoogle()
-    p = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, lines: "## Summary\n- hello\n## Decisions\n- (none)\n## Action items\n- (none)\n## Open questions\n- (none)", download=fake_download)
+    jobs = JobStore(s.db_path)
+    att, g = att or FakeAttendee(), g or FakeGoogle()
+    p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, lines: NOTES, download=download or CountingDownload())
+    p.confirm_poll_seconds = 0
+    return p, att, g, jobs
+
+
+def test_automatic_run_produces_notes_and_nothing_outside_the_site(tmp_path):
+    # Requirement 2 and 13: YouTube and the Google Doc only happen when someone presses the button, so the automatic run must not touch either.
+    p, att, g, jobs = make(tmp_path)
     st = p.run("bot_1")
-    assert st["video_id"] == "vid123" and g.playlist == [("PL1", "vid123")] and g.uploads[0][2] == "unlisted"
+    assert g.uploads == [] and g.docs == [] and g.shares == [] and g.playlist == [] and g.emails == [] and att.deleted == []
+    assert st["notes_md"] == NOTES and st["transcript_lines"] == ["[00:00:00] Shivam: hello"]
+    assert st["blob_name"] == "bot_1-rec_1.mp4" and st["duration_s"] == 1800
+    assert st["series_id"] == "series_abc" and st["organizer"] == "shivam.kasera@hiredue.com"
+    assert st["meta"]["start_time"] == "2026-10-20T03:30:00Z" and st["attended"] == ["Shivam Kasera", "Sneha"]
+    assert jobs.get("bot_1")["status"] == "done"
+
+
+def test_rerun_of_done_job_does_not_call_attendee_again(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_3")
+    p.run("bot_3")
+    assert att.recording_calls == 1
+
+
+def test_nobody_joined_means_no_recording_work(tmp_path):
+    p, att, g, jobs = make(tmp_path, att=FakeAttendee(names=["B"]))
+    st = p.run("bot_7")
+    assert st["skipped"] == "nobody joined" and "notes_md" not in st and att.recording_calls == 0
+    assert jobs.get("bot_7")["status"] == "done"
+    with pytest.raises(ValueError):
+        request_action(jobs, "bot_7", "youtube", "a@hiredue.com")
+
+
+def test_youtube_action_uploads_once_and_confirms(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    entry, queued = request_action(jobs, "bot_1", "youtube", "a@hiredue.com")
+    assert queued and entry["status"] == "queued" and entry["by"] == "a@hiredue.com"
+    assert request_action(jobs, "bot_1", "youtube", "b@hiredue.com")[1] is False  # a second click while queued must not upload twice
+    st = p.run_action("bot_1", "youtube")
+    assert g.uploads[0][:3] == ("bot_1.mp4", "2026-10-20 Standup", "unlisted") and g.playlist == [("PL1", "vid123")]
+    assert "https://meetings.hiredue.com/r/bot_1" in g.uploads[0][3]  # no Doc yet, so the description points at the watch page
+    assert st["video_id"] == "vid123" and st["video_confirmed"] == "succeeded" and st["actions"]["youtube"]["status"] == "done"
+    p.run_action("bot_1", "youtube")
+    assert len(g.uploads) == 1 and len(g.playlist) == 1
+
+
+def test_youtube_action_resumes_after_failure_without_duplicate_upload(tmp_path):
+    p, att, g, jobs = make(tmp_path, g=FakeGoogle(fail_upload_once=True))
+    p.run("bot_2")
+    with pytest.raises(RuntimeError):
+        p.run_action("bot_2", "youtube")
+    a = jobs.state("bot_2")["actions"]["youtube"]
+    assert a["status"] == "failed" and "youtube down" in a["error"]
+    assert jobs.get("bot_2")["status"] == "done"  # the notes are still ready; a failed upload is the action's failure, not the recording's
+    p.run_action("bot_2", "youtube")
+    assert len(g.uploads) == 1 and jobs.state("bot_2")["actions"]["youtube"]["status"] == "done"
+
+
+def test_doc_action_fills_template_shares_and_then_describes_existing_video(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    p.run_action("bot_1", "youtube")
+    st = p.run_action("bot_1", "doc")
     assert g.docs == [("2026-10-20 Standup", "folder:root/2026-10", "tpl1")]
     values = g.filled[0][1]
     assert values["DATE"] == "20th Oct 2026, Tue" and values["TITLE"] == "Standup" and values["ATTENDEES"] == "Shivam Kasera, Sneha"
-    assert values["AGENDA"] == "Weekly sync" and values["CALENDAR"] == "https://calendar/evt_1" and values["NOTES"] == "hello" and values["MEET"] == "https://meet.google.com/x"
-    assert values["TRANSCRIPT"] == "[00:00:00] Shivam: hello"
+    assert values["AGENDA"] == "Weekly sync" and values["NOTES"] == "hello" and values["TRANSCRIPT"] == "[00:00:00] Shivam: hello"
     assert values["RECORDING"].startswith("HireDue staff: open it on the meetings dashboard")  # guest@example.com is on the invite, so no video link in the Doc
-    assert g.links == [("doc1", "https://calendar/evt_1", "https://calendar/evt_1"), ("doc1", "https://youtu.be/vid123", "https://youtu.be/vid123"), ("doc1", "https://meet.google.com/x", "https://meet.google.com/x")]
     assert g.shares == [("doc1", "shivam.kasera@hiredue.com", "writer"), ("doc1", "guest@example.com", "reader")]
-    assert g.descriptions[0][0] == "vid123" and g.descriptions[0][1].split("\n")[1] == "https://docs.google.com/document/d/doc1/edit" and "Recorded by the HireDue meeting recorder on 2026-10-20." in g.descriptions[0][1]
-    assert g.emails == []  # SEND_EMAIL is off by default
-    assert att.deleted == []  # recordings are kept unless DELETE_ATTENDEE_DATA=true
-    assert JobStore(s.db_path).get("bot_1")["status"] == "done"
+    assert g.descriptions[0][0] == "vid123" and g.descriptions[0][1].split("\n")[1] == "https://docs.google.com/document/d/doc1/edit"
+    assert st["doc"]["link"] == "https://docs.google.com/document/d/doc1" and st["actions"]["doc"]["status"] == "done"
+    p.run_action("bot_1", "doc")
+    assert len(g.docs) == 1 and len(g.shares) == 2 and len(g.descriptions) == 1
 
 
-def test_pipeline_resumes_after_failure_without_duplicate_upload(tmp_path):
-    s = settings(str(tmp_path))
-    att, g = FakeAttendee(), FakeGoogle(fail_upload_once=True)
-    jobs = JobStore(s.db_path)
-    p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, l: "## Summary\n- x", download=fake_download)
-    with pytest.raises(RuntimeError):
-        p.run("bot_2")
-    assert jobs.get("bot_2")["status"] == "failed" and "youtube down" in jobs.get("bot_2")["last_error"]
-    p.run("bot_2")
-    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 0
-    assert jobs.get("bot_2")["status"] == "done" and jobs.get("bot_2")["attempts"] == 2
+def test_youtube_after_doc_puts_the_doc_link_in_the_upload(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    p.run_action("bot_1", "doc")
+    p.run_action("bot_1", "youtube")
+    assert "https://docs.google.com/document/d/doc1/edit" in g.uploads[0][3] and g.descriptions == []
 
 
-def test_rerun_of_done_job_does_nothing_twice(tmp_path):
-    s = settings(str(tmp_path))
-    att, g = FakeAttendee(), FakeGoogle()
-    jobs = JobStore(s.db_path)
-    p = RecordingPipeline(s, att, g, jobs, notes=lambda t, d, l: "## Summary\n- x", download=fake_download)
-    p.run("bot_3")
-    p.run("bot_3")
-    assert len(g.uploads) == 1 and len(g.docs) == 1 and len(g.emails) == 0 and len(g.shares) == 2 and att.deleted == []
+def test_drive_share_uploads_once_into_the_month_folder_and_opens_the_link(tmp_path):
+    dl = CountingDownload()
+    p, att, g, jobs = make(tmp_path, download=dl)
+    p.run("bot_1")
+    st = p.run_action("bot_1", "drive_share")
+    assert g.drive_uploads == [("2026-10-20 Standup.mp4", "folder:root/2026-10", "video/mp4")] and g.public == [("file1", "reader")]
+    assert st["drive_file"] == {"id": "file1", "link": "https://drive.google.com/file/d/file1/view", "public": True}
+    p.run_action("bot_1", "youtube")
+    assert dl.calls == 1  # the YouTube upload reuses the MP4 already on disk instead of pulling 3 GB again
+    p.run_action("bot_1", "drive_share")
+    assert len(g.drive_uploads) == 1 and len(g.public) == 1
+
+
+def test_old_recording_with_video_and_doc_needs_no_new_work(tmp_path):
+    # Recordings from before v2 already carry video_id, video_confirmed, doc and shared; pressing a button on one must not upload or copy again.
+    p, att, g, jobs = make(tmp_path)
+    jobs.seed("bot_old", meta={"title": "Old", "date": "2026-10-01", "month": "2026-10", "event_id": "", "meeting_url": ""}, event={"people": []}, attended=["A"], transcript_lines=[], notes_md=NOTES, video_id="v_old", video_confirmed="succeeded", video_described=True, doc={"id": "d_old", "link": "https://docs/d_old"}, shared=[])
+    jobs.mark("bot_old", "done")
+    p.run_action("bot_old", "youtube")
+    p.run_action("bot_old", "doc")
+    assert g.uploads == [] and g.docs == [] and g.playlist == [] and g.descriptions == []
+
+
+def test_doc_action_waits_for_notes(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    jobs.seed("bot_x", meta={"title": "T", "date": "2026-10-01", "month": "2026-10"})
+    with pytest.raises(ValueError):
+        request_action(jobs, "bot_x", "doc", "a@hiredue.com")
+    with pytest.raises(ValueError):
+        request_action(jobs, "bot_x", "upload_everywhere", "a@hiredue.com")
 
 
 def test_human_attendees_drops_bot_and_rooms():
     att = [{"email": "A@hiredue.com"}, {"email": "recorder@hiredue.com"}, {"email": "room@resource.calendar.google.com"}, {"email": "a@hiredue.com"}]
     assert human_attendees(att, "recorder@hiredue.com") == ["a@hiredue.com"]
-
-
-def test_email_only_when_enabled(tmp_path):
-    s = settings(str(tmp_path), send_email=True)
-    att, g = FakeAttendee(), FakeGoogle()
-    RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, l: "## Summary\n- x", download=fake_download).run("bot_9")
-    assert g.emails == [("recorder@hiredue.com", ["shivam.kasera@hiredue.com", "guest@example.com"], "Notes: Standup")]
 
 
 def test_bullet_lines_and_date_label():
@@ -183,18 +268,6 @@ def test_plain_bullets_strips_checkboxes():
     assert plain_bullets("## Summary\n- [ ] one\n  - [x] two\n- three") == "## Summary\n- one\n  - two\n- three"
 
 
-def test_video_removed_by_youtube_fails_before_attendee_delete(tmp_path):
-    s = settings(str(tmp_path))
-    att, g = FakeAttendee(), FakeGoogle()
-    g.video_status = lambda video_id: None
-    p = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, lines: "## Summary\n- hello", download=fake_download)
-    p.confirm_poll_seconds = 0
-    with pytest.raises(RuntimeError):
-        p.run("bot_1")
-    assert JobStore(s.db_path).get("bot_1")["status"] == "failed"
-    assert att.deleted == []
-
-
 def test_event_people_skips_declined_recorder_and_rooms_and_keeps_organizer_first():
     ev = {"raw": {"organizer": {"email": "Shivam.Kasera@hiredue.com"}, "htmlLink": "https://cal/x", "description": " agenda ", "attendees": [
         {"email": "recorder@hiredue.com"}, {"email": "room@resource.calendar.google.com"}, {"email": "a@hiredue.com", "responseStatus": "declined"},
@@ -207,14 +280,6 @@ def test_event_people_skips_declined_recorder_and_rooms_and_keeps_organizer_firs
 def test_notes_sections_split_and_strip_checkboxes():
     sec = notes_sections("## Summary\n- [ ] one\n## Decisions\n- (none)\n## Action items\n- [x] Shivam: ship it, Friday\n## Open questions\n- why")
     assert sec == {"summary": "- one", "decisions": "- (none)", "action items": "- Shivam: ship it, Friday", "open questions": "- why"}
-
-
-def test_nobody_joined_means_no_upload_and_no_doc(tmp_path):
-    s = settings(str(tmp_path))
-    att, g = FakeAttendee(names=["B"]), FakeGoogle()
-    st = RecordingPipeline(s, att, g, JobStore(s.db_path), notes=lambda t, d, l: "## Summary\n- x", download=fake_download).run("bot_7")
-    assert st["skipped"] == "nobody joined" and g.uploads == [] and g.docs == [] and g.shares == []
-    assert JobStore(s.db_path).get("bot_7")["status"] == "done"
 
 
 def test_notes_as_text_reads_as_an_email():
@@ -238,3 +303,60 @@ def test_notes_email_reads_doc_sections_as_edited():
     html_body, text = notes_email("Sync", "2026-10-16", [{"email": "a@hiredue.com", "name": "A B"}], doc, "")
     assert "Edited by Sanglap after the call" in html_body and "Ship Friday" in html_body and "Trisha: send deck, Mon" in html_body and "Open questions" not in html_body and "Intro" not in html_body
     assert "DECISIONS\n- Ship Friday" in text
+
+
+def test_video_removed_by_youtube_fails_the_action(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    g.video_status = lambda video_id: None
+    p.run("bot_1")
+    with pytest.raises(RuntimeError):
+        p.run_action("bot_1", "youtube")
+    assert jobs.state("bot_1")["actions"]["youtube"]["status"] == "failed"
+
+
+def test_youtube_action_does_not_re_add_an_old_video_to_the_playlist(tmp_path):
+    # Videos uploaded before v2 were added to the playlist with the upload but may never have been confirmed; adding them again duplicates the playlist entry.
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    jobs.save_state("bot_1", video_id="v_old")
+    p.run_action("bot_1", "youtube")
+    assert g.uploads == [] and g.playlist == []
+
+
+def test_youtube_upload_interrupted_before_playlist_is_added_on_resume(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    g.add_to_playlist = lambda pl, vid: (_ for _ in ()).throw(RuntimeError("playlist down"))
+    with pytest.raises(RuntimeError):
+        p.run_action("bot_1", "youtube")
+    g.add_to_playlist = lambda pl, vid: g.playlist.append((pl, vid))
+    p.run_action("bot_1", "youtube")
+    assert len(g.uploads) == 1 and g.playlist == [("PL1", "vid123")]
+
+
+def test_request_action_is_atomic_across_threads(tmp_path):
+    # Two clicks landing at once must queue one upload, not two.
+    import threading
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(request_action(jobs, "bot_1", "youtube", "a@hiredue.com")[1])) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert results.count(True) == 1
+
+
+def test_blob_name_is_left_unset_when_attendee_points_outside_our_container(tmp_path):
+    # A URL into another container is a misconfiguration, not a missing file; caching None would hide the video for good once it is fixed.
+    att = FakeAttendee()
+    att.recording = lambda bot_id: {"url": "https://other.blob.core.windows.net/elsewhere/x.mp4?sig=1"}
+    p, att, g, jobs = make(tmp_path, att=att)
+    st = p.run("bot_1")
+    assert "blob_name" not in st and st["notes_md"]
+
+
+def test_blob_name_is_cached_as_none_when_attendee_has_no_file(tmp_path):
+    att = FakeAttendee()
+    att.recording = lambda bot_id: {"url": None}
+    p, att, g, jobs = make(tmp_path, att=att)
+    assert p.run("bot_1")["blob_name"] is None

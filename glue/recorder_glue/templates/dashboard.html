@@ -60,7 +60,7 @@
 
 <div class="mt-6 grid gap-6 lg:grid-cols-5 lg:items-start">
   <form class="card lg:col-span-2" method="post" action="{{ base }}/record-now">
-    <div class="card-header"><h2 class="card-title">Record a running meeting</h2><p class="card-desc">Paste the Meet link. The bot joins within a minute; if recorder@ is not on that invite, someone in the call admits it when it knocks. The notes Doc is shared with you.</p></div>
+    <div class="card-header"><h2 class="card-title">Record a running meeting</h2><p class="card-desc">Paste the Meet link. The bot joins within a minute; if recorder@ is not on that invite, someone in the call admits it when it knocks. The recording and notes appear on this site for you, and you can share them from the recording's page.</p></div>
     <div class="card-content space-y-4">
       <div class="space-y-2"><label class="label" for="meeting_url">Google Meet link</label><input class="input" type="url" id="meeting_url" name="meeting_url" placeholder="https://meet.google.com/abc-defg-hij" required pattern="https://meet\.google\.com/.*"></div>
       <button class="btn btn-primary" type="submit">{{ icon('mic') }}Send the recorder</button>

@@ -31,9 +31,7 @@ class Settings:
     email_domain: str = "hiredue.com"
     founders_group: str = "founders@hiredue.com"
     youtube_privacy: str = "unlisted"
-    delete_attendee_data: bool = False
     doc_template_id: str = ""
-    send_email: bool = False
     gmail_invite_watch: bool = False
     initial_wait_seconds: int = 1200
     alone_grace_seconds: int = 300
@@ -42,6 +40,9 @@ class Settings:
     access_team_domain: str = "hiredue.cloudflareaccess.com"
     admin_emails: tuple[str, ...] = ("shivam.kasera@hiredue.com",)
     public_base_url: str = "https://meetings.hiredue.com"
+    azure_storage_account_name: str = ""
+    azure_storage_account_key: str = ""
+    azure_recording_container: str = "recordings"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,9 +72,7 @@ class Settings:
             email_domain=e("EMAIL_DOMAIN", "hiredue.com").lower(),
             founders_group=e("FOUNDERS_GROUP", "founders@hiredue.com").lower(),
             youtube_privacy=e("YOUTUBE_PRIVACY", "unlisted"),
-            delete_attendee_data=e("DELETE_ATTENDEE_DATA", "false").lower() == "true",
             doc_template_id=e("DOC_TEMPLATE_ID", ""),
-            send_email=e("SEND_EMAIL", "false").lower() == "true",
             gmail_invite_watch=e("GMAIL_INVITE_WATCH", "false").lower() == "true",
             initial_wait_seconds=int(e("INITIAL_WAIT_SECONDS", "1200")),
             alone_grace_seconds=int(e("ALONE_GRACE_SECONDS", "300")),
@@ -82,4 +81,7 @@ class Settings:
             access_team_domain=e("ACCESS_TEAM_DOMAIN", "hiredue.cloudflareaccess.com"),
             admin_emails=tuple(x.strip().lower() for x in e("ADMIN_EMAILS", "shivam.kasera@hiredue.com").split(",") if x.strip()),
             public_base_url=e("PUBLIC_BASE_URL", "https://meetings.hiredue.com").rstrip("/"),
+            azure_storage_account_name=e("AZURE_STORAGE_ACCOUNT_NAME", ""),
+            azure_storage_account_key=e("AZURE_STORAGE_ACCOUNT_KEY", ""),
+            azure_recording_container=e("AZURE_RECORDING_CONTAINER", "recordings"),
         )

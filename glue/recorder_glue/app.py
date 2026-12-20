@@ -7,13 +7,14 @@ import os
 import queue
 import threading
 import time
+from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -30,6 +31,9 @@ from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard
+from .access import RecordingAccess
+from .blob import RecordingBlobs, download_filename
+from .folders import FolderError, FolderStore
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -53,7 +57,7 @@ class Worker:
         self.s = settings
         self.jobs = JobStore(settings.db_path)
         self.attendee = AttendeeClient(settings.attendee_base_url, settings.attendee_api_key)
-        self.rule = Rule(settings.recorder_email, settings.no_rec_tag)
+        self.rule = Rule(settings.recorder_email, settings.no_rec_tag, settings.email_domain)
         self._google: GoogleClients | None = None
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
@@ -65,6 +69,9 @@ class Worker:
         self.bot_lock = threading.Lock()
         self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
         self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model, switched_off=self._switched_off_codes, bot_lock=self.bot_lock) if settings.gmail_invite_watch else None
+        # On-demand actions run off the recording thread, and YouTube has a thread of its own: a 3 GB upload plus up to 20 minutes waiting for processing must hold back neither the next meeting's notes nor someone's "Create Google Doc".
+        self._action_qs: dict[str, queue.Queue[tuple[str, str]]] = {"youtube": queue.Queue(), "doc": queue.Queue()}
+        self._action_threads = [threading.Thread(target=self._action_loop, args=(q,), name=f"glue-actions-{lane}", daemon=True) for lane, q in self._action_qs.items()]
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -79,10 +86,39 @@ class Worker:
     def start(self) -> None:
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
+        for bot_id, action in self.jobs.pending_actions():
+            self._action_queue(action).put((bot_id, action))
         self._sync_wanted.set()
         self._thread.start()
         self._sync_thread.start()
         self._watch_thread.start()
+        for t in self._action_threads:
+            t.start()
+
+    def _action_queue(self, action: str) -> queue.Queue[tuple[str, str]]:
+        """youtube has its own lane; doc and drive_share share the other."""
+        return self._action_qs["youtube" if action == "youtube" else "doc"]
+
+    def pipeline(self) -> RecordingPipeline:
+        return RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+
+    def request_action(self, bot_id: str, action: str, by: str) -> dict[str, Any]:
+        """Queues an on-demand action unless it is already queued, running or done; returns its state entry. Raises ValueError when the recording is not ready for it."""
+        entry, queued = pipeline_mod.request_action(self.jobs, bot_id, action, by)
+        if queued:
+            log.info("action %s on %s requested by %s", action, bot_id, by)
+            self._action_queue(action).put((bot_id, action))
+        return entry
+
+    def _action_loop(self, q: queue.Queue[tuple[str, str]]) -> None:
+        while True:
+            bot_id, action = q.get()
+            try:
+                self.pipeline().run_action(bot_id, action)
+            except Exception:
+                log.exception("action %s on %s failed", action, bot_id)
+            finally:
+                q.task_done()
 
     def on_participant_event(self, bot_id: str, event_type: str) -> str:
         """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
@@ -132,7 +168,7 @@ class Worker:
             kind, ref = self._q.get()
             try:
                 if kind == "recording":
-                    RecordingPipeline(self.s, self.attendee, self.google, self.jobs).run(ref)
+                    self.pipeline().run(ref)
             except Exception:
                 log.exception("job %s %s failed", kind, ref)
             finally:
@@ -189,6 +225,7 @@ async def lifespan(app: FastAPI):
     settings = Settings.from_env()
     app.state.settings = settings
     app.state.worker = Worker(settings)
+    app.state.folders = FolderStore(settings.db_path)
     app.state.worker.start()
     yield
 
@@ -209,6 +246,30 @@ def _static_version() -> str:
 
 
 STATIC_VERSION = _static_version()
+
+
+STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def cross_site(method: str, origin: str | None, fetch_site: str | None, own_origin: str) -> bool:
+    """True when a state-changing request came from another site. Browsers send Origin on cross-site POSTs and Sec-Fetch-Site on all modern requests; a request with neither (curl, Attendee, tests) did not come from a browser page and is let through."""
+    if method not in STATE_CHANGING:
+        return False
+    if origin:
+        return origin.rstrip("/") != own_origin
+    if fetch_site:
+        return fetch_site not in ("same-origin", "none")
+    return False
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    """Cloudflare Access's cookie rides along on a form another site submits, so without this any page a HireDue person opens could queue uploads or add viewers as them. The Attendee webhook is server-to-server and signed, so it is exempt."""
+    if request.url.path != "/attendee/webhook":
+        own = urlsplit(request.app.state.settings.public_base_url)
+        if cross_site(request.method, request.headers.get("origin"), request.headers.get("sec-fetch-site"), f"{own.scheme}://{own.netloc}"):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -253,6 +314,7 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
 
 @app.post("/reprocess/{bot_id}")
 def reprocess(bot_id: str, request: Request) -> dict[str, str]:
+    _founder(request)
     worker: Worker = request.app.state.worker
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
@@ -262,6 +324,7 @@ def reprocess(bot_id: str, request: Request) -> dict[str, str]:
 
 @app.post("/sync")
 def sync_now(request: Request) -> dict[str, str]:
+    _user(request)
     request.app.state.worker.enqueue("sync")
     return {"status": "queued"}
 
@@ -272,6 +335,13 @@ templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "t
 def _user(request: Request) -> str:
     s: Settings = request.app.state.settings
     return access.user_email(request, s.access_aud, s.access_team_domain)
+
+
+def _founder(request: Request) -> str:
+    user = _user(request)
+    if user not in request.app.state.settings.admin_emails:
+        raise HTTPException(status_code=403, detail="founders only")
+    return user
 
 
 def _health(request: Request) -> dict[str, Any]:
@@ -326,8 +396,8 @@ def meetings(request: Request):
     qp = request.query_params
     filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90)
-    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails)
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
     rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
     people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
     return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
@@ -342,13 +412,13 @@ def home(request: Request):
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     health = _health(request)
     jobs = worker.jobs.recent(500)
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now)
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, email_domain=s.email_domain)
     return _render(
         request, "dashboard.html", page="dashboard", user=user, health=health,
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
         next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
-        last=dashboard.last_recording(jobs, user, s.admin_emails, now),
+        last=dashboard.last_recording(jobs, user, s.admin_emails, now, s.email_domain, worker.jobs.all_viewers()),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
         clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
     )
@@ -407,12 +477,19 @@ async def email_notes(bot_id: str, request: Request):
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
+    _viewable(request, user, bot_id)
     form = await request.form()
     st = worker.jobs.state(bot_id)
+    manager = _access(request).can_manage(user, bot_id)
     if not st.get("notes_md"):
         return _back(request, err="That recording has no notes yet.")
     people = (st.get("event") or {}).get("people", [])
     extra = [a.strip().lower() for a in str(form.get("to", "")).replace(";", ",").split(",") if "@" in a]
+    invited = {p["email"] for p in people}
+    outside = [a for a in extra if a not in invited and not a.endswith("@" + s.email_domain)]
+    if outside and not manager:
+        # People added on the Access panel may watch and pass the notes around HireDue; sending them outside is for founders and the people on the invite.
+        return _back(request, err=f"Only people on the invite can email the notes outside HireDue ({', '.join(outside)}).")
     to = []
     for e in [user, *(p["email"] for p in people), *extra]:
         if e and e not in to:
@@ -442,11 +519,229 @@ def retry_recording(bot_id: str, request: Request):
     """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
     worker: Worker = request.app.state.worker
     user = _user(request)
+    _viewable(request, user, bot_id)
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
     log.info("retry of %s requested by %s", bot_id, user)
     return _back(request, ok="Retrying from the failed step. Reload in a minute.")
+
+
+# Recording pages and their data. Caddy sends /api/* to Attendee, so the glue's JSON lives under /data/. Every route answers 404 when the person may not open the recording, whether or not it exists.
+
+
+def _access(request: Request) -> RecordingAccess:
+    s: Settings = request.app.state.settings
+    return RecordingAccess(request.app.state.worker.jobs, s.admin_emails, s.email_domain)
+
+
+def _folders(request: Request) -> FolderStore:
+    return request.app.state.folders
+
+
+def _blobs(request: Request) -> RecordingBlobs:
+    s: Settings = request.app.state.settings
+    return RecordingBlobs(s.azure_storage_account_name, s.azure_storage_account_key, s.azure_recording_container)
+
+
+def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
+    if not _access(request).can_view(user, bot_id):
+        raise HTTPException(status_code=404, detail="no such recording")
+    return request.app.state.worker.jobs.get(bot_id)
+
+
+def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
+    job = _viewable(request, user, bot_id)
+    if not _access(request).can_manage(user, bot_id):
+        raise HTTPException(status_code=403, detail="only founders and people on the invite can do this")
+    return job
+
+
+def _visible(request: Request, user: str) -> list[dict[str, Any]]:
+    """recorded_meetings rows for every recording the person can open."""
+    s: Settings = request.app.state.settings
+    jobs = request.app.state.worker.jobs
+    return dashboard.recorded_meetings(jobs.recent(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
+
+
+async def _payload(request: Request) -> dict[str, Any]:
+    """JSON body from fetch() or form fields from a plain HTML form; the UI may use either."""
+    if "application/json" in request.headers.get("content-type", ""):
+        try:
+            body = await request.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
+    return {k: str(v) for k, v in (await request.form()).items()}
+
+
+def blob_name(request: Request, bot_id: str) -> str | None:
+    """The MP4's blob name, from job state, or asked of Attendee once and cached for recordings processed before v2. None when Attendee has no file."""
+    worker: Worker = request.app.state.worker
+    st = worker.jobs.state(bot_id)
+    if "blob_name" not in st:
+        try:
+            rec = worker.attendee.recording(bot_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("bot %s: could not ask Attendee for the recording: %s", bot_id, e)
+            return None  # not cached: Attendee being down is not the same as the file being gone
+        known, name = pipeline_mod.recording_blob(rec, request.app.state.settings.azure_recording_container)
+        if not known:
+            log.warning("bot %s: Attendee's recording URL is outside container %s", bot_id, request.app.state.settings.azure_recording_container)
+            return None
+        st = worker.jobs.save_state(bot_id, blob_name=name)
+    return st["blob_name"]
+
+
+def _signed_redirect(url: str) -> RedirectResponse:
+    # The SAS link expires; a cached redirect would send the browser to a dead link later.
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/r/{bot_id}/stream")
+def stream_recording(bot_id: str, request: Request):
+    _viewable(request, _user(request), bot_id)
+    name = blob_name(request, bot_id)
+    if not name:
+        raise HTTPException(status_code=404, detail="this recording has no video file")
+    return _signed_redirect(_blobs(request).playback_url(name))
+
+
+@app.get("/r/{bot_id}/download")
+def download_recording(bot_id: str, request: Request):
+    job = _viewable(request, _user(request), bot_id)
+    name = blob_name(request, bot_id)
+    if not name:
+        raise HTTPException(status_code=404, detail="this recording has no video file")
+    meta = job["state"].get("meta") or {}
+    return _signed_redirect(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""))))
+
+
+@app.post("/r/{bot_id}/actions/{action}")
+def start_action(bot_id: str, action: str, request: Request):
+    """Queues youtube, doc or drive_share. JSON for fetch(); a browser form post is sent back to the watch page with a message."""
+    s: Settings = request.app.state.settings
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    if action not in pipeline_mod.ACTIONS:
+        raise HTTPException(status_code=404, detail=f"no action {action}")
+    html = "text/html" in request.headers.get("accept", "")
+    try:
+        entry = request.app.state.worker.request_action(bot_id, action, user)
+    except ValueError as e:
+        if html:
+            return RedirectResponse(f"{s.public_base_url}/r/{bot_id}?err={quote(str(e))}", status_code=303)
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if html:
+        return RedirectResponse(f"{s.public_base_url}/r/{bot_id}?ok={quote('Started. This page updates when it finishes.')}", status_code=303)
+    return {"action": action, **entry}
+
+
+@app.get("/data/recordings/{bot_id}")
+def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
+    user = _user(request)
+    job = _viewable(request, user, bot_id)
+    acc = _access(request)
+    series_id = job["state"].get("series_id")
+    series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=_folders(request).folder_of(bot_id), series=series)
+
+
+@app.post("/data/recordings/{bot_id}/access")
+async def add_viewer(bot_id: str, request: Request):
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    body = await _payload(request)
+    try:
+        _access(request).add(bot_id, str(body.get("email", "")), by=user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"viewers": _access(request).panel(bot_id)}
+
+
+@app.delete("/data/recordings/{bot_id}/access")
+async def remove_viewer(bot_id: str, request: Request):
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    email = request.query_params.get("email") or str((await _payload(request)).get("email", ""))
+    try:
+        _access(request).remove(bot_id, email)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"viewers": _access(request).panel(bot_id)}
+
+
+@app.post("/data/recordings/{bot_id}/folder")
+async def file_recording(bot_id: str, request: Request):
+    """Body {"folder_id": n} files the recording there; {"folder_id": null} or an empty value takes it out of every folder."""
+    _viewable(request, _user(request), bot_id)
+    raw = (await _payload(request)).get("folder_id")
+    try:
+        _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="no such folder") from e
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
+    return {"folder": _folders(request).folder_of(bot_id)}
+
+
+def _folder_call(fn, *args):
+    """Runs a FolderStore call and turns its refusals into HTTP answers: KeyError is 404, FolderError is 400 with the reason."""
+    try:
+        return fn(*args)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="no such folder") from e
+    except FolderError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="folder ids are numbers") from e
+
+
+@app.get("/data/folders")
+def list_folders(request: Request) -> dict[str, Any]:
+    user = _user(request)
+    return {"tree": _folders(request).tree({r["bot_id"] for r in _visible(request, user)})}
+
+
+@app.post("/data/folders")
+async def create_folder(request: Request):
+    user = _user(request)
+    body = await _payload(request)
+    return JSONResponse(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user), status_code=201)
+
+
+@app.patch("/data/folders/{folder_id}")
+async def update_folder(folder_id: int, request: Request):
+    """Body may carry name (rename) and/or parent_id (move; null means top level)."""
+    _user(request)
+    body = await _payload(request)
+    fs = _folders(request)
+    if "name" in body:
+        _folder_call(fs.rename, folder_id, str(body["name"]))
+    if "parent_id" in body:
+        _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
+    return _folder_call(fs.get, folder_id)
+
+
+@app.delete("/data/folders/{folder_id}")
+def delete_folder(folder_id: int, request: Request):
+    _user(request)
+    _folder_call(_folders(request).delete, folder_id)
+    return {"deleted": folder_id}
+
+
+@app.get("/data/folders/{folder_id}/recordings")
+def folder_recordings(folder_id: int, request: Request) -> list[dict[str, Any]]:
+    rows = _visible(request, _user(request))
+    inside = set(_folder_call(_folders(request).recordings_in, folder_id, {r["bot_id"] for r in rows}))
+    return [r for r in rows if r["bot_id"] in inside]
 
 
 @app.post("/events/{event_key}/record")
@@ -462,6 +757,8 @@ async def toggle_record(event_key: str, request: Request):
 
 @app.get("/jobs")
 def jobs(request: Request) -> list[dict[str, Any]]:
+    """Every job with its full state, Drive links included: founders only."""
+    _founder(request)
     rows = request.app.state.worker.jobs.recent()
     for r in rows:
         r["state"].pop("transcript_lines", None)

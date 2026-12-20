@@ -1,6 +1,8 @@
-"""After a bot finishes: download MP4, upload to YouTube, fetch transcript, write notes, copy the template Doc and fill it, share it with the people who were invited, optionally email them, and optionally delete Attendee's copy.
+"""What happens to a recording after its bot leaves the call.
 
-Each step writes its output to the job state and is skipped on rerun, so a crash mid-upload does not produce two videos.
+The automatic run (RecordingPipeline.run) only builds what the website shows: meeting details, who was invited and who joined, the recurring series, where the MP4 sits in Blob storage, the transcript and the notes. A job is 'done' when its notes are ready.
+
+Everything that copies the recording out of the website is an on-demand action someone starts from the watch page (RecordingPipeline.run_action): 'youtube' uploads the video, 'doc' makes the Google Doc from the template and shares it with the invitees, 'drive_share' puts the MP4 in Drive behind an anyone-with-the-link URL. Each step of each action writes its output to the job state and is skipped on rerun, so a crash mid-upload resumes instead of producing two videos, and recordings from before this split (which already carry video_id and doc) need no new work.
 """
 from __future__ import annotations
 
@@ -8,15 +10,17 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
 import httpx
-import markdown
 
 from . import notes as notes_mod
 from .attendee import AttendeeClient
+from .blob import blob_name_from_url, call_seconds
+from .calendar_sync import invite_people
 from .config import Settings
 from .jobs import JobStore
 from .transcript import format_lines
@@ -30,7 +34,8 @@ class Google(Protocol):
     def ensure_folder(self, name: str, parent_id: str | None) -> str: ...
     def create_doc_from_html(self, title: str, html: str, folder_id: str) -> dict[str, str]: ...
     def share_with_domain(self, file_id: str, domain: str, role: str = "reader") -> None: ...
-    def send_email(self, sender: str, to: list[str], subject: str, html: str) -> None: ...
+    def upload_file(self, path: str, name: str, folder_id: str, mimetype: str = "video/mp4") -> dict[str, str]: ...
+    def share_with_anyone(self, file_id: str, role: str = "reader") -> None: ...
 
 
 class NotesGenerator(Protocol):
@@ -63,19 +68,9 @@ def human_attendees(event_attendees: list[Any], recorder_email: str, organizer: 
 
 
 def event_people(event: dict[str, Any], recorder_email: str) -> dict[str, Any]:
-    """Who gets the Doc and the email: the organizer plus every invitee who did not decline, minus the recorder and meeting rooms. Also the links and agenda the Doc shows."""
+    """Who gets the Doc and who may watch by default: calendar_sync.invite_people, with a display name for each. Also the links and agenda the Doc shows."""
     raw = event.get("raw") or {}
-    organizer = ((raw.get("organizer") or {}).get("email") or "").lower()
-    people: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for a in [{"email": organizer}, *(raw.get("attendees") or event.get("attendees") or [])]:
-        email = ((a.get("email") if isinstance(a, dict) else a) or "").lower()
-        if not email or email == recorder_email or email.endswith("calendar.google.com") or email in seen:
-            continue
-        if isinstance(a, dict) and a.get("responseStatus") == "declined":
-            continue
-        seen.add(email)
-        people.append({"email": email, "name": (a.get("displayName") if isinstance(a, dict) else None) or pretty_name(email)})
+    people = [{"email": email, "name": name or pretty_name(email)} for email, name in invite_people(event, recorder_email)]
     return {"people": people, "calendar_link": raw.get("htmlLink", ""), "agenda": (raw.get("description") or "").strip()}
 
 
@@ -114,6 +109,11 @@ def plain_bullets(notes_md: str) -> str:
     return re.sub(r"^(\s*[-*])\s*\[[ xX]\]\s*", r"\1 ", notes_md, flags=re.M)
 
 
+def plain_video_description(date: str, watch_url: str) -> str:
+    """The YouTube description while no Doc exists. The watch page needs a HireDue sign-in, so the link is useless to anyone else who gets the unlisted video."""
+    return f"Recorded by the HireDue meeting recorder on {date}.\nNotes and transcript (HireDue sign-in): {watch_url}"
+
+
 def video_description(title: str, doc_id: str, date: str) -> str:
     """The YouTube description. The Doc link sits alone on its line as the plain /edit URL: YouTube shortens any long URL on screen, so the line above carries the meaning and the link only has to be clickable."""
     return f"Notes and transcript: {title}\nhttps://docs.google.com/document/d/{doc_id}/edit\n\nRecorded by the HireDue meeting recorder on {date}."
@@ -139,7 +139,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "INTERACTION": "Google Meet, recorded",
         "MEET": meeting_url or "(none)",
         "CALENDAR": event.get("calendar_link") or "(none)",
-        "RECORDING": (youtube_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
+        "RECORDING": (youtube_url or dashboard_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
         "AGENDA": bullet_lines(agenda) if agenda else "(no agenda in the invite)",
         "NOTES": bullet_lines(sec.get("summary", "")),
         "DECISIONS": bullet_lines(sec.get("decisions", "")),
@@ -231,14 +231,29 @@ def notes_email(title: str, date: str, people: list[dict[str, str]], sections_in
     return html_body, "\n".join(text_lines)
 
 
-def build_email_html(title: str, summary_md: str, doc_link: str, youtube_url: str) -> str:
-    return (
-        f"<p>Notes for <b>{html.escape(title)}</b> are ready.</p>"
-        f"{markdown.markdown(plain_bullets(summary_md)) if summary_md else ''}"
-        f"<p>Full notes and transcript: <a href='{html.escape(doc_link)}'>{html.escape(doc_link)}</a><br>"
-        f"Recording: <a href='{html.escape(youtube_url)}'>{html.escape(youtube_url)}</a></p>"
-        f"<p style='color:#777'>Sent by the HireDue meeting recorder. Reply to this email if something looks wrong.</p>"
-    )
+ACTIONS = ("youtube", "doc", "drive_share")
+
+
+def action_blocker(state: dict[str, Any], action: str) -> str | None:
+    """Why an action cannot start yet, in words for the person who pressed the button; None when it can."""
+    if action not in ACTIONS:
+        return f"unknown action '{action}'"
+    if not state.get("meta"):
+        return "this recording has not been processed yet"
+    if state.get("skipped"):
+        return "nobody joined this call, so there is nothing to share"
+    if action == "doc" and not state.get("notes_md"):
+        return "the notes are not ready yet"
+    return None
+
+
+def request_action(jobs: JobStore, bot_id: str, action: str, by: str) -> tuple[dict[str, Any], bool]:
+    """Marks an action queued and returns (its entry, True), or returns (the current entry, False) when it is already queued, running or done. Raises ValueError with action_blocker's reason when it cannot start."""
+    return jobs.queue_action(bot_id, action, by, lambda state: action_blocker(state, action))
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class RecordingPipeline:
@@ -248,7 +263,7 @@ class RecordingPipeline:
         self.google = google
         self.jobs = jobs
         self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines))
-        self.download = download or self._download
+        self.download = download or _download
         self.confirm_poll_seconds = 30
         self.confirm_max_seconds = 20 * 60
 
@@ -273,55 +288,102 @@ class RecordingPipeline:
             meta = bot.get("metadata") or {}
             title = meta.get("title") or "Meeting"
             date, month = _ist_date(meta.get("start_time"))
-            st = self.jobs.save_state(bot_id, meta={"title": title, "date": date, "month": month, "event_id": meta.get("event_id", ""), "meeting_url": bot.get("meeting_url", "")})
-        title, date, month = st["meta"]["title"], st["meta"]["date"], st["meta"]["month"]
-        doc_title = f"{date} {title}"
+            st = self.jobs.save_state(bot_id, meta={"title": title, "date": date, "month": month, "event_id": meta.get("event_id", ""), "meeting_url": bot.get("meeting_url", ""), "start_time": meta.get("start_time", ""), "requested_by": meta.get("requested_by", "")})
 
-        if "event" not in st:
-            st = self.jobs.save_state(bot_id, event=self._event(st["meta"].get("event_id")))
-        people = st["event"]["people"]
+        if "event" not in st or "series_id" not in st:
+            raw_event = self._calendar_event(st["meta"].get("event_id"))
+            raw = (raw_event or {}).get("raw") or {}
+            updates: dict[str, Any] = {
+                # Google gives every occurrence of a repeating meeting the same recurringEventId; one-off meetings have none.
+                "series_id": raw.get("recurringEventId") or "",
+                "organizer": ((raw.get("organizer") or {}).get("email") or st["meta"].get("requested_by") or "").lower(),
+            }
+            if "event" not in st:
+                updates["event"] = event_people(raw_event, self.s.recorder_email) if raw_event else {"people": [], "calendar_link": "", "agenda": ""}
+            st = self.jobs.save_state(bot_id, **updates)
 
         if "attended" not in st:
-            # Who Meet actually showed in the call. Sharing still follows the invite, because Meet gives names, not emails.
+            # Who Meet actually showed in the call. Access still follows the invite, because Meet gives names, not emails.
             st = self.jobs.save_state(bot_id, attended=[n for n in self.attendee.participant_names(bot_id) if n != self.s.bot_name])
         if not st["attended"]:
-            # The bot sat alone until its leave timer fired: nobody to record, nothing worth uploading or writing up.
-            log.info("bot %s: nobody joined, skipping upload and Doc", bot_id)
+            # The bot sat alone until its leave timer fired: nothing worth transcribing or showing.
+            log.info("bot %s: nobody joined, skipping", bot_id)
             return self.jobs.save_state(bot_id, skipped="nobody joined")
 
-        if "video_id" not in st:
-            rec = self.attendee.recording(bot_id)
-            path = self.download(rec["url"], bot_id)
-            # The MP4 stays in work_dir for keep_mp4_days so a video YouTube rejects or removes after the fact can be re-uploaded.
-            video_id = self.google.upload_video(path, doc_title, f"Recorded by the HireDue meeting recorder on {date}. Notes are in Google Drive under Meeting Recordings/{month}.", privacy=self.s.youtube_privacy)
-            self.google.add_to_playlist(self.s.youtube_playlist_id, video_id)
-            st = self.jobs.save_state(bot_id, video_id=video_id)
-        youtube_url = f"https://youtu.be/{st['video_id']}"
+        if "blob_name" not in st and "duration_s" not in st:
+            known, blob_name = recording_blob(self.attendee.recording(bot_id), self.s.azure_recording_container)
+            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or [])}
+            if known:
+                updates["blob_name"] = blob_name
+            else:
+                log.warning("bot %s: Attendee's recording URL is not in container %s; leaving blob_name unset so the website asks again", bot_id, self.s.azure_recording_container)
+            st = self.jobs.save_state(bot_id, **updates)
 
         if "transcript_lines" not in st:
             st = self.jobs.save_state(bot_id, transcript_lines=format_lines(self.attendee.transcript(bot_id)))
-        lines = st["transcript_lines"]
 
         if "notes_md" not in st:
-            st = self.jobs.save_state(bot_id, notes_md=self.notes(title, date, lines), notes_version=notes_mod.NOTES_VERSION)
+            st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
+        return st
 
+    def run_action(self, bot_id: str, action: str) -> dict[str, Any]:
+        """Runs one on-demand action to the end, recording running/done/failed with the error in state['actions'][action]. Re-raises so the worker logs the failure."""
+        reason = action_blocker(self.jobs.state(bot_id), action)
+        if reason:
+            self.jobs.set_action(bot_id, action, status="failed", error=reason, at=_now())
+            raise ValueError(reason)
+        self.jobs.set_action(bot_id, action, status="running", error=None, at=_now())
+        try:
+            self._purge_old_mp4s()
+            {"youtube": self._youtube, "doc": self._doc, "drive_share": self._drive_share}[action](bot_id)
+            self.jobs.set_action(bot_id, action, status="done", error=None, at=_now())
+            return self.jobs.state(bot_id)
+        except Exception as e:
+            log.exception("action %s failed for bot %s", action, bot_id)
+            self.jobs.set_action(bot_id, action, status="failed", error=f"{type(e).__name__}: {e}"[:2000], at=_now())
+            raise
+
+    def _names(self, st: dict[str, Any]) -> tuple[str, str, str, str]:
+        meta = st["meta"]
+        return meta["title"], meta["date"], meta["month"], f"{meta['date']} {meta['title']}"
+
+    def watch_url(self, bot_id: str) -> str:
+        return f"{self.s.public_base_url}/r/{bot_id}"
+
+    def _youtube(self, bot_id: str) -> None:
+        st = self.jobs.state(bot_id)
+        title, date, month, doc_title = self._names(st)
+        if "video_id" not in st:
+            doc = st.get("doc")
+            description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
+            video_id = self.google.upload_video(self._mp4(bot_id), doc_title, description, privacy=self.s.youtube_privacy)
+            # Saved before the playlist call, with video_playlisted False, so a crash between the two neither uploads again nor skips the playlist.
+            st = self.jobs.save_state(bot_id, video_id=video_id, video_described=bool(doc), video_playlisted=False)
+        if st.get("video_playlisted") is False:
+            # Only False means "uploaded here, playlist pending". Videos from before v2 have no key at all and were added to the playlist with the upload.
+            self.google.add_to_playlist(self.s.youtube_playlist_id, st["video_id"])
+            st = self.jobs.save_state(bot_id, video_playlisted=True)
+        self._describe_video(bot_id, st)
+        st = self.jobs.state(bot_id)
+        if "video_confirmed" not in st:
+            self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+
+    def _doc(self, bot_id: str) -> None:
+        st = self.jobs.state(bot_id)
+        title, date, month, doc_title = self._names(st)
+        people = st["event"]["people"]
+        youtube_url = f"https://youtu.be/{st['video_id']}" if st.get("video_id") else ""
         if "doc" not in st:
             if not self.s.doc_template_id:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], lines, people, st["event"], st["attended"], youtube_url, self.s.email_domain, self.s.public_base_url, st["meta"].get("meeting_url", ""))
+            values = doc_values(title, date, st["notes_md"], st.get("transcript_lines") or [], people, st["event"], st.get("attended"), youtube_url, self.s.email_domain, self.watch_url(bot_id), st["meta"].get("meeting_url", ""))
             self.google.fill_placeholders(doc["id"], values)
-            for url in (st["event"].get("calendar_link"), youtube_url, st["meta"].get("meeting_url", "")):
+            for url in (st["event"].get("calendar_link"), youtube_url, st["meta"].get("meeting_url", ""), self.watch_url(bot_id)):
                 if url:
                     self.google.link_text(doc["id"], url, url)
             st = self.jobs.save_state(bot_id, doc=doc)
-
-        if "video_described" not in st:
-            # The Doc link goes into the YouTube description, so the notes are one click from the video as well as the other way round.
-            self.google.set_video_description(st["video_id"], video_description(doc_title, st["doc"]["id"], date))
-            st = self.jobs.save_state(bot_id, video_described=True)
-
         if "shared" not in st:
             # Colleagues who were invited can edit; outside guests can read. The founders group holds the whole folder tree, so it is not repeated per file.
             shared = []
@@ -330,22 +392,43 @@ class RecordingPipeline:
                 if self.google.share_with_user(st["doc"]["id"], p["email"], role):
                     shared.append({"email": p["email"], "role": role})
             st = self.jobs.save_state(bot_id, shared=shared)
+        self._describe_video(bot_id, st)
 
-        if self.s.send_email and "emailed" not in st:
-            recipients = [p["email"] for p in people]
-            self.google.send_email(self.s.email_from, recipients, f"Notes: {title}", build_email_html(title, notes_mod.summary_section(st["notes_md"]), st["doc"]["link"], youtube_url))
-            st = self.jobs.save_state(bot_id, emailed=recipients)
+    def _describe_video(self, bot_id: str, st: dict[str, Any]) -> None:
+        """Puts the Doc link in the YouTube description once both exist, whichever action finished second."""
+        if st.get("video_id") and st.get("doc") and not st.get("video_described"):
+            _, date, _, doc_title = self._names(st)
+            self.google.set_video_description(st["video_id"], video_description(doc_title, st["doc"]["id"], date))
+            self.jobs.save_state(bot_id, video_described=True)
 
-        if "video_confirmed" not in st:
-            st = self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+    def _drive_share(self, bot_id: str) -> None:
+        st = self.jobs.state(bot_id)
+        _, _, month, doc_title = self._names(st)
+        if "drive_file" not in st:
+            folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
+            f = self.google.upload_file(self._mp4(bot_id), f"{doc_title}.mp4", folder, "video/mp4")
+            st = self.jobs.save_state(bot_id, drive_file={"id": f["id"], "link": f["link"], "public": False})
+        if not st["drive_file"].get("public"):
+            self.google.share_with_anyone(st["drive_file"]["id"], "reader")
+            self.jobs.save_state(bot_id, drive_file={**st["drive_file"], "public": True})
 
-        if self.s.delete_attendee_data and "attendee_deleted" not in st:
-            self.attendee.delete_data(bot_id)
-            st = self.jobs.save_state(bot_id, attendee_deleted=True)
-        return st
+    def _mp4(self, bot_id: str) -> str:
+        """The recording on local disk, downloaded once and reused by the next action for keep_mp4_days. Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete."""
+        os.makedirs(self.s.work_dir, exist_ok=True)
+        path = os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}.mp4")
+        with _download_lock(path):
+            # YouTube and Drive actions run on different threads; the lock makes the second one wait for the first download instead of writing the same .part file.
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
+            url = self.attendee.recording(bot_id).get("url")
+            if not url:
+                raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
+            self.download(url, path + ".part")
+            os.replace(path + ".part", path)
+            return path
 
     def _confirm_video(self, video_id: str) -> str:
-        """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so Attendee's copy and the local MP4 survive and the alert fires."""
+        """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so the local MP4 survives and the action shows as failed."""
         waited = 0
         while True:
             status = self.google.video_status(video_id)
@@ -365,24 +448,40 @@ class RecordingPipeline:
         try:
             for name in os.listdir(self.s.work_dir):
                 path = os.path.join(self.s.work_dir, name)
-                if name.endswith(".mp4") and os.path.getmtime(path) < cutoff:
+                if (name.endswith(".mp4") or name.endswith(".mp4.part")) and os.path.getmtime(path) < cutoff:
                     os.remove(path)
         except OSError:
             pass
 
-    def _event(self, event_id: str | None) -> dict[str, Any]:
+    def _calendar_event(self, event_id: str | None) -> dict[str, Any] | None:
         if event_id:
             for ev in self.attendee.calendar_events(self.s.attendee_calendar_id):
                 if ev.get("id") == event_id:
-                    return event_people(ev, self.s.recorder_email)
-        return {"people": [], "calendar_link": "", "agenda": ""}
+                    return ev
+        return None
 
-    def _download(self, url: str, bot_id: str) -> str:
-        os.makedirs(self.s.work_dir, exist_ok=True)
-        path = os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}.mp4")
-        with httpx.stream("GET", url, timeout=600, follow_redirects=True) as r:
-            r.raise_for_status()
-            with open(path, "wb") as f:
-                for chunk in r.iter_bytes(8 * 1024 * 1024):
-                    f.write(chunk)
-        return path
+
+_locks_guard = threading.Lock()
+_locks: dict[str, threading.Lock] = {}
+
+
+def _download_lock(path: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(path, threading.Lock())
+
+
+def recording_blob(rec: dict[str, Any], container: str) -> tuple[bool, str | None]:
+    """(known, blob_name) from Attendee's recording object. A recording with no URL is known to have no file: (True, None). A URL outside our container is a misconfiguration, not a missing file: (False, None), so nothing gets cached."""
+    url = (rec or {}).get("url")
+    if not url:
+        return True, None
+    name = blob_name_from_url(url, container)
+    return (name is not None), name
+
+
+def _download(url: str, path: str) -> None:
+    with httpx.stream("GET", url, timeout=600, follow_redirects=True) as r:
+        r.raise_for_status()
+        with open(path, "wb") as f:
+            for chunk in r.iter_bytes(8 * 1024 * 1024):
+                f.write(chunk)

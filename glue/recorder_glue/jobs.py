@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 
 class JobStore:
@@ -19,6 +19,8 @@ class JobStore:
             c.execute("CREATE TABLE IF NOT EXISTS seen_webhooks (idempotency_key TEXT PRIMARY KEY, received_at TEXT NOT NULL)")
             # Per-meeting "record" switch flipped from the dashboard. Keyed by the Google event id so it survives Attendee re-syncs.
             c.execute("CREATE TABLE IF NOT EXISTS event_overrides (event_key TEXT PRIMARY KEY, record INTEGER NOT NULL, set_by TEXT, updated_at TEXT NOT NULL)")
+            # People given access to one recording on its Access panel, on top of founders and HireDue invitees (see access.py).
+            c.execute("CREATE TABLE IF NOT EXISTS recording_access (bot_id TEXT NOT NULL, email TEXT NOT NULL, added_by TEXT, added_at TEXT NOT NULL, PRIMARY KEY (bot_id, email))")
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
@@ -51,6 +53,61 @@ class JobStore:
     def overrides(self) -> dict[str, bool]:
         with self._lock, self._conn() as c:
             return {r["event_key"]: bool(r["record"]) for r in c.execute("SELECT event_key, record FROM event_overrides").fetchall()}
+
+    def add_viewer(self, bot_id: str, email: str, added_by: str) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("INSERT OR IGNORE INTO recording_access VALUES (?, ?, ?, ?)", (bot_id, email.lower(), added_by, self._now()))
+
+    def remove_viewer(self, bot_id: str, email: str) -> bool:
+        with self._lock, self._conn() as c:
+            return c.execute("DELETE FROM recording_access WHERE bot_id = ? AND email = ?", (bot_id, email.lower())).rowcount > 0
+
+    def viewers(self, bot_id: str) -> list[dict[str, str]]:
+        with self._conn() as c:
+            return [dict(r) for r in c.execute("SELECT email, added_by, added_at FROM recording_access WHERE bot_id = ? ORDER BY added_at", (bot_id,))]
+
+    def all_viewers(self) -> dict[str, set[str]]:
+        """Every explicit grant, by bot id, so a list page checks access without one query per row."""
+        out: dict[str, set[str]] = {}
+        with self._conn() as c:
+            for r in c.execute("SELECT bot_id, email FROM recording_access"):
+                out.setdefault(r["bot_id"], set()).add(r["email"])
+        return out
+
+    def set_action(self, bot_id: str, action: str, **fields: Any) -> dict[str, Any]:
+        """Merges fields into state['actions'][action] under the lock, so the web thread queuing an action and the worker finishing another never overwrite each other's entry."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            state = json.loads(row["state"]) if row else {}
+            actions = state.setdefault("actions", {})
+            actions[action] = {**actions.get(action, {}), **fields}
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            return actions[action]
+
+    def queue_action(self, bot_id: str, action: str, by: str, blocker: Callable[[dict[str, Any]], str | None]) -> tuple[dict[str, Any], bool]:
+        """Check-and-set under the lock, so two clicks at once queue one action. Raises ValueError with blocker's reason; returns (current entry, False) when the action is already queued, running or done."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            state = json.loads(row["state"]) if row else {}
+            reason = blocker(state)
+            if reason:
+                raise ValueError(reason)
+            actions = state.setdefault("actions", {})
+            current = actions.get(action) or {}
+            if current.get("status") in ("queued", "running", "done"):
+                return current, False
+            actions[action] = {**current, "status": "queued", "error": None, "by": by, "at": self._now()}
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            return actions[action], True
+
+    def pending_actions(self) -> list[tuple[str, str]]:
+        """(bot_id, action) for every on-demand action that was queued or running when the glue stopped."""
+        out = []
+        for row in self.recent(5000):
+            for name, a in (row["state"].get("actions") or {}).items():
+                if a.get("status") in ("queued", "running"):
+                    out.append((row["bot_id"], name))
+        return out
 
     def seed(self, bot_id: str, **state: Any) -> None:
         """Creates the job row with state already filled, for bots the dashboard starts outside the calendar."""

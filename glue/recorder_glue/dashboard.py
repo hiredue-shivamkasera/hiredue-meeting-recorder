@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from .access import can_see
-from .calendar_sync import event_key
+from .access import can_manage_recording, can_see, can_view_recording
+from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person
 from .pipeline import event_people, pretty_name
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -30,14 +30,19 @@ def _short_date(ymd: str) -> str:
         return ymd
 
 
-def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Finished and in-flight recordings the user may see, newest first."""
+def has_video_file(st: dict[str, Any]) -> bool:
+    """False only when the glue knows there is no MP4. Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    return bool(st.get("blob_name")) or "blob_name" not in st
+
+
+def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
+    """Finished and in-flight recordings the user may see (founders, HireDue invitees, people added on the Access panel), newest first. grants is JobStore.all_viewers()."""
     out = []
     for j in jobs:
         st = j.get("state") or {}
         meta = st.get("meta") or {}
         people = [p["email"] for p in (st.get("event") or {}).get("people", [])]
-        if not can_see(user, people, admins):
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
             continue
         if st.get("skipped"):
             continue
@@ -55,11 +60,53 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "meeting_url": meta.get("meeting_url", ""),
             "emailed": st.get("emailed_text"),
             "has_notes": bool(st.get("notes_md")),
+            "duration_s": st.get("duration_s"),
+            "series_id": st.get("series_id") or "",
+            "has_video_file": has_video_file(st),
+            "can_manage": can_manage_recording(user, st, admins, email_domain),
+            "start_time": meta.get("start_time") or "",
         })
     return out
 
 
-def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7) -> list[dict[str, Any]]:
+def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folder: dict[str, Any] | None, series: list[dict[str, Any]]) -> dict[str, Any]:
+    """Everything the watch page shows for one recording. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
+    st = job.get("state") or {}
+    meta = st.get("meta") or {}
+    bot_id = job["bot_id"]
+    return {
+        "bot_id": bot_id,
+        "status": job.get("status", ""),
+        "error": job.get("last_error") or "",
+        "meta": {"title": meta.get("title") or bot_id, "date": meta.get("date", ""), "date_label": _short_date(meta.get("date", "")), "start_time": meta.get("start_time", ""), "meeting_url": meta.get("meeting_url", "")},
+        "duration_s": st.get("duration_s"),
+        "attended": st.get("attended") or [],
+        "people": (st.get("event") or {}).get("people", []),
+        "organizer": st.get("organizer", ""),
+        "series_id": st.get("series_id") or "",
+        "skipped": st.get("skipped") or "",
+        "notes_md": st.get("notes_md") or "",
+        "transcript_lines": st.get("transcript_lines") or [],
+        "links": {
+            "stream": f"/r/{bot_id}/stream",
+            "download": f"/r/{bot_id}/download",
+            # A YouTube link only once YouTube reported the upload processed; before that it plays an error.
+            "youtube": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",
+            "doc": (st.get("doc") or {}).get("link", ""),
+            "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
+            "meet": meta.get("meeting_url", ""),
+            "calendar": (st.get("event") or {}).get("calendar_link", ""),
+        },
+        "has_video_file": has_video_file(st),
+        "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
+        "access": {"can_manage": can_manage, "viewers": viewers},
+        "folder": {"id": folder["id"], "name": folder["name"]} if folder else None,
+        "series": series,
+        "emailed": st.get("emailed_text"),
+    }
+
+
+def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com") -> list[dict[str, Any]]:
     """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
     out = []
     for ev in events:
@@ -76,8 +123,11 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
         live = [s for s in states if s in LIVE_STATES]
         key = event_key(ev)
         record = overrides.get(key, True)
+        hiredue = has_domain_person(ev, recorder_email, email_domain)
         if not invited:
             why = "recorder not invited"
+        elif not hiredue:
+            why = NO_HIREDUE_PERSON
         elif not ev.get("meeting_url"):
             why = "no Google Meet link"
         elif not record:
@@ -96,12 +146,76 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
             "people": ", ".join(p["name"] for p in people) or "—",
             "meeting_url": ev.get("meeting_url") or "",
             "calendar_link": (ev.get("raw") or {}).get("htmlLink", ""),
-            "will_record": bool(invited and ev.get("meeting_url") and record),
+            "will_record": bool(invited and hiredue and ev.get("meeting_url") and record),
             "record_switch": record,
-            "can_toggle": bool(invited and ev.get("meeting_url")) and start > now.astimezone(IST),
+            "can_toggle": bool(invited and hiredue and ev.get("meeting_url")) and start > now.astimezone(IST),
+            "series_id": (ev.get("raw") or {}).get("recurringEventId") or "",
+            "event_id": ev.get("id") or "",
             "why": why,
         })
     return sorted(out, key=lambda m: m["start_sort"])
+
+
+def _cadence(starts: list[datetime]) -> str:
+    """Names the repeat from the gap between the first two occurrences, because Google puts the RRULE only on the series, not on the occurrences Attendee syncs."""
+    if len(starts) < 2:
+        return "repeats"
+    days = round((starts[1] - starts[0]).total_seconds() / 86400)
+    return {1: "daily", 7: "weekly", 14: "every 2 weeks"}.get(days, "monthly" if 28 <= days <= 31 else "repeats")
+
+
+def group_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Upcoming rows (sorted by start) with each recurring series folded into its next occurrence. That row gains 'more' (later occurrences in the list), 'occurrences' (those rows) and 'cadence'; one-off meetings get more=0."""
+    out: list[dict[str, Any]] = []
+    heads: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        sid = r.get("series_id") or ""
+        if sid and sid in heads:
+            heads[sid]["occurrences"].append(r)
+            heads[sid]["more"] += 1
+            continue
+        head = {**r, "more": 0, "occurrences": [], "cadence": ""}
+        if sid:
+            heads[sid] = head
+        out.append(head)
+    for head in heads.values():
+        head["cadence"] = _cadence([datetime.fromisoformat(x["start_sort"]) for x in [head, *head["occurrences"]]])
+    return out
+
+
+def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
+    """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording."""
+    items: list[dict[str, Any]] = []
+    recorded_events: set[str] = set()
+    for j in jobs:
+        st = j.get("state") or {}
+        meta = st.get("meta") or {}
+        if not st.get("attended") or st.get("skipped"):
+            continue
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
+            continue
+        if meta.get("event_id"):
+            recorded_events.add(meta["event_id"])
+        # Jobs from before v2 have no start_time; the job row's created_at is when processing began, right after the call ended.
+        t0 = _ist(meta.get("start_time") or j.get("created_at"))
+        if t0 is None or not (start <= t0.date() < end):
+            continue
+        items.append({"kind": "recorded", "title": meta.get("title") or j["bot_id"], "start": t0.isoformat(), "end": (t0 + timedelta(seconds=st.get("duration_s") or 1800)).isoformat(), "duration_known": bool(st.get("duration_s")), "bot_id": j["bot_id"], "url": f"/r/{j['bot_id']}", "series_id": st.get("series_id") or "", "why": ""})
+    if include_scheduled:
+        for ev in events:
+            t0, t1 = _ist(ev.get("start_time")), _ist(ev.get("end_time"))
+            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or not (start <= t0.date() < end):
+                continue
+            people = event_people(ev, recorder_email)["people"]
+            if not can_see(user, [p["email"] for p in people], admins):
+                continue
+            invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or []) or (((ev.get("raw") or {}).get("organizer") or {}).get("email", "").lower() == recorder_email)
+            if not invited:
+                continue
+            t1 = t1 or t0 + timedelta(minutes=30)
+            over = t1 <= now.astimezone(IST)
+            items.append({"kind": "missed" if over else "scheduled", "title": ev.get("name") or "(untitled)", "start": t0.isoformat(), "end": t1.isoformat(), "duration_known": True, "bot_id": "", "url": "", "event_id": ev.get("id") or "", "meeting_url": ev.get("meeting_url") or "", "series_id": (ev.get("raw") or {}).get("recurringEventId") or "", "why": "no recording" if over else ""})
+    return sorted(items, key=lambda i: i["start"])
 
 
 def relative(iso: str | None, now: datetime) -> str:
@@ -122,13 +236,13 @@ def relative(iso: str | None, now: datetime) -> str:
     return f"{s // 86400} d ago"
 
 
-def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime) -> dict[str, Any] | None:
-    """The most recent recording the user may see, with a one-line verdict on whether everything was delivered."""
-    for m in recorded_meetings(jobs, user, admins):
+def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> dict[str, Any] | None:
+    """The most recent recording the user may see, with a one-line verdict on what exists for it. Notes are automatic; video, Doc and Drive link only exist once someone asked for them."""
+    for m in recorded_meetings(jobs, user, admins, email_domain, grants):
         row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
         st = row.get("state") or {}
         if m["status"] == "done":
-            parts = [p for p, ok in (("video", st.get("video_confirmed")), ("notes", st.get("doc")), ("shared", st.get("shared") is not None)) if ok]
+            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", st.get("video_confirmed")), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
             verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
         elif m["status"] == "failed":
             verdict, lit = "FAILED: " + (m["error"] or "see Health"), True

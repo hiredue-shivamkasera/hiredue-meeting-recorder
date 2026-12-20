@@ -276,6 +276,21 @@ class GoogleClients:
         except HttpError as e:
             log.warning("could not make checklist in %s: %s", doc_id, e)
 
+    def upload_file(self, path: str, name: str, folder_id: str, mimetype: str = "video/mp4") -> dict[str, str]:
+        """Resumable upload into a Drive folder as recorder@, in 16 MB chunks so a 3 GB recording does not sit in memory. Returns id and webViewLink."""
+        media = MediaFileUpload(path, mimetype=mimetype, chunksize=16 * 1024 * 1024, resumable=True)
+        request = self._svc("drive", "v3").files().create(body={"name": name, "parents": [folder_id]}, media_body=media, fields="id,webViewLink", supportsAllDrives=True)
+        response = None
+        while response is None:
+            status, response = request.next_chunk()
+            if status:
+                log.info("drive upload %d%%", int(status.progress() * 100))
+        return {"id": response["id"], "link": response["webViewLink"]}
+
+    def share_with_anyone(self, file_id: str, role: str = "reader") -> None:
+        """Anyone holding the link can open the file. Raises when Drive refuses (a Workspace policy can forbid it), so the action shows the reason instead of a link that does not work."""
+        self._svc("drive", "v3").permissions().create(fileId=file_id, body={"type": "anyone", "role": role}, supportsAllDrives=True).execute()
+
     def share_with_domain(self, file_id: str, domain: str, role: str = "reader") -> None:
         try:
             self._svc("drive", "v3").permissions().create(fileId=file_id, body={"type": "domain", "role": role, "domain": domain}, supportsAllDrives=True).execute()

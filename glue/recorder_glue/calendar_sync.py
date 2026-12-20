@@ -1,6 +1,6 @@
 """The recording rule and the reconcile loop.
 
-A calendar event gets a bot when recorder@ is an attendee, the event has a Google Meet link, its title does not carry the no-record tag, nobody switched it off on the dashboard, and it has not ended yet. A meeting that is already running gets a bot that joins straight away, which is how "add the recorder to a running meeting" works. Deciding is a pure function so the rule is testable without Attendee.
+A calendar event gets a bot when recorder@ is an attendee, at least one HireDue person (organizer or invitee) is on it, the event has a Google Meet link, its title does not carry the no-record tag, nobody switched it off on the dashboard, and it has not ended yet. A meeting that is already running gets a bot that joins straight away, which is how "add the recorder to a running meeting" works. Deciding is a pure function so the rule is testable without Attendee.
 """
 from __future__ import annotations
 
@@ -17,33 +17,40 @@ ACTIVE_BOT_STATES = {"scheduled", "staged", "joining", "joined_not_recording", "
 CANCELLABLE_BOT_STATES = {"scheduled", "staged"}
 
 
+NO_HIREDUE_PERSON = "no HireDue person on the invite"
+
+
 @dataclass(frozen=True)
 class Rule:
     recorder_email: str
     no_rec_tag: str
+    email_domain: str = "hiredue.com"
 
     def wants_bot(self, event: dict[str, Any], now: datetime | None = None, overrides: dict[str, bool] | None = None) -> bool:
+        return self.skip_reason(event, now, overrides) is None
+
+    def skip_reason(self, event: dict[str, Any], now: datetime | None = None, overrides: dict[str, bool] | None = None) -> str | None:
+        """None when the event should get a bot, else the reason it does not, in words the dashboard shows as is."""
         now = now or datetime.now(timezone.utc)
         if event.get("is_deleted"):
-            return False
-        override = (overrides or {}).get(event_key(event))
-        if override is False:
-            return False
-        url = event.get("meeting_url") or ""
-        if "meet.google.com/" not in url:
-            return False
-        title = (event.get("name") or "")
-        if self.no_rec_tag.lower() in title.lower():
-            return False
+            return "deleted"
+        if (overrides or {}).get(event_key(event)) is False:
+            return "switched off"
+        if "meet.google.com/" not in (event.get("meeting_url") or ""):
+            return "no Google Meet link"
+        if self.no_rec_tag.lower() in (event.get("name") or "").lower():
+            return "no-rec tag in the title"
         if not self._recorder_invited(event):
-            return False
+            return "recorder not invited"
+        if not has_domain_person(event, self.recorder_email, self.email_domain):
+            return NO_HIREDUE_PERSON
         start = _parse_time(event.get("start_time"))
         end = _parse_time(event.get("end_time"))
         if start is None:
-            return False
+            return "no start time"
         if start < now - timedelta(minutes=1) and (end is None or end <= now):
-            return False  # over, or started with no known end
-        return True
+            return "already over"  # or started with no known end
+        return None
 
     def _recorder_invited(self, event: dict[str, Any]) -> bool:
         attendees = event.get("attendees") or []
@@ -53,6 +60,27 @@ class Rule:
                 return True
         organizer = ((event.get("raw") or {}).get("organizer") or {}).get("email", "")
         return organizer.lower() == self.recorder_email
+
+
+def invite_people(event: dict[str, Any], recorder_email: str) -> list[tuple[str, str]]:
+    """(email, display name or "") for the organizer, then every invitee who did not decline, lowercased and without duplicates. recorder@ and calendar resources (rooms, group calendars under *.calendar.google.com) are not people. Google does not list the organizer among the attendees Attendee passes on, so it comes from raw.organizer. Both the recording rule and who may watch a recording read the invite through this one function."""
+    raw = event.get("raw") or {}
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for a in [raw.get("organizer") or {}, *(raw.get("attendees") or event.get("attendees") or [])]:
+        email = ((a.get("email") if isinstance(a, dict) else a) or "").lower()
+        if not email or email == recorder_email or email.endswith("calendar.google.com") or email in seen:
+            continue
+        if isinstance(a, dict) and a.get("responseStatus") == "declined":
+            continue
+        seen.add(email)
+        out.append((email, (a.get("displayName") if isinstance(a, dict) else "") or ""))
+    return out
+
+
+def has_domain_person(event: dict[str, Any], recorder_email: str, email_domain: str) -> bool:
+    """True when the organizer or an invitee who has not declined is a person at email_domain."""
+    return any(email.endswith("@" + email_domain) for email, _ in invite_people(event, recorder_email))
 
 
 def event_key(event: dict[str, Any]) -> str:
