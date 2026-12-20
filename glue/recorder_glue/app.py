@@ -522,20 +522,30 @@ async def record_now(request: Request):
 
 @app.post("/schedule")
 async def schedule(request: Request):
+    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/502 {detail}; a plain form post is sent back to the page in 'back' (default the dashboard) with a message."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
-    form = {k: str(v) for k, v in (await request.form()).items()}
+    body = await _payload(request)
+    wants_json = "application/json" in request.headers.get("accept", "")
+    back = _safe_path(body.get("back"), "/")
     try:
-        spec = dashboard.schedule_request(form, user, s.recorder_email)
-        record = spec.pop("record")
-        ev = worker.google.create_event(**spec)
-        if not record:
-            worker.jobs.set_override(ev["id"], False, set_by=user)
-        worker.enqueue("sync")
-        return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}")
+        spec = dashboard.schedule_request(body, user, s.recorder_email, now=datetime.now(timezone.utc) if wants_json else None)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400) if wants_json else _back(request, err=f"Could not create the meeting: {e}", path=back)
+    record = spec.pop("record")
+    try:
+        ev = await run_in_threadpool(worker.google.create_event, **spec)
     except Exception as e:  # noqa: BLE001
-        return _back(request, err=f"Could not create the meeting: {e}")
+        log.warning("schedule by %s failed: %s", user, e)
+        return JSONResponse({"detail": f"Google Calendar did not create the meeting: {e}"}, status_code=502) if wants_json else _back(request, err=f"Could not create the meeting: {e}", path=back)
+    if not record:
+        worker.jobs.set_override(ev["id"], False, set_by=user)
+    worker.enqueue("sync")
+    log.info("meeting %s scheduled by %s for %s", ev["id"], user, spec["start_iso"])
+    if wants_json:
+        return JSONResponse({"event_id": ev["id"], "start": spec["start_iso"], "end": spec["end_iso"], "html_link": ev.get("link", ""), "meet_link": ev.get("meet", ""), "record": record, "attendees": spec["attendees"]}, status_code=201)
+    return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}", path=back)
 
 
 @app.post("/recordings/{bot_id}/email")

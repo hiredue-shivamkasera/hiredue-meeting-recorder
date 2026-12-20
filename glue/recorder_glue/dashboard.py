@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from .access import can_manage_recording, can_see, can_view_recording
+from .access import EMAIL_RE, can_manage_recording, can_see, can_view_recording
 from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person
 from .pipeline import event_people, pretty_name
 
@@ -361,23 +361,35 @@ def record_now_request(meeting_url: str, user: str, bot_name: str, transcription
     return req, seed
 
 
-def schedule_request(form: dict[str, str], user: str, recorder_email: str) -> dict[str, Any]:
-    """Validates the schedule form. Returns kwargs for GoogleClients.create_event plus the record flag."""
-    title = (form.get("title") or "").strip()
+def schedule_request(form: dict[str, Any], user: str, recorder_email: str, now: datetime | None = None) -> dict[str, Any]:
+    """Validates the schedule form (dashboard) or the calendar's New meeting dialog. Takes title; either start ('YYYY-MM-DDTHH:MM', India time, as a datetime-local input sends it) or date + time; duration or minutes (default 30); guests or attendees (comma, space or semicolon separated, or a JSON list); description; record. Returns kwargs for GoogleClients.create_event plus the record flag. Raises ValueError with a sentence for the person when something is wrong; with now given, a start more than five minutes ago is refused."""
+    title = str(form.get("title") or "").strip()
     if not title:
         raise ValueError("Give the meeting a title")
+    when = str(form.get("start") or "").strip().replace(" ", "T") or f"{form.get('date', '')}T{form.get('time', '')}"
     try:
-        start = datetime.strptime(f"{form.get('date', '')} {form.get('time', '')}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+        start = datetime.strptime(when[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=IST)
     except ValueError as e:
         raise ValueError("Pick a date and a start time") from e
-    minutes = int(form.get("minutes") or 30)
+    if now is not None and start < now - timedelta(minutes=5):
+        raise ValueError("That start time has already passed")
+    try:
+        minutes = int(form.get("duration") or form.get("minutes") or 30)
+    except (TypeError, ValueError) as e:
+        raise ValueError("Duration must be a whole number of minutes") from e
     if not 5 <= minutes <= 480:
         raise ValueError("Duration must be between 5 minutes and 8 hours")
-    raw = re.split(r"[,\s;]+", form.get("attendees") or "")
+    guests = form.get("guests") if form.get("guests") not in (None, "") else form.get("attendees")
+    raw = guests if isinstance(guests, list) else re.split(r"[,\s;]+", str(guests or ""))
     attendees = []
     for a in [user, *raw]:
-        a = a.strip().lower()
-        if a and "@" in a and a != recorder_email and a not in attendees:
+        a = str(a or "").strip().lower()
+        if not a:
+            continue
+        if not EMAIL_RE.match(a):
+            raise ValueError(f"'{a}' is not an email address")
+        if a != recorder_email and a not in attendees:
             attendees.append(a)
-    record = (form.get("record") or "").lower() in ("on", "true", "yes", "1")
-    return {"summary": title, "start_iso": start.isoformat(), "end_iso": (start + timedelta(minutes=minutes)).isoformat(), "attendees": attendees, "description": (form.get("description") or "").strip(), "record": record}
+    rec = form.get("record")
+    record = rec if isinstance(rec, bool) else str(rec or "").lower() in ("on", "true", "yes", "1")
+    return {"summary": title, "start_iso": start.isoformat(), "end_iso": (start + timedelta(minutes=minutes)).isoformat(), "attendees": attendees, "description": str(form.get("description") or "").strip(), "record": record}
