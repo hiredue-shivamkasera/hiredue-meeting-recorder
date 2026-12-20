@@ -48,7 +48,8 @@ def test_records_when_recorder_is_organizer():
 
 
 def test_bot_request_shape():
-    req = build_bot_request(event(), bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe")
+    # NOW pins the clock: without it the fixture's start time (October 2026) is in the past and the request switches to meeting_url, which is a different test.
+    req = build_bot_request(event(), bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe", now=NOW)
     assert "meeting_url" not in req  # Attendee returns 400 if it is sent alongside calendar_event_id
     assert req["calendar_event_id"] == "evt_1"
     assert req["deduplication_key"] == "event:evt_1"
