@@ -31,6 +31,7 @@ from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard, views, youtube_check
+from . import library as library_mod  # app.library is the /recordings page handler
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
@@ -634,6 +635,31 @@ def _visible(request: Request, user: str) -> list[dict[str, Any]]:
     return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
 
+def visible_ids(request: Request, user: str) -> set[str]:
+    """Bot ids of every recording the person can open: the one visibility rule behind every list, count and folder."""
+    return {r["bot_id"] for r in _visible(request, user)}
+
+
+def library_for(request: Request, user: str, folder: str = "all", q: str = "", sort: str = "newest") -> list[dict[str, Any]]:
+    """The recordings the person can open, shaped by library_mod.library_item: what /data/library returns and what the Meetings and Directories pages should render, so both share one code path. folder is 'all', 'unfiled' or a folder id; an unknown folder raises a 404, a malformed one a 400."""
+    target: str | int = folder or library_mod.FOLDER_ALL
+    if target not in (library_mod.FOLDER_ALL, library_mod.FOLDER_UNFILED):
+        try:
+            target = int(target)
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail="folder is a folder id, 'unfiled' or 'all'") from e
+        _folder_call(_folders(request).get, target)
+    return library_mod.library_items(_visible(request, user), _folders(request).memberships(), folder=target, q=q, sort=sort if sort in library_mod.SORTS else "newest")
+
+
+@app.get("/data/library")
+def library_data(request: Request) -> dict[str, Any]:
+    """?folder=<id|unfiled|all>&q=&sort=<newest|oldest|title>. Every recording the person can open, filtered and sorted, as {"items": [...], "count": n}."""
+    qp = request.query_params
+    items = library_for(request, _user(request), qp.get("folder", "all"), qp.get("q", ""), qp.get("sort", "newest"))
+    return {"items": items, "count": len(items)}
+
+
 async def _payload(request: Request) -> dict[str, Any]:
     """JSON body from fetch() or form fields from a plain HTML form; the UI may use either."""
     if "application/json" in request.headers.get("content-type", ""):
@@ -872,7 +898,7 @@ def _int_or_none(value: Any) -> int | None:
 @app.get("/data/folders")
 def list_folders(request: Request) -> dict[str, Any]:
     user = _user(request)
-    return {"tree": _folders(request).tree({r["bot_id"] for r in _visible(request, user)})}
+    return {"tree": _folders(request).tree(visible_ids(request, user))}
 
 
 @app.post("/data/folders")

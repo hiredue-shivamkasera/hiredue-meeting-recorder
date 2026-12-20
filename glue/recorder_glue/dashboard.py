@@ -76,6 +76,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "date_label": _short_date(meta.get("date") or (j.get("created_at") or "")[:10]),
             "people": ", ".join(pretty_name(e) for e in people) or "—",
             "attended": ", ".join(st.get("attended") or []),
+            # Who was in the call when Meet said so, else who was invited: the names a card shows.
+            "people_names": list(st.get("attended") or []) or [(p.get("name") or pretty_name(p["email"])) for p in (st.get("event") or {}).get("people", [])],
             "doc": (st.get("doc") or {}).get("link", ""),
             "video": youtube_url(st),
             "youtube_removed": bool(st.get("youtube_removed")),
