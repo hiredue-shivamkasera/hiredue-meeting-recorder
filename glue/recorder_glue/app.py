@@ -30,7 +30,7 @@ from .jobs import JobStore
 from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
-from . import access, dashboard, views
+from . import access, dashboard, views, youtube_check
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
@@ -104,6 +104,16 @@ class Worker:
         # Its own thread so startup is not held up by a minute of Attendee calls for recordings made before v2.
         threading.Thread(target=self._backfill_times, name="glue-backfill", daemon=True).start()
         threading.Thread(target=self.thumbs.loop, name="glue-thumbs", daemon=True).start()
+        threading.Thread(target=self._youtube_check_loop, name="glue-youtube-check", daemon=True).start()
+
+    def _youtube_check_loop(self) -> None:
+        """At start-up and then daily: flag recordings whose YouTube copy YouTube removed (youtube_check.py)."""
+        while True:
+            try:
+                log.info("youtube check: %s", json.dumps(youtube_check.check_youtube(self.jobs, lambda ids: self.google.videos_status(ids))))
+            except Exception:
+                log.exception("youtube check failed")
+            time.sleep(youtube_check.CHECK_EVERY_S)
 
     def _backfill_times(self) -> None:
         try:

@@ -37,6 +37,11 @@ def has_video_file(st: dict[str, Any]) -> bool:
     return bool(st.get("blob_name")) or "blob_name" not in st
 
 
+def youtube_url(st: dict[str, Any]) -> str:
+    """The YouTube link, only once YouTube reported the upload processed (before that it plays an error) and never after YouTube took it down (youtube_removed)."""
+    return f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") and not st.get("youtube_removed") else ""
+
+
 def thumb_url(bot_id: str, st: dict[str, Any]) -> str | None:
     """The thumbnail route, with the time it was made as ?v= so a remade thumbnail is not served from the browser's cache. None until one exists."""
     return f"/r/{bot_id}/thumb.jpg?v={st.get('thumb_v') or 0}" if st.get("thumb") else None
@@ -72,7 +77,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "people": ", ".join(pretty_name(e) for e in people) or "—",
             "attended": ", ".join(st.get("attended") or []),
             "doc": (st.get("doc") or {}).get("link", ""),
-            "video": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",  # a link only once YouTube reported the upload processed
+            "video": youtube_url(st),
+            "youtube_removed": bool(st.get("youtube_removed")),
             "status": j.get("status", ""),
             "error": (j.get("last_error") or "")[:160],
             "meeting_url": meta.get("meeting_url", ""),
@@ -111,8 +117,7 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "links": {
             "stream": f"/r/{bot_id}/stream",
             "download": f"/r/{bot_id}/download",
-            # A YouTube link only once YouTube reported the upload processed; before that it plays an error.
-            "youtube": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",
+            "youtube": youtube_url(st),
             "doc": (st.get("doc") or {}).get("link", ""),
             "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
             "meet": meta.get("meeting_url", ""),
@@ -120,6 +125,9 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         },
         "has_video_file": has_video_file(st),
         "video_missing": bool(st.get("video_missing")),
+        "youtube_url": youtube_url(st) or None,
+        "youtube_removed": bool(st.get("youtube_removed")),
+        "youtube_removed_reason": (st.get("youtube_removed") or {}).get("reason", ""),
         "thumb_url": thumb_url(bot_id, st),
         "strip": strip_info(bot_id, st),
         "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
@@ -267,7 +275,7 @@ def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...
         row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
         st = row.get("state") or {}
         if m["status"] == "done":
-            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", st.get("video_confirmed")), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
+            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", youtube_url(st)), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
             verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
         elif m["status"] == "failed":
             verdict, lit = "FAILED: " + (m["error"] or "see Health"), True

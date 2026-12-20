@@ -113,6 +113,15 @@ class GoogleClients:
         v = items[0]
         return {"upload": v["status"].get("uploadStatus", ""), "rejection": v["status"].get("rejectionReason", ""), "failure": v["status"].get("failureReason", ""), "processing": (v.get("processingDetails") or {}).get("processingStatus", "")}
 
+    def videos_status(self, video_ids: list[str]) -> dict[str, dict[str, str] | None]:
+        """One videos.list call (1 quota unit) for up to 50 ids: upload status and the rejection or failure reason for each, None for an id YouTube no longer lists."""
+        out: dict[str, dict[str, str] | None] = {v: None for v in video_ids}
+        items = self._svc("youtube", "v3").videos().list(part="status", id=",".join(video_ids[:50]), maxResults=50).execute().get("items", [])
+        for v in items:
+            st = v.get("status") or {}
+            out[v["id"]] = {"upload": st.get("uploadStatus", ""), "rejection": st.get("rejectionReason", ""), "failure": st.get("failureReason", ""), "privacy": st.get("privacyStatus", "")}
+        return out
+
     def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
         if not playlist_id:
             return

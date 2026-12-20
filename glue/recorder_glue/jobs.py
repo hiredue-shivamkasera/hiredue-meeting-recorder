@@ -138,6 +138,16 @@ class JobStore:
             c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
             return state
 
+    def drop_state(self, bot_id: str, *keys: str) -> dict[str, Any]:
+        """Removes keys from the state, for steps that must run again (a YouTube video that YouTube took down)."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            state = json.loads(row["state"]) if row else {}
+            for k in keys:
+                state.pop(k, None)
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            return state
+
     def mark(self, bot_id: str, status: str, error: str | None = None, bump_attempts: bool = False) -> None:
         with self._lock, self._conn() as c:
             c.execute(

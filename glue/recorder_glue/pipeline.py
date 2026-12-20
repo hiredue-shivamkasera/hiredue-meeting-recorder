@@ -244,6 +244,8 @@ def action_blocker(state: dict[str, Any], action: str) -> str | None:
         return "nobody joined this call, so there is nothing to share"
     if action == "doc" and not state.get("notes_md"):
         return "the notes are not ready yet"
+    if action in ("youtube", "drive_share") and state.get("video_missing"):
+        return "this recording has no video file, only the transcript and notes"
     return None
 
 
@@ -392,6 +394,11 @@ class RecordingPipeline:
     def _youtube(self, bot_id: str) -> None:
         st = self.jobs.state(bot_id)
         title, date, month, doc_title = self._names(st)
+        removed = st.get("youtube_removed") or {}
+        if removed and st.get("video_id") and removed.get("video_id", st["video_id"]) == st["video_id"]:
+            # YouTube took the old copy down (youtube_check.py): upload afresh, keeping the dead id for the record.
+            self.jobs.save_state(bot_id, removed_video_ids=[*(st.get("removed_video_ids") or []), st["video_id"]])
+            st = self.jobs.drop_state(bot_id, "video_id", "video_confirmed", "video_playlisted", "video_described")
         if "video_id" not in st:
             doc = st.get("doc")
             description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
@@ -405,13 +412,15 @@ class RecordingPipeline:
         self._describe_video(bot_id, st)
         st = self.jobs.state(bot_id)
         if "video_confirmed" not in st:
-            self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+            st = self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+        if st.get("youtube_removed"):
+            self.jobs.save_state(bot_id, youtube_removed=None)
 
     def _doc(self, bot_id: str) -> None:
         st = self.jobs.state(bot_id)
         title, date, month, doc_title = self._names(st)
         people = st["event"]["people"]
-        youtube_url = f"https://youtu.be/{st['video_id']}" if st.get("video_id") else ""
+        youtube_url = f"https://youtu.be/{st['video_id']}" if st.get("video_id") and not st.get("youtube_removed") else ""
         if "doc" not in st:
             if not self.s.doc_template_id:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
@@ -435,7 +444,7 @@ class RecordingPipeline:
 
     def _describe_video(self, bot_id: str, st: dict[str, Any]) -> None:
         """Puts the Doc link in the YouTube description once both exist, whichever action finished second."""
-        if st.get("video_id") and st.get("doc") and not st.get("video_described"):
+        if st.get("video_id") and st.get("doc") and not st.get("video_described") and not st.get("youtube_removed"):
             _, date, _, doc_title = self._names(st)
             self.google.set_video_description(st["video_id"], video_description(doc_title, st["doc"]["id"], date))
             self.jobs.save_state(bot_id, video_described=True)
