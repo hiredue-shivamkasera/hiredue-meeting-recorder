@@ -13,9 +13,9 @@
       <label class="label" for="send-url">Google Meet link</label>
       <input class="input" id="send-url" name="meeting_url" type="text" inputmode="url" autocomplete="off" spellcheck="false" required placeholder="https://meet.google.com/abc-defg-hij" aria-describedby="send-help send-error">
       <p id="send-help" class="text-xs text-muted-foreground">Paste the whole link or the invite text; the meet.google.com part is enough.</p>
-      <p id="send-error" class="hidden text-sm text-red-700" role="alert" data-send-error></p>
+      <p id="send-error" class="hidden text-sm text-danger-foreground" role="alert" data-send-error></p>
     </div>
-    <div class="hidden items-start gap-2 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-800" role="status" data-send-ok>{{ icon('check', 'mt-0.5 h-4 w-4 shrink-0') }}<span data-send-ok-text></span></div>
+    <div class="hidden items-start gap-2 rounded-md bg-success px-3 py-2 text-sm text-success-foreground" role="status" data-send-ok>{{ icon('check', 'mt-0.5 h-4 w-4 shrink-0') }}<span data-send-ok-text></span></div>
     <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Close</a><button class="btn btn-primary" type="submit" data-send-submit>{{ icon('send', 'h-4 w-4') }}Send recorder</button></div>
   </form>
 </dialog>{% endif -%}

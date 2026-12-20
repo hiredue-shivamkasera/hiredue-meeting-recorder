@@ -128,16 +128,16 @@ def test_list_rows_carry_download_youtube_and_drive_for_people_who_may_run_them(
     assert 'action="https://meetings.hiredue.com/recordings/bot_26/retry"' in failed and "Retry processing" in failed
 
 
-def test_watch_page_labels_say_upload_and_uploaded(site):
+def test_watch_page_labels_say_upload_and_open(site):
     client, worker = site
     html = client.get("/r/bot_01", headers=ME).text
     assert "Upload to YouTube" in html and "Upload to Google Drive for sharing" in html and "Open on YouTube" not in html
     worker.jobs.save_state("bot_01", video_id="v1", video_confirmed="succeeded", drive_file={"link": "https://drive/1", "public": True})
     html = client.get("/r/bot_01", headers=ME).text
-    assert re.search(r'href="https://youtu.be/v1"[^>]*>.*?Uploaded to YouTube', html, re.S) and "Copy Drive link" in html and 'href="https://drive/1"' in html
+    assert re.search(r'href="https://youtu.be/v1"[^>]*>.*?Open on YouTube', html, re.S) and "Copy Drive link" in html and 'href="https://drive/1"' in html
     worker.jobs.save_state("bot_02", actions={"youtube": {"status": "failed", "error": "quotaExceeded"}})
     html = client.get("/r/bot_02", headers=ME).text
-    assert "quotaExceeded" in html and "use <span class=\"font-medium\">Upload to Google Drive for sharing</span> instead" in html
+    assert "quotaExceeded" in html and "use <span class=\"font-medium\">Upload to Drive</span> instead" in html
 
 
 def test_a_job_write_refreshes_the_cached_listing(site):

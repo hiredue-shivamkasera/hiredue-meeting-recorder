@@ -18,57 +18,58 @@
     {% if c.has_video %}<a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}/download">{{ icon('download', 'h-4 w-4') }}Download MP4</a>{% endif %}
     <a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}#folder-picker" data-folders-for="{{ c.bot_id }}" data-folder-ids="{{ c.folder_ids|join(',') }}" data-title="{{ c.title }}">{{ icon('folder-input', 'h-4 w-4') }}Add to folder…</a>
     {% if c.video or c.doc or c.drive %}<div class="menu-sep"></div>{% endif %}
-    {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener">{{ icon('youtube', 'h-4 w-4') }}Uploaded to YouTube{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
-    {% if c.drive %}<a class="menu-item" href="{{ c.drive }}" target="_blank" rel="noopener">{{ icon('cloud-upload', 'h-4 w-4') }}Open Drive copy{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
+    {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener" title="Uploaded to YouTube. Opens the video in a new tab.">{{ icon('youtube', 'h-4 w-4') }}Open on YouTube{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
+    {% if c.drive %}<a class="menu-item" href="{{ c.drive }}" target="_blank" rel="noopener" title="Opens the Google Drive copy in a new tab.">{{ icon('cloud-upload', 'h-4 w-4') }}Open on Drive{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
     {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
-    {% if c.status == 'failed' and c.can_manage %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-red-700" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
+    {% if c.status == 'failed' and c.can_manage %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-danger-foreground" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
   </div>
 </details>
 {%- endmacro %}
 
-{# The list view's inline buttons: Download, the YouTube upload and the Drive share link, the same actions and labels as the watch page. The grid hides them (CSS); the menu keeps the rest. Failed recordings get Retry instead. #}
+{# The list view's inline buttons: Download, the YouTube upload and the Drive share link, worded as on the watch page so a button says what it does ("Upload to YouTube", "Open on YouTube"). The grid hides them (CSS); the menu keeps the rest. Failed recordings get Retry instead. Labels hide when the list is narrow, so title and aria-label always carry the whole action. #}
 {% macro row_actions(c, base) -%}
 <div class="rec-actions" data-row-actions data-bot="{{ c.bot_id }}" data-src="{{ base }}/data/recordings/{{ c.bot_id }}/actions" data-card-src="{{ base }}/data/cards?bot={{ c.bot_id }}" data-sig="youtube:{{ c.actions.youtube }};drive_share:{{ c.actions.drive_share }};">
-  {%- if c.status == 'failed' %}{% if c.can_manage %}<form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="btn btn-destructive-outline btn-xs" type="submit" title="Reruns processing from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}<span class="rec-act-label-always">Retry</span></button></form>{% endif %}
+  {%- if c.status == 'failed' %}{% if c.can_manage %}<form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="btn btn-destructive-outline btn-xs" type="submit" title="Reruns processing from the step that failed" aria-label="Retry processing {{ c.title }}">{{ icon('retry', 'h-3.5 w-3.5') }}<span class="rec-act-label-always">Retry processing</span></button></form>{% endif %}
   {%- elif c.has_video %}
-  <a class="btn btn-outline btn-xs" href="{{ base }}/r/{{ c.bot_id }}/download" title="Download the MP4" aria-label="Download {{ c.title }}">{{ icon('download', 'h-3.5 w-3.5') }}<span class="rec-act-label">Download</span></a>
+  <a class="btn btn-outline btn-xs" href="{{ base }}/r/{{ c.bot_id }}/download" title="Download the MP4" aria-label="Download the MP4 of {{ c.title }}">{{ icon('download', 'h-3.5 w-3.5') }}<span class="rec-act-label">Download</span></a>
   {%- set yt = '' if c.youtube_removed and c.actions.youtube not in ('queued', 'running') else c.actions.youtube %}
-  {%- if c.video %}<a class="btn btn-outline btn-xs" href="{{ c.video }}" target="_blank" rel="noopener" title="Uploaded to YouTube. Opens the video." aria-label="Uploaded to YouTube: open {{ c.title }} on YouTube">{{ icon('youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">YouTube</span>{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
-  {%- elif yt in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to YouTube">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading</span></button>
-  {%- elif c.can_manage %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/youtube" data-row-action><button class="btn {{ 'btn-destructive-outline' if yt == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last YouTube upload failed. Try again, or use Upload to Google Drive for sharing.' if yt == 'failed' else ('YouTube removed this video. Upload it again, or use Upload to Google Drive for sharing.' if c.youtube_removed else 'Upload to YouTube (unlisted)') }}" aria-label="Upload {{ c.title }} to YouTube">{{ icon('retry' if yt == 'failed' else 'youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ 'Retry YouTube' if yt == 'failed' else 'YouTube' }}</span></button></form>{% endif %}
-  {%- if c.drive %}<button class="btn btn-outline btn-xs" type="button" data-copy-text="{{ c.drive }}" title="Copy the Drive link anyone can open" aria-label="Copy Drive link for {{ c.title }}">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="rec-act-label" data-copy-label>Drive link</span></button>
-  {%- elif c.actions.drive_share in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to Google Drive">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading</span></button>
-  {%- elif c.can_manage %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/drive_share" data-row-action><button class="btn {{ 'btn-destructive-outline' if c.actions.drive_share == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last Drive upload failed. Try again.' if c.actions.drive_share == 'failed' else 'Upload to Google Drive for sharing: a link anyone can open' }}" aria-label="Upload {{ c.title }} to Google Drive for sharing">{{ icon('retry' if c.actions.drive_share == 'failed' else 'cloud-upload', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ 'Retry Drive' if c.actions.drive_share == 'failed' else 'Drive' }}</span></button></form>{% endif %}
+  {%- if c.video %}<a class="btn btn-outline btn-xs" href="{{ c.video }}" target="_blank" rel="noopener" title="Uploaded to YouTube. Opens the video on YouTube in a new tab." aria-label="Open {{ c.title }} on YouTube (new tab)">{{ icon('youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">Open on YouTube</span>{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
+  {%- elif yt in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to YouTube…" aria-label="Uploading {{ c.title }} to YouTube">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading to YouTube…</span></button>
+  {%- elif c.can_manage %}{% set yt_label = 'Retry YouTube upload' if yt == 'failed' else ('Upload to YouTube again' if c.youtube_removed else 'Upload to YouTube') %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/youtube" data-row-action><button class="btn {{ 'btn-destructive-outline' if yt == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last YouTube upload failed. Try again, or use Upload to Drive for a link anyone can open.' if yt == 'failed' else ('YouTube removed this video. Upload it again, or use Upload to Drive for a link anyone can open.' if c.youtube_removed else 'Upload to YouTube as an unlisted video') }}" aria-label="{{ yt_label }}: {{ c.title }}">{{ icon('retry' if yt == 'failed' else 'youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ yt_label }}</span></button></form>{% endif %}
+  {%- if c.drive %}<button class="btn btn-outline btn-xs" type="button" data-copy-text="{{ c.drive }}" title="Copy the Google Drive link anyone can open" aria-label="Copy Drive link for {{ c.title }}">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="rec-act-label" data-copy-label>Copy Drive link</span></button>
+  {%- elif c.actions.drive_share in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to Google Drive…" aria-label="Uploading {{ c.title }} to Google Drive">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading to Drive…</span></button>
+  {%- elif c.can_manage %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/drive_share" data-row-action><button class="btn {{ 'btn-destructive-outline' if c.actions.drive_share == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last Drive upload failed. Try again.' if c.actions.drive_share == 'failed' else 'Upload to Google Drive for sharing: a link anyone can open' }}" aria-label="{{ 'Retry the Drive upload of ' ~ c.title if c.actions.drive_share == 'failed' else 'Upload ' ~ c.title ~ ' to Google Drive for sharing' }}">{{ icon('retry' if c.actions.drive_share == 'failed' else 'cloud-upload', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ 'Retry Drive upload' if c.actions.drive_share == 'failed' else 'Upload to Drive' }}</span></button></form>{% endif %}
   {%- endif %}
 </div>
 {%- endmacro %}
 
+{# The title link is the card's one link to the recording: its ::after covers the whole card (grid) or row (list), so a click anywhere opens it, and middle-click or cmd-click opens a tab. Buttons, the menu and folder chips sit above that layer (CSS). The summary blurb shows in the list only. #}
 {% macro rec_card(c, base) -%}
 <article class="rec" data-row data-bot="{{ c.bot_id }}" data-search="{{ (c.title ~ ' ' ~ c.attended ~ ' ' ~ c.people ~ ' ' ~ c.date ~ ' ' ~ c.date_label ~ ' ' ~ (c.folders|map(attribute='path')|join(' ')))|lower }}">
-  <a class="rec-link" href="{{ base }}/r/{{ c.bot_id }}" tabindex="-1" aria-hidden="true">{{ thumb(c, base) }}</a>
+  <span class="rec-link" aria-hidden="true">{{ thumb(c, base) }}</span>
   <div class="rec-body">
     <div class="rec-main">
       <h3 class="rec-title"><a href="{{ base }}/r/{{ c.bot_id }}">{{ c.title }}</a></h3>
       <p class="rec-meta"><span>{{ c.date_short }}</span>{% if c.who.shown %}<span aria-hidden="true">·</span><span title="{{ c.who.all }}">{{ c.who.shown }}{% if c.who.more %} +{{ c.who.more }}{% endif %}</span>{% endif %}</p>
+      {% if c.blurb %}<p class="rec-blurb">{{ c.blurb }}</p>{% endif %}
       <div class="rec-tags">{% if c.series_size > 1 %}<span class="tag" title="{{ c.series_size }} recordings of this repeating meeting">{{ icon('repeat', 'h-3 w-3') }}Series · {{ c.series_size }}</span>{% endif %}{% if c.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% elif c.status not in ('done', '') %}{{ badge('Processing', 'info') }}{% endif %}</div>
-      <div class="rec-folders" data-chips>{% for f in c.folders %}<a class="chip chip-link" href="{{ base }}/directories/{{ f.id }}" title="{{ f.path }}">{{ icon('folder', 'h-3 w-3') }}{{ f.name }}</a>{% endfor %}</div>
     </div>
     <span class="rec-col rec-col-date">{{ c.date_short }}</span>
     <span class="rec-col rec-col-len">{{ c.duration or '—' }}</span>
     <span class="rec-col rec-col-people" title="{{ c.who.all }}">{% if c.who.shown %}{{ c.who.shown }}{% if c.who.more %} <span class="text-muted-foreground">+{{ c.who.more }}</span>{% endif %}{% else %}<span class="text-muted-foreground">Nobody listed</span>{% endif %}</span>
-    {{ row_actions(c, base) }}
+    <div class="rec-foot">{{ row_actions(c, base) }}<div class="rec-folders" data-chips>{% for f in c.folders %}<a class="chip chip-link" href="{{ base }}/directories/{{ f.id }}" title="{{ f.path }}">{{ icon('folder', 'h-3 w-3') }}{{ f.name }}</a>{% endfor %}</div></div>
     {{ rec_menu(c, base) }}
   </div>
 </article>
 {%- endmacro %}
 
 {% macro more_marker(base, more, show_all_href='') -%}
-{%- if more %}<div class="lib-more" data-more="{{ base }}{{ more }}"><span class="lib-more-spin" aria-hidden="true">{{ icon('loader', 'h-4 w-4 motion-safe:animate-spin') }}</span>{% if show_all_href %}<a class="btn btn-outline btn-sm" href="{{ show_all_href }}" data-more-fallback>Show all</a>{% endif %}</div>{% endif -%}
+{%- if more %}<div class="lib-more" data-more="{{ base }}{{ more }}"><span class="lib-more-spin" aria-hidden="true">{{ icon('loader', 'h-4 w-4 motion-safe:animate-spin') }}</span>{% if show_all_href %}<a class="btn btn-outline btn-sm" href="{{ show_all_href }}" data-more-fallback data-no-prefetch>Show all</a>{% endif %}</div>{% endif -%}
 {%- endmacro %}
 
 {% macro rec_list(cards, base, view, list_id='rec-list', current_folder='', more='', show_all_href='', cards_src='') -%}
 <div class="lib" id="{{ list_id }}" data-lib{% if view %} data-view="{{ view }}"{% endif %}{% if cards_src %} data-cards="{{ base }}{{ cards_src }}"{% endif %}{% if current_folder %} data-current-folder="{{ current_folder }}"{% endif %} aria-busy="false">
-  <div class="lib-head" aria-hidden="true"><span>Recording</span><span class="rec-col">Date</span><span class="rec-col">Length</span><span class="rec-col">People</span><span></span><span class="w-8"></span></div>
+  <div class="lib-head" aria-hidden="true"><span>Recording</span><span class="rec-col">Date</span><span class="rec-col">Length</span><span class="rec-col">People</span><span class="w-8"></span></div>
   {% for c in cards %}{{ rec_card(c, base) }}{% endfor %}
 </div>
 {{ more_marker(base, more, show_all_href) }}
@@ -104,7 +105,7 @@
       </li>{% endfor %}
     </ul>
     {% else %}<div class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No folders yet. <a class="font-medium text-foreground underline underline-offset-4" href="{{ base }}/directories#new-folder">Make the first one</a>.</div>{% endif %}
-    <p class="hidden text-xs text-red-700" role="alert" data-fp-error></p>
+    <p class="hidden text-xs text-danger-foreground" role="alert" data-fp-error></p>
     <div class="flex items-center justify-between gap-2 border-t pt-4"><a class="btn btn-ghost btn-sm" href="{{ base }}/directories#new-folder">{{ icon('folder-plus', 'h-3.5 w-3.5') }}New folder</a><a class="btn btn-primary btn-sm" href="#" data-close>Done</a></div>
   </div>
 </dialog>

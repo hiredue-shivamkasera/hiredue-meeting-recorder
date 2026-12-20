@@ -1,4 +1,4 @@
-"""Renders every page with realistic fake data into .impeccable/review/v4/*.html so they can be screenshotted without the VM. Run from the repo root. Not a test."""
+"""Renders every page with realistic fake data into .impeccable/review/v5/*.html (or $PREVIEW_OUT) so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
 import re
 import shutil
@@ -189,6 +189,9 @@ for bot in ("prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(
 w.jobs.save_state("prod2", strip={"interval_s": 30, "cols": 10, "rows": 11, "count": 104, "tile_w": 160, "tile_h": 90})
 w.jobs.save_state("prod1", video_id="Rm0vdYt7", video_confirmed="succeeded", youtube_removed={"at": NOW.isoformat(), "reason": "rejected: terms of use"}, actions={"youtube": {"status": "done"}})
 w.jobs.add_viewer("acme", TEAM["mazhar"], TEAM["shivam"])
+from recorder_glue import notes as notes_mod  # noqa: E402
+
+w.jobs.backfill_blurbs(notes_mod.blurb)  # the one-off start-up pass, so list rows show their summary
 
 hiring = fs.create("Hiring", None, TEAM["rishabh"])
 backend = fs.create("Backend SDE-2", hiring["id"], TEAM["rishabh"])
@@ -212,7 +215,7 @@ checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 
-OUT = ".impeccable/review/v4"
+OUT = os.environ.get("PREVIEW_OUT", ".impeccable/review/v5")
 os.makedirs(OUT, exist_ok=True)
 for name in ("app.css", "app.js", "boot.js"):
     shutil.copy(f"glue/recorder_glue/static/{name}", f"{OUT}/{name}")

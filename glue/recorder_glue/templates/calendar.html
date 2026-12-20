@@ -88,7 +88,7 @@
     </div>
     <div class="space-y-2"><label class="label" for="nm-guests">Guests</label><input class="input" type="text" id="nm-guests" name="attendees" placeholder="sanglap.kundu@hiredue.com, guest@example.com" autocomplete="off" aria-describedby="nm-guests-help"><p id="nm-guests-help" class="text-xs text-muted-foreground">Emails, separated by commas. People outside HireDue get the invite too.</p></div>
     <div class="flex items-center justify-between gap-3 rounded-lg border p-3"><div><div class="text-sm font-medium" id="nm-rec-label">Record this meeting</div><div class="text-xs text-muted-foreground">Off sends the invite without the recorder.</div></div><label class="switch" data-state="checked"><input type="checkbox" name="record" checked class="sr-only" data-switch-input aria-labelledby="nm-rec-label"><span class="switch-thumb"></span></label></div>
-    <p class="hidden rounded-md bg-red-50 px-3 py-2 text-sm text-red-700" role="alert" data-form-error></p>
+    <p class="hidden rounded-md bg-danger px-3 py-2 text-sm text-danger-foreground" role="alert" data-form-error></p>
     <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-primary" type="submit" data-submit>{{ icon('calendar') }}Send invite</button></div>
   </form>
 </dialog>{% endif %}

@@ -3,24 +3,33 @@
 @tailwind utilities;
 
 @layer base {
-  body { @apply bg-zinc-50 text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-zinc-900 text-white; }
-  html { scrollbar-color: hsl(240 5.9% 82%) transparent; } * { scrollbar-width: thin; }
-  :where(a, summary, button, [role=tab]):focus-visible { outline: 2px solid hsl(240 5.9% 10%); outline-offset: 2px; border-radius: 4px; }
+  /* Colour tokens as HSL parts (tailwind.config.js wraps them in hsl() with an alpha slot). Light is shadcn's zinc; .dark is shadcn's zinc dark, with the page field one step darker than cards so the Hairline Rule still reads. boot.js sets .dark before first paint. */
+  :root { color-scheme: light; --page: 0 0% 98%; --background: 0 0% 100%; --foreground: 240 10% 3.9%; --primary: 240 5.9% 10%; --primary-foreground: 0 0% 98%; --muted: 240 4.8% 95.9%; --muted-foreground: 240 3.8% 46.1%; --accent-foreground: 240 5.9% 10%; --border: 240 5.9% 90%; --input: 240 5.9% 90%; --ring: 240 5.9% 10%; --soft: 240 5.3% 26.1%; --faint: 240 5% 64.9%; --scrollbar: 240 5.9% 82%;
+    --success: 152 81% 96%; --success-foreground: 163 94% 24%; --danger: 0 86% 97%; --danger-foreground: 0 74% 42%; --danger-line: 0 96% 89%; --warn: 48 100% 96%; --warn-foreground: 23 83% 31%; --warn-line: 48 97% 77%; }
+  .dark { color-scheme: dark; --page: 240 10% 3.9%; --background: 240 6% 7%; --foreground: 0 0% 98%; --primary: 0 0% 98%; --primary-foreground: 240 5.9% 10%; --muted: 240 3.7% 15.9%; --muted-foreground: 240 5% 64.9%; --accent-foreground: 0 0% 98%; --border: 240 3.7% 15.9%; --input: 240 3.7% 19%; --ring: 240 4.9% 83.9%; --soft: 240 4.9% 83.9%; --faint: 240 5.2% 33.9%; --scrollbar: 240 5% 26%;
+    --success: 164 70% 10%; --success-foreground: 158 64% 52%; --danger: 0 70% 14%; --danger-foreground: 0 91% 71%; --danger-line: 0 63% 31%; --warn: 21 80% 12%; --warn-foreground: 46 97% 65%; --warn-line: 23 70% 30%; }
+  body { @apply bg-page text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-primary text-primary-foreground; }
+  html { scrollbar-color: hsl(var(--scrollbar)) transparent; } * { scrollbar-width: thin; }
+  :where(a, summary, button, [role=tab]):focus-visible { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; border-radius: 4px; }
   summary { list-style: none; } summary::-webkit-details-marker { display: none; }
+  /* The theme toggle shows the icon and word of the stored choice (boot.js sets data-theme-pref); System when nothing is stored. */
+  .theme-ic { display: none; } html:not([data-theme-pref=light]):not([data-theme-pref=dark]) .theme-ic-system, html[data-theme-pref=light] .theme-ic-light, html[data-theme-pref=dark] .theme-ic-dark { display: inline-flex; }
 }
   @layer components {
     .card { @apply rounded-lg border border-border bg-card text-card-foreground shadow-sm; }
     .card-header { @apply flex flex-col space-y-1.5 p-6; } .card-title { @apply text-base font-semibold leading-none tracking-tight; } .card-desc { @apply text-sm text-muted-foreground; } .card-content { @apply p-6 pt-0; }
     .btn { @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 h-9 px-4 py-2; }
     .btn-primary { @apply bg-primary text-primary-foreground hover:bg-primary/90; } .btn-outline { @apply border border-input bg-background hover:bg-accent hover:text-accent-foreground; } .btn-ghost { @apply hover:bg-accent hover:text-accent-foreground; }
-    .btn-sm { @apply h-8 rounded-md px-3 text-xs; } .btn-xs { @apply h-7 gap-1.5 rounded-md px-2 text-xs; } .btn-destructive-outline { @apply border border-red-200 text-red-700 bg-background hover:bg-red-50; }
+    .btn-sm { @apply h-8 rounded-md px-3 text-xs; } .btn-xs { @apply h-7 gap-1.5 rounded-md px-2 text-xs; } .btn-destructive-outline { @apply border border-danger-line text-danger-foreground bg-background hover:bg-danger; }
     .input { @apply flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50; }
     .textarea { @apply flex min-h-[60px] w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring; }
     .label { @apply text-sm font-medium leading-none; }
     .table { @apply w-full caption-bottom text-sm; } :where(.table) thead tr { @apply border-b; } :where(.table) th { @apply h-10 px-4 text-left align-middle font-medium text-muted-foreground; } :where(.table) tbody tr { @apply border-b transition-colors hover:bg-muted/50; } :where(.table) tbody tr:last-child { @apply border-0; } :where(.table) td { @apply p-4 align-middle; } :where(.table) tr.group-row td { @apply bg-muted/60 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground; }
     .switch { @apply inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2; } .switch-thumb { @apply pointer-events-none block h-4 w-4 rounded-full bg-background shadow-lg ring-0 transition-transform; }
     .switch[data-state=checked] { @apply bg-primary; } .switch[data-state=checked] .switch-thumb { @apply translate-x-4; } .switch[data-state=unchecked] { @apply bg-input; } .switch[data-state=unchecked] .switch-thumb { @apply translate-x-0; }
-    .alert { @apply relative w-full rounded-lg border px-4 py-3 text-sm flex gap-3 items-start bg-background; } .alert-bad { @apply border-red-200 text-red-700; }
+    /* Dark: the unchecked track is zinc-600 with a light knob (3:1 against the page), the checked track near-white with a dark knob. */
+    .dark .switch[data-state=unchecked] { background-color: hsl(var(--faint)); } .dark .switch-thumb { background-color: hsl(var(--foreground)); } .dark .switch[data-state=checked] .switch-thumb { background-color: hsl(var(--primary-foreground)); }
+    .alert { @apply relative w-full rounded-lg border px-4 py-3 text-sm flex gap-3 items-start bg-background; } .alert-bad { @apply border-danger-line text-danger-foreground; }
     .nav-link { @apply text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .nav-link.active { @apply text-foreground; }
     .dot { @apply inline-block h-2 w-2 rounded-full; }
     .side-link { @apply flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground; } .side-link.active { @apply bg-accent text-accent-foreground; }
@@ -35,8 +44,8 @@
     .btn-icon { @apply aspect-square px-0; }
     .tabbar { @apply fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t bg-background; padding-bottom: env(safe-area-inset-bottom); }
     .tabbar a { @apply flex flex-col items-center gap-1 py-2 text-[11px] font-medium text-muted-foreground; } .tabbar a.active { @apply text-foreground; }
-    .chip { @apply inline-flex items-center rounded-md border border-zinc-200 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-zinc-600; } .chip-link { @apply transition-colors hover:bg-muted hover:text-foreground; }
-    .tag { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-zinc-200 bg-background px-1.5 py-0.5 text-xs font-medium text-zinc-700; }
+    .chip { @apply inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground; } .chip-link { @apply transition-colors hover:bg-muted hover:text-foreground; }
+    .tag { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-md border bg-background px-1.5 py-0.5 text-xs font-medium text-soft; }
     .menu { @apply relative inline-block; } .menu > summary { @apply cursor-pointer; } .menu[open] > summary { @apply bg-accent text-accent-foreground; }
     .menu-panel { @apply absolute right-0 z-30 mt-1 rounded-md border bg-background p-1 text-left shadow-md; } .menu-left .menu-panel { @apply left-0 right-auto; }
     .menu-item { @apply flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm transition-colors hover:bg-accent; } .menu-sep { @apply -mx-1 my-1 h-px bg-border; }
@@ -46,16 +55,16 @@
     .tree-edit { @apply absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-colors hover:bg-background hover:text-foreground focus-visible:opacity-100; }
     .tree-row:hover .tree-edit, .tree-row.active .tree-edit { @apply opacity-100; } .tree-row:hover .count, .tree-row.active .count { @apply invisible; }
     .empty { @apply flex flex-col items-center justify-center gap-1 px-6 py-14 text-center; } .empty-icon { @apply mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground; }
-    .dialog { @apply w-[min(28rem,calc(100vw-2rem))] rounded-lg border bg-background p-6 text-foreground shadow-lg; } .dialog::backdrop { background: rgb(9 9 11 / 0.4); }
+    .dialog { @apply w-[min(28rem,calc(100vw-2rem))] rounded-lg border bg-background p-6 text-foreground shadow-lg; } .dialog::backdrop { background: rgb(9 9 11 / 0.4); } .dark .dialog::backdrop { background: rgb(0 0 0 / 0.6); }
     dialog.dialog:target:not([open]) { @apply fixed inset-0 z-50 m-auto block h-fit; }
     .sheet { @apply mr-0 h-dvh max-h-dvh w-[min(26rem,100vw)] max-w-full rounded-none border-y-0 border-r-0 p-0; } dialog.sheet:target:not([open]) { @apply left-auto right-0 m-0 h-dvh; }
     .dialog-close { @apply -mr-2 -mt-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground; }
     .player { @apply relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-950; } .player video { @apply h-full w-full; }
     .player-empty { @apply absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center text-zinc-500; } .player-empty.hidden { display: none; }
-    .avatar { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xs font-medium text-zinc-700; }
+    .avatar { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-border text-xs font-medium text-soft; }
     .tab { @apply relative -mb-px border-b-2 border-transparent py-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .tab[aria-selected=true] { @apply border-primary text-foreground; }
     .prose-notes { @apply max-w-3xl text-sm leading-6; } .prose-notes h2 { @apply mb-2 mt-6 text-sm font-semibold first:mt-0; } .prose-notes h3 { @apply mb-1 mt-4 text-sm font-semibold; }
-    .prose-notes ul { @apply list-disc space-y-1.5 pl-5 marker:text-zinc-400; } .prose-notes ol { @apply list-decimal space-y-1.5 pl-5; } .prose-notes p { @apply my-2; } .prose-notes strong { @apply font-semibold; } .prose-notes a { @apply underline underline-offset-4; }
+    .prose-notes ul { @apply list-disc space-y-1.5 pl-5 marker:text-faint; } .prose-notes ol { @apply list-decimal space-y-1.5 pl-5; } .prose-notes p { @apply my-2; } .prose-notes strong { @apply font-semibold; } .prose-notes a { @apply underline underline-offset-4; }
     .transcript { @apply -mx-2 max-h-[36rem] overflow-y-auto; scroll-padding: 4rem; }
     .tline { @apply grid grid-cols-[3.75rem_minmax(0,1fr)] gap-3 rounded-md px-2 py-1 transition-colors; } .tline.turn { @apply mt-2 first:mt-0; } .tline p { @apply text-sm leading-6; }
     .tline.current { @apply bg-muted; } .tline.current .tstamp { @apply font-semibold text-foreground; }
@@ -64,64 +73,76 @@
     .next-card { @apply flex gap-3 rounded-lg p-2 transition-colors hover:bg-accent; }
     .next-thumb { @apply relative flex h-[4.5rem] w-32 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-zinc-400; } .next-clock { @apply absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[11px] font-medium leading-4 text-white; }
     .segmented { @apply inline-flex rounded-md bg-muted p-0.5; } .segmented a { @apply rounded-sm px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .segmented a.active { @apply bg-background text-foreground shadow-sm; }
-    .legend { @apply inline-block h-3 w-3 shrink-0 rounded-sm; } .legend.ev-missed { @apply border-amber-500 bg-amber-200; } .legend.ev-scheduled { @apply border-zinc-500; }
-    .bar { @apply h-8 w-1.5 shrink-0 rounded-full; } .bar-recorded { @apply bg-zinc-900; } .bar-scheduled { @apply border border-dashed border-zinc-500; } .bar-missed { @apply bg-amber-500; }
+    .legend { @apply inline-block h-3 w-3 shrink-0 rounded-sm; } .legend.ev-missed { @apply border-amber-500 bg-warn-line; } .legend.ev-scheduled { @apply border-muted-foreground; }
+    .bar { @apply h-8 w-1.5 shrink-0 rounded-full; } .bar-recorded { @apply bg-primary; } .bar-scheduled { @apply border border-dashed border-muted-foreground; } .bar-missed { @apply bg-amber-500; }
     .ev { @apply block overflow-hidden rounded-md px-2 py-1 text-xs leading-4 transition-colors; } .ev-line { @apply flex min-w-0 items-baseline gap-1; } .ev-kind { @apply shrink-0 font-semibold; } .ev-title { @apply block min-w-0 truncate font-medium; } .ev-time { @apply block truncate opacity-80; }
-    .ev-recorded { @apply bg-zinc-900 text-white hover:bg-zinc-700; } .ev-scheduled { @apply border border-dashed border-zinc-400 bg-background text-zinc-700 hover:bg-zinc-50; } .ev-missed { @apply border border-amber-300 bg-amber-100 text-amber-950 hover:bg-amber-200; }
+    .ev-recorded { @apply bg-primary text-primary-foreground hover:bg-primary/80; } .dark .ev-recorded, .dark .bar-recorded { background-color: hsl(240 5% 26%); color: hsl(var(--foreground)); } .dark .ev-recorded:hover { background-color: hsl(240 5% 32%); } .ev-scheduled { @apply border border-dashed border-muted-foreground/70 bg-background text-soft hover:bg-muted; } .ev-missed { @apply border border-warn-line bg-warn text-warn-foreground hover:bg-warn-line/60; }
     .ev-abs { @apply absolute z-[1]; } .ev-short { @apply flex items-center gap-1 py-0; } .ev-short .ev-time { @apply hidden; } .ev-short .ev-line { @apply w-full; }
     .ev-chip { @apply flex flex-row-reverse justify-end gap-1 px-1.5 py-0.5; } .ev-chip .ev-time { @apply shrink-0; } .ev-chip .ev-line { @apply min-w-0; }
     .week-head, .week-body { @apply grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))]; } .week-head { @apply border-b; }
     .week-day { @apply flex flex-col items-center gap-0.5 py-2; } .week-num { @apply flex h-8 w-8 items-center justify-center rounded-full text-base font-semibold; } .week-day.today .week-num { @apply bg-primary text-primary-foreground; }
     .week-scroll { @apply max-h-[40rem] overflow-y-auto pt-2; } .week-body { @apply relative; }
     .week-gutter { @apply relative; } .week-gutter span { @apply absolute right-2 -translate-y-1/2 text-[11px] tabular-nums text-muted-foreground; }
-    .week-col { @apply relative border-l border-border; background-image: repeating-linear-gradient(to bottom, hsl(240 5.9% 92%) 0 1px, transparent 1px var(--hour)); } .week-col.today { @apply bg-zinc-50; }
+    .week-col { @apply relative border-l border-border; background-image: repeating-linear-gradient(to bottom, hsl(var(--border) / 0.8) 0 1px, transparent 1px var(--hour)); } .week-col.today { @apply bg-muted/40; }
     /* Google Calendar's red now-line, kept because everyone reads it at a glance; it is a clock, not a status. */
     .now-line { @apply pointer-events-none absolute inset-x-0 z-[2] border-t-2 border-red-500; } .now-line span { @apply absolute -left-1 -top-[5px] h-2 w-2 rounded-full bg-red-500; }
-    .month { @apply grid grid-cols-7; } .month-cell { @apply min-h-[7.5rem] border-b border-r p-1.5; } .month-cell:nth-child(7n) { @apply border-r-0; } .month-cell.out { @apply bg-zinc-50/70; } .month-cell.out .month-num { @apply text-muted-foreground; }
+    .month { @apply grid grid-cols-7; } .month-cell { @apply min-h-[7.5rem] border-b border-r p-1.5; } .month-cell:nth-child(7n) { @apply border-r-0; } .month-cell.out { @apply bg-muted/40; } .month-cell.out .month-num { @apply text-muted-foreground; }
     .month-num { @apply inline-flex h-7 w-7 items-center justify-center rounded-full text-sm transition-colors hover:bg-accent; } .month-cell.today .month-num { @apply bg-primary text-primary-foreground; }
     details.series[open] .chev { @apply rotate-90; } details.series .chev { @apply transition-transform; }
-    .toast { @apply pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-2 text-sm text-white opacity-0 shadow-md transition-opacity md:bottom-6; } .toast.show { @apply opacity-100; }
+    .toast { @apply pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-md bg-primary px-3 py-2 text-sm text-primary-foreground opacity-0 shadow-md transition-opacity md:bottom-6; } .toast.show { @apply opacity-100; }
   
     /* v3: recording cards (one markup, grid or list), Directories tree, folder picker, filmstrip, calendar slot selection. */
     .page-tabs { @apply mb-6 flex gap-6 border-b; } .page-tabs a { @apply relative -mb-px flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .page-tabs a[aria-selected=true] { @apply border-primary text-foreground; }
     .count-pill { @apply rounded-full bg-muted px-1.5 py-px text-xs font-medium tabular-nums text-muted-foreground; } .page-tabs a[aria-selected=true] .count-pill { @apply bg-primary text-primary-foreground; }
     .segmented [aria-pressed] { @apply flex h-7 w-8 items-center justify-center px-0 py-0; } .segmented a[aria-pressed=true] { @apply bg-background text-foreground shadow-sm; }
 
-    .lib { @apply grid gap-x-5 gap-y-8; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); }
+    /* container: list rows show their action labels only when the list itself is wide enough (see the @container rule below), whatever the page around it. */
+    .lib { @apply grid gap-x-5 gap-y-8; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); container: lib / inline-size; }
     .lib-head { @apply hidden; }
     .rec { @apply relative flex min-w-0 flex-col gap-3; }
-    .rec-link { @apply block rounded-lg; } .rec-link:focus-visible { outline: 2px solid hsl(240 5.9% 10%); outline-offset: 2px; }
-    .rec-thumb { @apply relative block aspect-video w-full overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-zinc-900/5; }
+    .rec-link { @apply block rounded-lg; }
+    .rec-thumb { @apply relative block aspect-video w-full overflow-hidden rounded-lg bg-muted ring-1 ring-inset ring-foreground/5; }
     .rec-thumb img { @apply absolute inset-0 h-full w-full object-cover; transition: filter .15s ease; } .rec:hover .rec-thumb img { filter: brightness(1.05); }
-    .rec-ph { @apply absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-400; background: linear-gradient(135deg, #f4f4f5 0%, #e4e4e7 100%); }
-    .rec-ph-icon { @apply h-7 w-7; stroke-width: 1.5; } .no-video .rec-ph { @apply text-zinc-500; background: repeating-linear-gradient(-45deg, #f4f4f5 0 10px, #efeff1 10px 20px); }
-    .rec-ph-note { @apply text-xs font-medium text-zinc-600; }
+    .rec-ph { @apply absolute inset-0 flex flex-col items-center justify-center gap-2 text-faint; background: linear-gradient(135deg, hsl(var(--muted)) 0%, hsl(var(--border)) 100%); }
+    .rec-ph-icon { @apply h-7 w-7; stroke-width: 1.5; } .no-video .rec-ph { @apply text-muted-foreground; background: repeating-linear-gradient(-45deg, hsl(var(--muted)) 0 10px, hsl(var(--muted) / 0.6) 10px 20px); }
+    .rec-ph-note { @apply text-xs font-medium text-muted-foreground; }
     .rec-flag { @apply absolute left-2 top-2 rounded bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-white; }
     .rec-clock { @apply absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1 text-[11px] font-medium leading-4 tabular-nums text-white; }
     .rec-body { @apply flex min-w-0 items-start gap-1; } .rec-main { @apply min-w-0 flex-1; }
-    .rec-title { @apply line-clamp-2 text-sm font-semibold leading-5; } .rec-title a { @apply rounded-sm hover:underline underline-offset-4; }
+    .rec-title { @apply line-clamp-2 text-sm font-semibold leading-5; } .rec:hover .rec-title a { @apply underline underline-offset-4; }
+    /* Whole card opens the recording: the title link's ::after covers the card (the nearest positioned box), and the controls on the card sit above it. Middle-click and cmd-click still open a tab because it is a real link. */
+    .rec-title a::after { content: ""; @apply absolute inset-0 rounded-lg; } .rec-title a:focus-visible { outline: none; } .rec-title a:focus-visible::after { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
+    .rec-foot :is(a, button) { @apply relative z-[1]; } .rec-foot button:disabled { pointer-events: auto; cursor: not-allowed; } .rec-tags .tag, .rec-meta [title], .rec-col-people { @apply relative z-[1]; } .rec-menu { @apply z-[1]; } .rec-menu[open] { @apply z-30; }
     .rec-meta { @apply mt-1 flex min-w-0 flex-wrap gap-x-1.5 text-sm text-muted-foreground; }
+    .rec-blurb { @apply hidden; }
     .rec-tags { @apply mt-2 flex flex-wrap gap-1; } .rec-tags:empty { @apply hidden; }
-    .rec-folders { @apply hidden; } .rec-col { @apply hidden; }
+    .rec-foot { @apply hidden; } .rec-col { @apply hidden; }
     .rec-menu { @apply -mr-2 -mt-1 shrink-0; } .rec-menu .menu-panel { @apply top-full; }
 
-    /* List layout: the same cards as rows inside one bordered panel. Explicit ?view=list wins; otherwise the choice remembered in the browser (html[data-lib-view]). */
+    /* List layout: the same cards as rows inside one bordered panel. Explicit ?view=list wins; otherwise the choice remembered in the browser (html[data-lib-view]). Each row is a grid: the thumbnail spans two lines; line one is title, summary blurb, date, length, people and the menu; line two holds the row's buttons and folder chips under the title, across the columns, so the labels have room. */
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) { @apply block rounded-lg border bg-background shadow-sm; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec ~ .rec { @apply border-t; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head { @apply hidden items-center gap-4 rounded-t-lg border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground lg:flex; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head > span:first-child { @apply flex-1 pl-[10.5rem]; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec { @apply flex-row items-center gap-4 px-4 py-3 transition-colors hover:bg-muted/40; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec, .lib-head) { @apply grid-cols-[7rem_minmax(0,1fr)_2rem] gap-x-4 px-4 sm:grid-cols-[9rem_minmax(0,1fr)_2rem]; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head { @apply hidden rounded-t-lg border-b bg-muted/40 py-2 text-xs font-medium text-muted-foreground; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head > span:first-child { @apply col-start-2; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec { @apply grid items-start gap-y-2 py-3 transition-colors hover:bg-muted/40; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec[hidden] { display: none; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-link { @apply w-28 shrink-0 sm:w-36; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-title a::after { @apply rounded-none; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-title a:focus-visible::after { outline-offset: -2px; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-link { @apply row-span-2; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-thumb { @apply rounded-md; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-ph-icon { @apply h-5 w-5; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-ph-note { @apply hidden; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-flag { @apply left-1 top-1 px-1 text-[10px]; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-body { @apply flex-1 items-center gap-4; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-meta { @apply lg:hidden; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-folders { @apply mt-1.5 flex flex-wrap gap-1; } .rec-folders:empty { display: none !important; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-col { @apply lg:block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec-col-people, .lib-head .rec-col:nth-child(4)) { @apply lg:hidden xl:block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .no-video .rec-clock { @apply hidden; }
-    .rec-col { @apply shrink-0 truncate whitespace-nowrap text-sm text-muted-foreground; } .rec-col-date, .lib-head .rec-col:nth-child(2) { @apply w-24; } .rec-col-len, .lib-head .rec-col:nth-child(3) { @apply w-20; } .rec-col-people, .lib-head .rec-col:nth-child(4) { @apply w-44; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-menu { @apply m-0; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-body { display: contents; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-main { @apply col-start-2 row-start-1; }
+        :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-blurb { @apply mt-1 line-clamp-2 text-sm leading-5 text-muted-foreground; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-tags { @apply mt-1.5; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-foot { @apply col-start-2 col-end-[-2] row-start-2 flex flex-wrap items-center gap-1.5; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-folders { @apply flex flex-wrap gap-1; } .rec-folders:empty { display: none !important; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .no-video .rec-clock { @apply hidden; }
+    /* Date and Length get columns once the list is 48rem wide, People at 58rem (until then the line under the title still names the people); narrower lists (phones, Directories beside its tree) keep them in the line under the title, so the title never gets squeezed. Sized by the list, not the window. */
+    @container lib (min-width: 48rem) { :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec, .lib-head) { grid-template-columns: 9rem minmax(0,1fr) 6rem 5rem 2rem; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head { display: grid; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-col { display: block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec-col-people, .lib-head .rec-col:nth-child(4)) { display: none; } }
+    @container lib (min-width: 58rem) { :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec, .lib-head) { grid-template-columns: 9rem minmax(0,1fr) 6rem 5rem 11rem 2rem; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec-col-people, .lib-head .rec-col:nth-child(4)) { display: block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-meta { display: none; } }
+    .rec-col { @apply truncate whitespace-nowrap text-sm leading-5 text-muted-foreground; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-menu { @apply col-start-[-2] row-start-1 m-0 -mt-1.5; }
     .rec[hidden] { display: none; }
     .lib-head .rec-col { @apply text-xs font-medium; } .rec-folders .chip { @apply gap-1; }
 
@@ -134,11 +155,11 @@
     .tree-row .tree-edit { @apply right-1; }
     .crumbs { @apply flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm text-muted-foreground; } .crumbs li { @apply flex min-w-0 items-center gap-1; } .crumbs a { @apply truncate rounded-sm hover:text-foreground hover:underline underline-offset-4; } .crumbs [aria-current] { @apply font-medium text-foreground; }
     .folder-tiles { @apply grid gap-3; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
-    .folder-tile { @apply flex items-center gap-3 rounded-lg border bg-background px-3 py-2.5 shadow-sm transition-colors hover:bg-muted/50; } .folder-tile-icon { @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-zinc-600; }
+    .folder-tile { @apply flex items-center gap-3 rounded-lg border bg-background px-3 py-2.5 shadow-sm transition-colors hover:bg-muted/50; } .folder-tile-icon { @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground; }
 
     .fp-list { @apply -mx-2 max-h-80 overflow-y-auto; }
     .fp-row { @apply flex w-full items-center gap-2.5 rounded-md py-2 pr-2 text-left text-sm transition-colors hover:bg-accent disabled:opacity-60; padding-left: calc(0.5rem + var(--depth, 0) * 1.25rem); }
-    .fp-box { @apply flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-zinc-300 bg-background text-transparent shadow-sm transition-colors; } .fp-row[aria-pressed=true] .fp-box { @apply border-primary bg-primary text-primary-foreground; }
+    .fp-box { @apply flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-faint/60 bg-background text-transparent shadow-sm transition-colors; } .fp-row[aria-pressed=true] .fp-box { @apply border-primary bg-primary text-primary-foreground; }
 
     /* v4: the player's own controls. The seek bar previews frames from the sprite sheet above the pointer, YouTube-style. */
     .player.pl-on video { cursor: pointer; } .player.is-full { @apply rounded-none; } .player.is-full video { @apply object-contain; }
@@ -166,15 +187,15 @@
     /* Infinite scroll marker under a card list; Show all is the link for browsers without IntersectionObserver. */
     .lib-more { @apply flex min-h-[1px] items-center justify-center py-8; } .lib-more-spin { @apply hidden text-muted-foreground; } .lib-more.loading .lib-more-spin { @apply block; }
 
-    /* List rows' inline actions: hidden in the grid, a fixed-width column in the list so the other columns line up; labels from xl, icons below. */
-    .rec-actions { @apply hidden; } .rec-act-label { @apply hidden xl:inline; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-actions { @apply hidden shrink-0 items-center justify-end gap-1.5 sm:flex sm:w-[7.25rem] xl:w-[17rem]; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head > span:nth-child(5) { @apply shrink-0 sm:w-[7.25rem] xl:w-[17rem]; }
+    /* List rows' inline actions: hidden in the grid and on phones. Icons only until the list is 40rem wide, then the words ("Upload to YouTube"); title and aria-label carry the words either way. */
+    .rec-actions { @apply hidden; } .rec-act-label { @apply hidden; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-actions { @apply hidden flex-wrap items-center gap-1.5 sm:flex; }
+    @container lib (min-width: 40rem) { .rec-act-label { display: inline; } }
     .rec-actions form { @apply contents; }
 
     .next-thumb { @apply overflow-hidden; } .next-thumb img { @apply absolute inset-0 h-full w-full object-cover; } .next-flag { @apply absolute bottom-1 left-1 rounded bg-black/80 px-1 text-[10px] font-medium leading-4 text-white; }
 
     .week-col { cursor: cell; touch-action: pan-y; } .week-col .ev { cursor: pointer; }
-    .slot-ghost { @apply pointer-events-none absolute inset-x-1 z-[3] rounded-md border-2 border-zinc-900 bg-zinc-900/10 px-2 py-1 text-xs font-medium text-zinc-900; }
+    .slot-ghost { @apply pointer-events-none absolute inset-x-1 z-[3] rounded-md border-2 border-primary bg-primary/10 px-2 py-1 text-xs font-medium text-foreground; }
     .month-cell { cursor: cell; } .month-cell a { cursor: pointer; }
   }

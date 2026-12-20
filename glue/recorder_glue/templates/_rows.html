@@ -5,12 +5,12 @@
 {%- if m.can_toggle %}<form method="post" action="{{ base }}/events/{{ m.key }}/record" class="inline-flex"><input type="hidden" name="record" value="{{ 'no' if m.record_switch else 'yes' }}"><input type="hidden" name="back" value="{{ back }}"><button type="submit" role="switch" aria-checked="{{ 'true' if m.record_switch else 'false' }}" aria-label="Record {{ m.title }} on {{ m.when }}" class="switch" data-state="{{ 'checked' if m.record_switch else 'unchecked' }}" title="{{ 'Switch off' if m.record_switch else 'Switch on' }}"><span class="switch-thumb"></span></button></form>{% endif -%}
 {%- endmacro %}
 {% macro series_tag(m, icon) -%}
-{%- if m.cadence %}<span class="inline-flex items-center gap-1 rounded-md border border-zinc-200 px-1.5 py-0.5 text-xs font-medium text-zinc-700" title="A repeating meeting">{{ icon('repeat', 'h-3 w-3') }}{{ m.cadence|capitalize }}</span>{% endif -%}
+{%- if m.cadence %}<span class="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-xs font-medium text-soft" title="A repeating meeting">{{ icon('repeat', 'h-3 w-3') }}{{ m.cadence|capitalize }}</span>{% endif -%}
 {%- endmacro %}
 {% macro series_more(m, base, icon, badge, window='7 days') -%}
 {%- if m.more %}<details class="series mt-1.5">
   <summary class="inline-flex cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground">{{ icon('chevron-right', 'chev h-3.5 w-3.5') }}+{{ m.more }} more in the next {{ window }}</summary>
-  <ul class="mt-2 space-y-1.5 border-l border-zinc-200 pl-3">
+  <ul class="mt-2 space-y-1.5 border-l pl-3">
     {% for o in m.occurrences %}<li class="flex items-center gap-3 text-xs"><span class="w-24 shrink-0 tabular-nums text-foreground">{{ o.when }}</span>{{ upcoming_badge(o, badge) }}<span class="ml-auto">{{ record_switch(o, base) }}</span></li>{% endfor %}
   </ul>
 </details>{% endif -%}

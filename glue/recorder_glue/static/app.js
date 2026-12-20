@@ -24,6 +24,28 @@
     var field = e.target.closest("[data-select-all]");
     if (field) field.select();
   });
+  // Theme: System (follows the OS), Light or Dark, cycled by the sidebar button and remembered per browser. boot.js applies it before first paint; this keeps a System page in step when the OS switches, and other tabs in step with a change here.
+  var darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+  function themePref() { try { var t = localStorage.getItem("theme"); return t === "light" || t === "dark" ? t : "system"; } catch (err) { return "system"; } }
+  var theme = themePref();
+  function applyTheme(pref) {
+    theme = pref;
+    var r = document.documentElement;
+    r.setAttribute("data-theme-pref", pref);
+    r.classList.toggle("dark", pref === "dark" || (pref === "system" && !!darkQuery && darkQuery.matches));
+    var next = { system: "Light", light: "Dark", dark: "System" }[pref];
+    $$("[data-theme-toggle]").forEach(function (b) { b.title = "Theme: " + pref.charAt(0).toUpperCase() + pref.slice(1) + ". Click for " + next + "."; b.setAttribute("aria-label", b.title); });
+  }
+  applyTheme(theme);
+  if (darkQuery && darkQuery.addEventListener) darkQuery.addEventListener("change", function () { if (theme === "system") applyTheme("system"); });
+  window.addEventListener("storage", function (e) { if (e.key === "theme") applyTheme(themePref()); });
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest("[data-theme-toggle]")) return;
+    var pref = { system: "light", light: "dark", dark: "system" }[theme];
+    try { if (pref === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", pref); } catch (err) { /* storage blocked: the change lasts until the page reloads */ }
+    applyTheme(pref);
+  });
+
   document.addEventListener("change", function (e) {
     if (e.target.matches("[data-switch-input]")) e.target.parentElement.dataset.state = e.target.checked ? "checked" : "unchecked";
     if (e.target.matches("[data-autosubmit]")) e.target.form.submit();
@@ -424,7 +446,7 @@
       var msg = form.querySelector("[data-access-error]");
       if (!msg) {
         msg = document.createElement("p");
-        msg.className = "text-xs text-red-700";
+        msg.className = "text-xs text-danger-foreground";
         msg.setAttribute("data-access-error", "");
         msg.setAttribute("role", "alert");
         input.parentNode.after(msg);
@@ -543,7 +565,7 @@
     });
   });
 
-  // List rows: Download, YouTube and Drive run inline. A started action polls the recording's action states and redraws the card from the server when one changes, so the row shows Uploading and then the finished link, the same as the watch page.
+  // List rows: Download, Upload to YouTube and Upload to Drive run inline. A started action polls the recording's action states and redraws the card from the server when one changes, so the row shows Uploading and then the finished link, the same as the watch page.
   var rowPolls = {};
   function rowSig(actions) { return ["youtube", "drive_share"].map(function (k) { return k + ":" + ((actions[k] || {}).status || "") + ";"; }).join(""); }
   function pollRow(bot, until) {
@@ -588,8 +610,10 @@
         return;
       }
       if (r.ok) {
-        if (label) label.textContent = "Queued";
-        btn.setAttribute("aria-label", "Queued");
+        var running = /\/youtube$/.test(form.action) ? "Uploading to YouTube…" : "Uploading to Drive…";
+        if (label) label.textContent = running;
+        btn.setAttribute("aria-label", running);
+        btn.title = running;
         toast("Started. This row updates when it finishes; you can leave the page.");
         pollRow(form.closest("[data-row-actions]").dataset.bot, Date.now() + 15 * 60 * 1000);
         return;
@@ -940,4 +964,12 @@
       }, function () { fail("Network error. Nothing was sent; try again."); });
     });
   }
+
+  // Back and Forward can restore a list page from the back/forward cache (HTML is private, no-cache): pick up a theme changed in another page meanwhile, and restart the pollers so running uploads keep updating.
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    applyTheme(themePref());
+    watchRunningRows(document);
+    if (bar && bar.dataset.busy) { pollUntil = Date.now() + 10 * 60 * 1000; poll(); }
+  });
 })();

@@ -190,6 +190,15 @@ class JobStore:
             self._write(c, bot_id, state, touch)
             return state
 
+    @_writes
+    def backfill_blurbs(self, make: Callable[[str], str]) -> int:
+        """Writes state['blurb'] = make(notes_md) for recordings whose notes were written before blurbs existed, and returns how many. Leaves updated_at alone and skips rows that already have one (even ''), so running it at every start-up only reads."""
+        with self._lock, self._conn() as c:
+            rows = c.execute("SELECT bot_id, json_extract(state, '$.notes_md') AS notes FROM jobs WHERE json_type(state, '$.blurb') IS NULL AND coalesce(json_extract(state, '$.notes_md'), '') <> ''").fetchall()
+            for r in rows:
+                c.execute("UPDATE jobs SET state = json_set(state, '$.blurb', ?) WHERE bot_id = ?", (make(r["notes"]), r["bot_id"]))
+        return len(rows)
+
     def light_state(self, bot_id: str) -> dict[str, Any] | None:
         """The state without transcript and notes text, for access checks on routes that do not show them; None when there is no such job."""
         with self._conn() as c:

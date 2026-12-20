@@ -1,4 +1,8 @@
 {% from "_icons.html" import icon %}
+{# Cycles System, Light, Dark (app.js); boot.js marks the stored choice on <html> before paint, and CSS shows the matching icon and word. #}
+{% macro theme_toggle(cls, words=true) -%}
+<button type="button" class="{{ cls }}" data-theme-toggle title="Theme" aria-label="Theme"><span class="theme-ic theme-ic-system">{{ icon('monitor', 'h-4 w-4 shrink-0') }}</span><span class="theme-ic theme-ic-light">{{ icon('sun', 'h-4 w-4 shrink-0') }}</span><span class="theme-ic theme-ic-dark">{{ icon('moon', 'h-4 w-4 shrink-0') }}</span>{% if words %}<span class="side-label">Theme</span><span class="side-label ml-auto text-xs font-normal"><span class="theme-ic theme-ic-system">System</span><span class="theme-ic theme-ic-light">Light</span><span class="theme-ic theme-ic-dark">Dark</span></span>{% endif %}</button>
+{%- endmacro %}
 {% set nav_items = [("meetings", "/meetings", "Meetings", "video"), ("calendar", "/calendar", "Calendar", "calendar"), ("directories", "/directories", "Directories", "folder-tree"), ("status", "/status", "Health", "activity")] %}
 <!doctype html>
 <html lang="en" class="h-full">
@@ -7,9 +11,6 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Meeting recorder{% endblock %}</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 32 32%27%3E%3Crect width=%2732%27 height=%2732%27 rx=%277%27 fill=%27%2318181b%27/%3E%3Ccircle cx=%2716%27 cy=%2716%27 r=%276%27 fill=%27%23fff%27/%3E%3C/svg%3E">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ static_base }}/app.css?v={{ static_v }}">
 <script src="{{ static_base }}/boot.js?v={{ static_v }}"></script>
 <script src="{{ static_base }}/app.js?v={{ static_v }}" defer></script>
@@ -19,19 +20,20 @@
 <div class="flex min-h-screen">
   <aside class="sidebar hidden flex-col border-r md:fixed md:inset-y-0 md:left-0 md:z-20 md:flex md:h-screen md:overflow-hidden" aria-label="Sidebar">
     <div class="flex h-14 shrink-0 items-center gap-2 border-b px-3">
-      <a href="{{ base }}/meetings" class="flex min-w-0 items-center gap-2 font-semibold"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-white"></span></span><span class="side-label truncate">Meeting recorder</span></a>
+      <a href="{{ base }}/meetings" class="flex min-w-0 items-center gap-2 font-semibold"><span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-primary-foreground"></span></span><span class="side-label truncate">Meeting recorder</span></a>
       <button type="button" class="collapse-btn ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground" title="Collapse sidebar" aria-label="Collapse sidebar" data-collapse-sidebar><svg class="chev h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg></button>
     </div>
     <nav class="flex flex-1 flex-col gap-1 p-2" aria-label="Main">
       {% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="side-link {{ 'active' if page == key else '' }}" title="{{ label }}"{% if page == key %} aria-current="page"{% endif %}>{% if key == 'status' %}<span class="relative flex shrink-0">{{ icon(ic, 'h-4 w-4') }}{% if health %}<span class="health-dot-mini dot absolute -right-1 -top-1 hidden h-1.5 w-1.5 {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}"></span>{% endif %}</span><span class="side-label">{{ label }}</span>{% if health %}<span class="side-label ml-auto dot {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}" title="{{ health.verdict }}"></span>{% endif %}{% else %}{{ icon(ic, 'h-4 w-4 shrink-0') }}<span class="side-label">{{ label }}</span>{% endif %}</a>
       {% endfor %}
     </nav>
-    <div class="shrink-0 border-t p-2"><div class="flex items-center gap-3 rounded-md px-2 py-1.5" title="{{ user }}"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase">{{ user[:2] }}</span><div class="side-label min-w-0"><div class="truncate text-sm font-medium">{{ user.split('@')[0] }}</div><div class="truncate text-xs text-muted-foreground">{{ user }}</div></div></div></div>
+    <div class="shrink-0 border-t p-2">{{ theme_toggle('side-link w-full') }}<div class="flex items-center gap-3 rounded-md px-2 py-1.5" title="{{ user }}"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase">{{ user[:2] }}</span><div class="side-label min-w-0"><div class="truncate text-sm font-medium">{{ user.split('@')[0] }}</div><div class="truncate text-xs text-muted-foreground">{{ user }}</div></div></div></div>
   </aside>
   <div class="content flex min-w-0 flex-1 flex-col">
     <header class="sticky top-0 z-10 flex h-14 items-center gap-3 border-b bg-background px-4 md:hidden">
-      <a href="{{ base }}/meetings" class="flex items-center gap-2 text-sm font-semibold"><span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-white"></span></span>Meeting recorder</a>
-      <span class="ml-auto flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase" title="{{ user }}">{{ user[:2] }}</span>
+      <a href="{{ base }}/meetings" class="flex items-center gap-2 text-sm font-semibold"><span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-primary-foreground"></span></span>Meeting recorder</a>
+      {{ theme_toggle('ml-auto flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground', false) }}
+      <span class="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase" title="{{ user }}">{{ user[:2] }}</span>
     </header>
     <nav class="tabbar md:hidden" aria-label="Main">{% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="{{ 'active' if page == key else '' }}"{% if page == key %} aria-current="page"{% endif %}>{{ icon(ic, 'h-5 w-5') }}<span>{{ label }}</span></a>{% endfor %}</nav>
     <main class="flex-1 px-4 py-6 sm:px-8 sm:py-8">
