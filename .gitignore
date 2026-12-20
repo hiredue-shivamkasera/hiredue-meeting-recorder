@@ -10,5 +10,6 @@ __pycache__/
 .impeccable/ref/
 .impeccable/serve.out
 .impeccable/answer.out
-.impeccable/review/
+.impeccable/review/*
+!.impeccable/review/v2/
 .impeccable/detect.json

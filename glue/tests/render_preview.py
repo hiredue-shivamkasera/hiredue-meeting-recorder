@@ -1,43 +1,63 @@
-"""Renders the dashboard and status pages with realistic fake data into .impeccable/review/*.html so they can be screenshotted without the VM. Not a test."""
+"""Renders every page with realistic fake data into .impeccable/review/*.html so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
+import shutil
+import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-os.environ.update({"DB_PATH": "/tmp/preview.sqlite3", "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com"})
-if os.path.exists("/tmp/preview.sqlite3"):
-    os.remove("/tmp/preview.sqlite3")
+DB = "/tmp/preview.sqlite3"
+os.environ.update({"DB_PATH": DB, "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com"})
+if os.path.exists(DB):
+    os.remove(DB)
 from fastapi.testclient import TestClient  # noqa: E402
 
 from recorder_glue import app as app_mod  # noqa: E402
+from recorder_glue import status as status_mod  # noqa: E402
 from recorder_glue.config import Settings  # noqa: E402
 from recorder_glue.folders import FolderStore  # noqa: E402
 from recorder_glue.jobs import JobStore  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
 IST = timezone(timedelta(hours=5, minutes=30))
+TODAY = NOW.astimezone(IST).date()
+MONDAY = TODAY - timedelta(days=TODAY.weekday())
+
+TEAM = {"shivam": "shivam.kasera@hiredue.com", "sanglap": "sanglap.kundu@hiredue.com", "trisha": "trisha.mukherjee@hiredue.com", "rishabh": "rishabh.bagaria@hiredue.com", "mazhar": "mazhar.hossain@hiredue.com"}
+NAMES = {"shivam": "Shivam Kasera", "sanglap": "Sanglap Kundu", "trisha": "Trisha Mukherjee", "rishabh": "Rishabh Bagaria", "mazhar": "Mazhar Hossain"}
 
 
-def ev(key, name, start, people, bots=(), url="https://meet.google.com/abc-defg-hij", recorder=True):
-    att = [{"email": p} for p in people] + ([{"email": "recorder@hiredue.com"}] if recorder else [])
-    return {"id": "evt_" + key, "platform_uuid": key, "name": name, "start_time": start.isoformat(), "end_time": (start + timedelta(minutes=45)).isoformat(), "meeting_url": url, "attendees": att, "bots": [{"state": s} for s in bots], "raw": {"organizer": {"email": people[0]}, "attendees": att, "htmlLink": "https://calendar.google.com/x"}}
+def at(day_offset_from_monday, hh, mm=0):
+    """An IST time in the current week (negative offsets reach back into earlier weeks)."""
+    d = MONDAY + timedelta(days=day_offset_from_monday)
+    return datetime(d.year, d.month, d.day, hh, mm, tzinfo=IST)
+
+
+def ev(key, name, start, people, bots=(), url="https://meet.google.com/abc-defg-hij", series="", minutes=45):
+    att = [{"email": p} for p in people] + [{"email": "recorder@hiredue.com"}]
+    return {"id": "evt_" + key, "platform_uuid": key, "name": name, "start_time": start.isoformat(), "end_time": (start + timedelta(minutes=minutes)).isoformat(), "meeting_url": url, "attendees": att, "bots": [{"state": s} for s in bots], "raw": {"organizer": {"email": people[0]}, "attendees": att, "htmlLink": "https://calendar.google.com/x", **({"recurringEventId": series} if series else {})}}
 
 
 class FakeAttendee:
     def calendar_events(self, cal):
-        yield ev("g1", "Weekly product sync", NOW + timedelta(hours=2), ["shivam.kasera@hiredue.com", "sanglap.kundu@hiredue.com", "trisha.m@hiredue.com"], ["scheduled"])
-        yield ev("g2", "Candidate debrief: backend role", NOW + timedelta(hours=5), ["shivam.kasera@hiredue.com", "rishabh.bagaria@hiredue.com"], ["scheduled"])
-        yield ev("g3", "Investor intro call", NOW + timedelta(days=1, hours=3), ["shivam.kasera@hiredue.com", "partner@fundexample.com"], [])
-        yield ev("g4", "1:1 with Mazhar", NOW + timedelta(days=2), ["shivam.kasera@hiredue.com", "mazhar.hossain@hiredue.com"], [], url="")
-        yield ev("g5", "Design review", NOW + timedelta(days=3, hours=1), ["shivam.kasera@hiredue.com", "trisha.m@hiredue.com"], ["scheduled"])
+        team3 = [TEAM["shivam"], TEAM["sanglap"], TEAM["trisha"]]
+        for i in range(7, 12):  # next week's GTM standups, Monday to Friday
+            yield ev(f"gtm{i}", "GTM standup", at(i, 10), [TEAM["sanglap"], TEAM["shivam"], TEAM["rishabh"]], ["scheduled"] if i == 7 else [], series="s_gtm", minutes=15)
+        for i in (7, 14, 21):
+            yield ev(f"prod{i}", "Weekly product sync", at(i, 11, 30), team3, ["scheduled"] if i == 7 else [], series="s_prod", minutes=60)
+        yield ev("int2", "Candidate interview: Arjun Mehta, backend SDE-2", at(8, 15), [TEAM["rishabh"], TEAM["shivam"], "arjun.mehta@gmail.com"], [])
+        yield ev("nw", "Partnership intro: Northwind Labs", at(8, 17), ["priya@northwindlabs.io", "dev@northwindlabs.io"], [])
+        yield ev("mz", "1:1 with Mazhar", at(9, 12), [TEAM["shivam"], TEAM["mazhar"]], [], url="")
+        yield ev("ats", "Vendor demo: ATS integration", at(1, 12), [TEAM["shivam"], "sales@greenhouse-partner.com"], ["ended"])
+        yield ev("fin", "Monthly finance review", at(3, 19), [TEAM["shivam"], TEAM["sanglap"]], [])
 
     def active_bots(self):
-        return [{"id": "bot_live", "state": "joined_recording", "metadata": {"title": "GTM standup"}, "meeting_url": "https://meet.google.com/zzz-zzzz-zzz"}]
+        return []
 
 
 class Worker:
     def __init__(self):
-        self.jobs = JobStore("/tmp/preview.sqlite3")
+        self.jobs = JobStore(DB)
         self.attendee = FakeAttendee()
 
     def enqueue(self, *a):
@@ -48,27 +68,147 @@ app = app_mod.app
 app.state.settings = Settings.from_env()
 w = Worker()
 app.state.worker = w
-app.state.folders = FolderStore("/tmp/preview.sqlite3")
-rows = [("b1", "Recorder test T3", "2026-10-16", 2.5, "done"), ("b2", "Recorder test T2", "2026-10-16", 4, "done"), ("b3", "Recorder test T1", "2026-10-16", 6, "done"), ("b4", "Hiring pipeline review", "2026-10-15", 30, "failed"), ("b5", "Campus ambassador kickoff", "2026-10-14", 50, "done")]
-for bot, title, date, hours, status in rows:
-    w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded" if status == "done" else None, shared=[], notes_md="## Summary\n- x")
-    w.jobs.mark(bot, status, error="RuntimeError: YouTube refused video (uploadStatus rejected)" if status == "failed" else None)
-    import sqlite3
-    c = sqlite3.connect("/tmp/preview.sqlite3"); c.execute("UPDATE jobs SET updated_at=? WHERE bot_id=?", ((NOW - timedelta(hours=hours)).isoformat(), bot)); c.commit(); c.close()
-from recorder_glue import status as status_mod  # noqa: E402
+app.state.folders = fs = FolderStore(DB)
+
+PROD_NOTES = """## Summary
+- Onboarding drop-off is at the resume upload step: 41% of new users leave there, up from 33% two weeks ago.
+- The LinkedIn Apply rename broke detection for about a third of accounts; the fix is in review and ships Tuesday.
+- Campus ambassador sign-ups crossed 120; JU and IIT Kharagpur bring the most.
+
+## Decisions
+- Move resume upload after the first job match, so people see value before the hardest step.
+- Freeze new portal connectors until the LinkedIn fix is out.
+
+## Action items
+- Trisha Mukherjee: mock the new onboarding order in Figma, by Wednesday.
+- Sanglap Kundu: ship the LinkedIn Apply detection fix and watch error rates for 48 hours.
+- Shivam Kasera: write to the 14 users who dropped at upload this week.
+
+## Open questions
+- Do we keep the resume score on the first screen or move it to the dashboard?"""
+
+PROD_TRANSCRIPT = [
+    ("00:00:04", "Shivam Kasera", "Okay, sab aa gaye? Let's start, aaj teen cheezein hain: onboarding, LinkedIn fix, aur campus."),
+    ("00:00:15", "Shivam Kasera", "Trisha, onboarding numbers se shuru karo."),
+    ("00:00:21", "Trisha Mukherjee", "Haan. So resume upload step pe 41% log drop ho rahe hain. Two weeks ago it was 33."),
+    ("00:00:34", "Trisha Mukherjee", "Mujhe lagta hai log value dekhne se pehle hi sabse mushkil step pe atak jaate hain."),
+    ("00:00:46", "Sanglap Kundu", "Is it the upload itself failing, ya log choose karke chhod dete hain?"),
+    ("00:00:55", "Trisha Mukherjee", "Mostly choice. Error rate is under 2%. Bas log page pe aate hain aur tab band kar dete hain."),
+    ("00:01:09", "Shivam Kasera", "Toh kya hum first job match pehle dikha dein, aur upload uske baad maangein?"),
+    ("00:01:18", "Trisha Mukherjee", "Yes, that's what I wanted to propose. Main Wednesday tak Figma mein mock bana deti hoon."),
+    ("00:01:31", "Rishabh Bagaria", "Ek concern: bina resume ke match quality kaafi weak hogi. We only have the LinkedIn headline."),
+    ("00:01:44", "Trisha Mukherjee", "True, but even a rough match is better than a blank screen. Hum label kar sakte hain 'improves after upload'."),
+    ("00:01:58", "Shivam Kasera", "Theek hai, decision: upload ko first match ke baad le jaate hain. Trisha owns the mock."),
+    ("00:02:12", "Shivam Kasera", "Sanglap, LinkedIn wala kya scene hai?"),
+    ("00:02:17", "Sanglap Kundu", "So LinkedIn ne Easy Apply ka naam badal ke LinkedIn Apply kar diya hai, but per-account rollout hai."),
+    ("00:02:29", "Sanglap Kundu", "Roughly ek-tihai accounts pe hamara detector button dhoondh hi nahi pa raha. Applications silently skip ho rahi hain."),
+    ("00:02:43", "Rishabh Bagaria", "Silently? Matlab user ko pata bhi nahi chal raha?"),
+    ("00:02:49", "Sanglap Kundu", "Haan, that's the bad part. Fix is in review: dono labels match karta hai, aur miss hone pe telemetry event bhejta hai."),
+    ("00:03:04", "Shivam Kasera", "Kab tak ship hoga?"),
+    ("00:03:07", "Sanglap Kundu", "Tuesday. Uske baad 48 hours error rates dekhunga Grafana pe."),
+    ("00:03:16", "Shivam Kasera", "Good. Tab tak koi naya portal connector nahi, let's freeze that."),
+    ("00:03:24", "Rishabh Bagaria", "Instahyre phase two bhi ruk jaayega phir?"),
+    ("00:03:29", "Shivam Kasera", "Haan, ek hafte ki baat hai. Pehle jo users already use kar rahe hain unka flow theek karo."),
+    ("00:03:41", "Shivam Kasera", "Last: campus. Rishabh?"),
+    ("00:03:44", "Rishabh Bagaria", "120 sign-ups cross ho gaye. JU aur IIT Kharagpur se sabse zyada aa rahe hain."),
+    ("00:03:56", "Rishabh Bagaria", "Coupon redemptions abhi kam hain though, around 18%."),
+    ("00:04:05", "Trisha Mukherjee", "Kya ambassadors ko pata hai ki coupon kaise share karna hai? Shayad ek short video bana dein."),
+    ("00:04:15", "Shivam Kasera", "Accha idea. Open question rakhte hain, next week dekhenge."),
+    ("00:04:24", "Shivam Kasera", "Ek aur cheez, resume score first screen pe rakhein ya dashboard pe?"),
+    ("00:04:33", "Trisha Mukherjee", "I'd say dashboard. First screen already crowded hai."),
+    ("00:04:40", "Sanglap Kundu", "Mujhe first screen better lagta hai, it's the hook."),
+    ("00:04:47", "Shivam Kasera", "Okay, isko open chhodte hain. Main un 14 users ko likhta hoon jo upload pe drop hue, unse seedha poochte hain."),
+    ("00:05:02", "Shivam Kasera", "That's it, thanks everyone."),
+]
+
+INTERVIEW_TRANSCRIPT = [
+    ("00:00:06", "Rishabh Bagaria", "Hi Priya, thanks for making time. Shall we start with a quick intro?"),
+    ("00:00:12", "Priya Nair", "Sure. I'm a backend engineer at a fintech in Bengaluru, mostly Go and Postgres, payments reconciliation."),
+    ("00:00:27", "Rishabh Bagaria", "Nice. Aaj hum ek system design problem karenge: a job-application queue that survives a laptop going to sleep."),
+    ("00:00:41", "Priya Nair", "Okay, so the client is a desktop app? Then I'd persist the queue locally first, SQLite probably."),
+]
+
+INTERVIEW_NOTES = """## Summary
+- Priya designed a local-first application queue with SQLite, idempotency keys and a server-side dedupe table.
+- Strong on failure modes; asked good questions about rate limits per portal.
+
+## Decisions
+- Move Priya to the founder round.
+
+## Action items
+- Rishabh Bagaria: send the feedback form to Shivam by Thursday.
+
+## Open questions
+- (none)"""
+
+
+def job(bot, title, start, minutes, people, attended, series="", status="done", notes=None, transcript=None, **extra):
+    st = {
+        "meta": {"title": title, "date": start.date().isoformat(), "month": start.strftime("%Y-%m"), "start_time": start.astimezone(timezone.utc).isoformat(), "meeting_url": "https://meet.google.com/abc-defg-hij"},
+        "event": {"people": [{"email": TEAM.get(p, p), "name": NAMES.get(p, p)} for p in people], "calendar_link": "https://calendar.google.com/x"},
+        "attended": [NAMES.get(a, a) for a in attended],
+        "duration_s": minutes * 60 + 17,
+        "blob_name": f"{bot}-rec.mp4",
+        "series_id": series,
+        "notes_md": notes if notes is not None else "## Summary\n- Walked through this week's numbers and agreed next steps.\n\n## Action items\n- Unassigned: share the deck in #general.",
+        "transcript_lines": [f"[{t}] {n}: {x}" for t, n, x in (transcript or PROD_TRANSCRIPT[:6])],
+        **extra,
+    }
+    w.jobs.seed(bot, **st)
+    w.jobs.mark(bot, status, error="RuntimeError: transcription timed out after 30 minutes waiting for Attendee" if status == "failed" else None)
+    end = (start + timedelta(minutes=minutes + 4)).astimezone(timezone.utc).isoformat()
+    c = sqlite3.connect(DB)
+    c.execute("UPDATE jobs SET updated_at=?, created_at=? WHERE bot_id=?", (end, end, bot))
+    c.commit()
+    c.close()
+
+
+everyone = ["shivam", "sanglap", "trisha", "rishabh"]
+for i, d in enumerate((-14, -7, 0)):
+    job(f"prod{i}", "Weekly product sync", at(d, 11, 30), 52 - i * 3, ["shivam", "sanglap", "trisha"], ["shivam", "trisha", "sanglap", "rishabh"] if i == 2 else ["shivam", "trisha", "sanglap"], series="s_prod", notes=PROD_NOTES if i == 2 else None, transcript=PROD_TRANSCRIPT if i == 2 else None)
+for d in range(0, 5):
+    if TODAY >= (MONDAY + timedelta(days=d)):
+        job(f"gtm{d}", "GTM standup", at(d, 10), 14 + d, ["sanglap", "shivam", "rishabh"], ["sanglap", "shivam", "rishabh"], series="s_gtm")
+job("int1", "Candidate interview: Priya Nair, backend SDE-2", at(2, 15), 55, ["rishabh", "shivam", "priya.nair@gmail.com"], ["rishabh", "Priya Nair"], notes=INTERVIEW_NOTES, transcript=INTERVIEW_TRANSCRIPT)
+w.jobs.set_action("int1", "youtube", status="running", error=None, by=TEAM["rishabh"], at=NOW.isoformat())
+w.jobs.set_action("int1", "drive_share", status="failed", error="HttpError 403: The domain policy does not allow sharing files with anyone who has the link.", by=TEAM["rishabh"], at=NOW.isoformat())
+job("int0", "Candidate interview: Kavya Iyer, backend SDE-2", at(-5, 16), 48, ["rishabh", "shivam", "kavya.iyer@outlook.com"], ["rishabh", "shivam", "Kavya Iyer"])
+job("acme", "Acme Corp: pilot kickoff", at(3, 16, 30), 42, ["shivam", "sanglap", "rahul@acmecorp.in"], ["shivam", "sanglap", "Rahul Verma"], video_id="qz2N8IBflaU", video_confirmed="succeeded", doc={"link": "https://docs.google.com/document/d/1x", "id": "1x"}, drive_file={"link": "https://drive.google.com/file/d/1AbCdEfGhIjKlMnOp/view", "public": True}, actions={"youtube": {"status": "done"}, "doc": {"status": "done"}, "drive_share": {"status": "done"}}, emailed_text={"to": ["a", "b", "c"], "at": NOW.isoformat(), "by": TEAM["shivam"]})
+job("camp", "Campus ambassador onboarding", at(4, 18), 65, ["rishabh", "shivam"], ["rishabh", "shivam", "Ananya Das", "Rohit Sen", "Meera Pillai"])
+job("inv", "Investor update: Sailboard", at(-3, 17), 38, ["shivam", "sanglap", "partner@sailboard.vc"], ["shivam", "sanglap", "Neha Kapoor"], blob_name=None)
+job("hpr", "Hiring pipeline review", at(4, 12), 31, everyone, ["shivam", "rishabh", "trisha"], status="failed", notes="", transcript=[])
+job("dsr", "Design review: onboarding flow", at(5, 14), 47, ["trisha", "shivam"], ["trisha", "shivam"], status="transcribing", notes="", transcript=[])
+w.jobs.add_viewer("acme", TEAM["mazhar"], TEAM["shivam"])
+
+hiring = fs.create("Hiring", None, TEAM["rishabh"])
+backend = fs.create("Backend SDE-2", hiring["id"], TEAM["rishabh"])
+finals = fs.create("Final rounds", backend["id"], TEAM["rishabh"])
+campus = fs.create("Campus", hiring["id"], TEAM["rishabh"])
+sales = fs.create("Sales", None, TEAM["sanglap"])
+acme = fs.create("Acme Corp", sales["id"], TEAM["sanglap"])
+product = fs.create("Product", None, TEAM["shivam"])
+roadmap = fs.create("Roadmap 2027", product["id"], TEAM["shivam"])
+for bot, folder in (("int1", finals), ("int0", backend), ("camp", campus), ("acme", acme), ("prod0", product), ("prod1", product), ("prod2", product)):
+    fs.assign(bot, folder["id"])
 
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
-    "calendar": status_mod.check_calendar({"state": "connected", "last_successful_sync_at": "2026-10-16T13:33:44+05:30"}), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["16 Oct 19:30 Weekly product sync: bot scheduled", "16 Oct 22:30 Candidate debrief: bot scheduled"]),
+    "calendar": status_mod.check_calendar({"state": "connected", "last_successful_sync_at": NOW.isoformat()}), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["Mon 10:00 GTM standup: bot scheduled", "Mon 11:30 Weekly product sync: bot scheduled"]),
     "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("gpt-4o-mini-transcribe and deepseek-v4-flash available"),
-    "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: Recorder test T3", "failed: Hiring pipeline review (RuntimeError: YouTube refused)"]), "recording_now": status_mod.ok("1 bot(s) in a call", rows=["GTM standup: joined recording"])}
+    "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: GTM standup", "failed: Hiring pipeline review (transcription timed out)"]), "recording_now": status_mod.ok("0 bot(s) in a call", rows=[])}
 checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant: Token has been expired or revoked."))
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
-os.makedirs(".impeccable/review", exist_ok=True)
-import shutil  # noqa: E402
 
-shutil.copy("glue/recorder_glue/static/app.css", ".impeccable/review/app.css")
+OUT = ".impeccable/review"
+os.makedirs(OUT, exist_ok=True)
+for name in ("app.css", "app.js"):
+    shutil.copy(f"glue/recorder_glue/static/{name}", f"{OUT}/{name}")
+# The real player streams from Blob behind Cloudflare Access; the preview shows a still frame shaped like Meet's speaker view instead.
+with open(f"{OUT}/poster.svg", "w") as f:
+    f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720"><rect width="1280" height="720" fill="#202124"/><rect x="40" y="40" width="960" height="640" rx="12" fill="#3c4043"/><circle cx="520" cy="330" r="96" fill="#5f6368"/><text x="520" y="362" font-family="Inter,Arial" font-size="88" font-weight="500" fill="#e8eaed" text-anchor="middle">TM</text><text x="64" y="600" font-family="Inter,Arial" font-size="26" fill="#e8eaed">Trisha Mukherjee</text>'
+            + "".join(f'<rect x="1020" y="{40 + i * 216}" width="220" height="200" rx="10" fill="#3c4043"/><circle cx="1130" cy="{125 + i * 216}" r="40" fill="#5f6368"/><text x="1130" y="{139 + i * 216}" font-family="Inter,Arial" font-size="36" fill="#e8eaed" text-anchor="middle">{n}</text>' for i, n in enumerate(("SK", "SG", "RB")))
+            + "</svg>")
 _orig_render = app_mod._render
 
 
@@ -78,11 +218,19 @@ def _preview_render(request, name, **ctx):
 
 
 app_mod._render = _preview_render
-for name, h in (("dashboard", health_ok), ("dashboard-notready", health_bad), ("status", health_ok), ("status-notready", health_bad), ("meetings", health_ok), ("meetings-filtered", health_ok)):
-    app_mod._health = lambda request, h=h: h
-    path = {"status": "/status", "status-notready": "/status", "meetings": "/meetings", "meetings-filtered": "/meetings?status=failed&days=30"}.get(name, "/")
-    r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": "shivam.kasera@hiredue.com", "Accept": "text/html"})
+folder_of = {"backend": backend["id"], "empty": roadmap["id"]}
+pages = {
+    "dashboard": ("/", health_ok), "dashboard-notready": ("/", health_bad), "status": ("/status", health_ok), "status-notready": ("/status", health_bad),
+    "meetings": ("/meetings", health_ok), "meetings-filtered": ("/meetings?status=failed&days=30", health_ok),
+    "recordings": ("/recordings", None), "recordings-folder": (f"/recordings?folder={folder_of['backend']}", None), "recordings-empty": (f"/recordings?folder={folder_of['empty']}", None),
+    "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/inv", None), "watch-failed": ("/r/hpr", None),
+    "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
+}
+for name, (path, h) in pages.items():
+    app_mod._health = lambda request, h=h or health_ok: h
+    r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"], "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
+    html = r.text.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
     # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
-    open(f".impeccable/review/{name}.html", "w").write(r.text.replace("</head>", "<style>header{position:static!important}aside.sidebar{position:static!important;height:auto!important}</style></head>", 1))
-    print("wrote", f".impeccable/review/{name}.html", len(r.text), "bytes")
+    open(f"{OUT}/{name}.html", "w").write(html.replace("</head>", "<style>header{position:static!important}body>div.flex{position:relative}aside.sidebar{position:absolute!important;top:0;bottom:0;height:auto!important}.content{position:relative}.tabbar{position:absolute!important}</style></head>", 1))
+    print("wrote", f"{OUT}/{name}.html", len(r.text), "bytes")

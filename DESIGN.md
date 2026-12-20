@@ -335,6 +335,17 @@ Three radii. Cards, alerts and the "Record this meeting" row inside the form are
 ### Alert
 - **Style:** white, 1px border, 8px radius, 12px 16px padding, 14px text, a 16px icon with a 12px gap. Default tone uses the zinc hairline and a check-circle icon; `alert-bad` uses a red-200 border, red-700 text and an alert-circle icon. Used for the flash message after a POST, 24px above the page content.
 
+### Library, watch page and calendar (v2)
+- **Navigation:** five sidebar links (Dashboard, Recordings, Calendar, Meetings, Health). Below 768px they move to a fixed bottom tab bar with a 20px icon over an 11px label, because five text links do not fit a 390px top bar.
+- **Folder tree:** a card holding 14px tree links (16px folder icon, name, count on the right in 12px muted). Each level indents 14px. The pencil that opens "Edit folder" replaces the count on hover and on the selected folder. Below 1024px the tree becomes a folder `<select>` above the list.
+- **Menus and dialogs:** row menus are `<details>` popovers; dialogs are `<dialog>` opened from `#id` links, so both work without JavaScript. Floating layers are the one place a larger shadow is allowed: menus take shadcn's popover shadow (`shadow-md`), dialogs and the Access side sheet `shadow-lg`, over a zinc-950 backdrop at 40%.
+- **Player:** a 16:9 zinc-950 frame with an 8px radius; empty states sit inside the frame in zinc-100/zinc-400 text so a missing video reads as "this is where the video would be".
+- **Action bar:** one card under the title. Download is the only filled button. Running actions are disabled outline buttons with a spinner (motion-safe only); failed actions turn into a destructive-outline "Try again" button with the error in a red-50 line below.
+- **Transcript:** a two-column list (60px timestamp, text). The speaker name prints once per turn in 12px semibold. The line being spoken gets the muted fill.
+- **Up next:** 128 by 72px zinc-900 thumbnails with the length in an 11px badge, YouTube-style, grouped under 12px muted labels ("Earlier in this series", "In <folder>", "Recent").
+- **Calendar blocks:** recorded is ink (zinc-900 on white text) because it is the clickable thing; scheduled is a dashed zinc-400 outline; missed is amber-50 with amber-900 text, the "a person should look" tone. The week grid's now-line is red-500, Google Calendar's convention; it is a clock, not a status, and is the one red element that does not mean "failed".
+- **Micro text:** 11px is used only for tab-bar labels, chips, the hour gutter and thumbnail length badges.
+
 ## Do's and Don'ts
 
 ### Do:
