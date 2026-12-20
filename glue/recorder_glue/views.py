@@ -1,0 +1,168 @@
+"""Shapes stored recordings and calendar blocks into what the library, watch and calendar pages draw: transcript rows, notes HTML, the Up next list, folder pickers, week and month grids. Pure functions; no I/O and no access checks (callers pass rows the viewer may already see)."""
+from __future__ import annotations
+
+import html
+import re
+from datetime import date, datetime, timedelta
+from typing import Any
+
+import markdown
+from markupsafe import Markup
+
+from .pipeline import plain_bullets
+
+LINE_RE = re.compile(r"^\[(\d+):(\d\d):(\d\d)\]\s*([^:]{1,80}?):\s?(.*)$")
+
+
+def transcript_rows(lines: list[str]) -> list[dict[str, Any]]:
+    """Parses '[hh:mm:ss] Name: text' lines. 'first' marks a change of speaker so the page prints the name once per turn. A line in any other shape is kept as text with no timestamp."""
+    rows: list[dict[str, Any]] = []
+    last = None
+    for line in lines:
+        m = LINE_RE.match(line.strip())
+        if not m:
+            rows.append({"t": None, "stamp": "", "speaker": "", "text": line.strip(), "first": False})
+            continue
+        h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        speaker = m.group(4).strip()
+        rows.append({"t": h * 3600 + mi * 60 + s, "stamp": f"{h}:{mi:02d}:{s:02d}" if h else f"{mi}:{s:02d}", "speaker": speaker, "text": m.group(5).strip(), "first": speaker != last})
+        last = speaker
+    return rows
+
+
+def notes_html(notes_md: str) -> Markup:
+    """The notes as HTML. The model writes them, so any HTML it emits is escaped first and shows as text."""
+    return Markup(markdown.markdown(html.escape(plain_bullets(notes_md or ""), quote=False)))
+
+
+def duration_label(seconds: Any) -> str:
+    """'1 h 05 min', '42 min', '' when unknown."""
+    if not seconds:
+        return ""
+    m = round(float(seconds) / 60)
+    if m < 1:
+        return "under 1 min"
+    return f"{m // 60} h {m % 60:02d} min" if m >= 60 else f"{m} min"
+
+
+def clock_label(seconds: Any) -> str:
+    """'1:05:00' or '42:10', the shape a video player prints, for thumbnail badges."""
+    if not seconds:
+        return ""
+    s = int(seconds)
+    return f"{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def up_next(current: str, series_id: str, folder_id: int | None, rows: list[dict[str, Any]], filed: dict[str, int], limit: int = 8) -> list[dict[str, Any]]:
+    """Recordings to show beside the player: the same series first, then the same folder, then the newest. rows are recorded_meetings rows, newest first; filed maps bot_id to folder id. Each row gains 'reason'."""
+    out: list[dict[str, Any]] = []
+    seen = {current}
+    for reason, keep in (("series", lambda r: bool(series_id) and r.get("series_id") == series_id), ("folder", lambda r: folder_id is not None and filed.get(r["bot_id"]) == folder_id), ("recent", lambda r: True)):
+        for r in rows:
+            if len(out) >= limit:
+                return out
+            if r["bot_id"] not in seen and keep(r):
+                out.append({**r, "reason": reason})
+                seen.add(r["bot_id"])
+    return out
+
+
+def folder_options(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tree flattened depth-first for a <select>: each folder with its 'path' ('Sales / Acme'), 'depth' and 'below' (its own id plus every descendant's, so a move picker can leave them out)."""
+    out: list[dict[str, Any]] = []
+
+    def walk(nodes: list[dict[str, Any]], prefix: str, depth: int) -> set[int]:
+        ids: set[int] = set()
+        for n in nodes:
+            entry = {"id": n["id"], "name": n["name"], "path": prefix + n["name"], "depth": depth, "count": n.get("count", 0), "parent_id": n.get("parent_id"), "children": len(n.get("children") or [])}
+            out.append(entry)
+            below = {n["id"]} | walk(n.get("children") or [], entry["path"] + " / ", depth + 1)
+            entry["below"] = below
+            ids |= below
+        return ids
+
+    walk(tree, "", 0)
+    return out
+
+
+def folder_trail(options: list[dict[str, Any]], folder_id: int | None) -> list[dict[str, Any]]:
+    """The folders from the top level down to folder_id, for a breadcrumb."""
+    by_id = {o["id"]: o for o in options}
+    trail = []
+    cursor = by_id.get(folder_id) if folder_id is not None else None
+    while cursor:
+        trail.insert(0, cursor)
+        cursor = by_id.get(cursor["parent_id"])
+    return trail
+
+
+def _parse(iso: str) -> datetime:
+    return datetime.fromisoformat(iso)
+
+
+def _lanes(blocks: list[dict[str, Any]]) -> None:
+    """Side-by-side columns for overlapping blocks in one day, the way Google Calendar splits a slot: each block gets 'lane' and 'lanes' (columns in its cluster)."""
+    cluster: list[dict[str, Any]] = []
+    cluster_end = None
+    lane_ends: list[datetime] = []
+
+    def close() -> None:
+        for b in cluster:
+            b["lanes"] = len(lane_ends)
+
+    for b in sorted(blocks, key=lambda x: (x["start"], x["end"])):
+        s, e = _parse(b["start"]), _parse(b["end"])
+        if cluster_end is not None and s >= cluster_end:
+            close()
+            cluster, lane_ends, cluster_end = [], [], None
+        for i, end in enumerate(lane_ends):
+            if end <= s:
+                b["lane"], lane_ends[i] = i, e
+                break
+        else:
+            b["lane"] = len(lane_ends)
+            lane_ends.append(e)
+        cluster.append(b)
+        cluster_end = max(cluster_end, e) if cluster_end else e
+    close()
+
+
+def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px: int = 48) -> dict[str, Any]:
+    """Seven day columns from monday with each block's pixel 'top' and 'height' on an hour grid. The grid spans 08:00 to 20:00 and grows to fit earlier or later blocks. 'now_top' is set when today is in the week."""
+    days = [monday + timedelta(days=i) for i in range(7)]
+    first, last = 8, 20
+    for it in items:
+        s, e = _parse(it["start"]), _parse(it["end"])
+        first = min(first, s.hour)
+        last = max(last, min(24, e.hour + (1 if e.minute or e.date() > s.date() else 0)))
+    cols = []
+    for d in days:
+        blocks = []
+        for it in items:
+            s, e = _parse(it["start"]), _parse(it["end"])
+            if s.date() != d:
+                continue
+            e = min(e, datetime.combine(d, datetime.min.time(), s.tzinfo) + timedelta(days=1))
+            minutes = (s.hour - first) * 60 + s.minute
+            length = max(20, (e - s).total_seconds() / 60)
+            blocks.append({**it, "top": round(minutes * hour_px / 60), "height": round(length * hour_px / 60) - 2, "time": s.strftime("%H:%M"), "end_time": e.strftime("%H:%M")})
+        _lanes(blocks)
+        cols.append({"date": d, "iso": d.isoformat(), "dow": d.strftime("%a"), "day": d.day, "today": d == now.date(), "blocks": blocks})
+    today_in = now.date() in days and first <= now.hour < last
+    return {"days": cols, "hours": list(range(first, last)), "first": first, "hour_px": hour_px, "height": (last - first) * hour_px, "now_top": round(((now.hour - first) * 60 + now.minute) * hour_px / 60) if today_in else None, "now_col": days.index(now.date()) if now.date() in days else None}
+
+
+def month_grid(items: list[dict[str, Any]], month: date, today: date, per_day: int = 3) -> list[list[dict[str, Any]]]:
+    """Weeks (Monday first) covering the month; each day lists up to per_day blocks and 'more' for the rest."""
+    start = month.replace(day=1)
+    start -= timedelta(days=start.weekday())
+    nxt = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    weeks = []
+    d = start
+    while d < nxt or d.weekday() != 0:
+        if d.weekday() == 0:
+            weeks.append([])
+        mine = [{**it, "time": _parse(it["start"]).strftime("%H:%M")} for it in items if _parse(it["start"]).date() == d]
+        weeks[-1].append({"date": d, "iso": d.isoformat(), "day": d.day, "in_month": d.month == month.month, "today": d == today, "items": mine[:per_day], "more": max(0, len(mine) - per_day)})
+        d += timedelta(days=1)
+    return weeks
