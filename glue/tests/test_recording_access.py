@@ -58,3 +58,9 @@ def test_adding_rejects_something_that_is_not_an_email(acc):
 def test_pure_check_uses_explicit_grants():
     assert can_view_recording("c@hiredue.com", STATE, {"c@hiredue.com"}, ADMINS, "hiredue.com")
     assert not can_view_recording("guest@example.com", STATE, set(), ADMINS, "hiredue.com")
+
+
+def test_access_panel_only_takes_hiredue_addresses(acc):
+    # The site sits behind a HireDue-only sign-in, so an outside address on the panel could never open the recording and would only mislead whoever added it.
+    with pytest.raises(ValueError, match="hiredue.com"):
+        acc.add("bot_1", "friend@gmail.com", by="a@hiredue.com")

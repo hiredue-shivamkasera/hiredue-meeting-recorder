@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from recorder_glue import app as app_mod  # noqa: E402
 from recorder_glue.config import Settings  # noqa: E402
+from recorder_glue.folders import FolderStore  # noqa: E402
 from recorder_glue.jobs import JobStore  # noqa: E402
 
 NOW = datetime.now(timezone.utc)
@@ -47,6 +48,7 @@ app = app_mod.app
 app.state.settings = Settings.from_env()
 w = Worker()
 app.state.worker = w
+app.state.folders = FolderStore("/tmp/preview.sqlite3")
 rows = [("b1", "Recorder test T3", "2026-10-16", 2.5, "done"), ("b2", "Recorder test T2", "2026-10-16", 4, "done"), ("b3", "Recorder test T1", "2026-10-16", 6, "done"), ("b4", "Hiring pipeline review", "2026-10-15", 30, "failed"), ("b5", "Campus ambassador kickoff", "2026-10-14", 50, "done")]
 for bot, title, date, hours, status in rows:
     w.jobs.seed(bot, meta={"title": title, "date": date, "month": date[:7]}, event={"people": [{"email": "shivam.kasera@hiredue.com", "name": "Shivam Kasera"}, {"email": "sanglap.kundu@hiredue.com", "name": "Sanglap Kundu"}]}, attended=["Shivam Kasera", "Sanglap Kundu"], video_id="qz2N8IBflaU", doc={"link": "https://docs.google.com/document/d/x"}, video_confirmed="succeeded" if status == "done" else None, shared=[], notes_md="## Summary\n- x")

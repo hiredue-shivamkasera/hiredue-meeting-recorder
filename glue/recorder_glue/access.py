@@ -108,6 +108,9 @@ class RecordingAccess:
         email = (email or "").strip().lower()
         if not EMAIL_RE.match(email):
             raise ValueError(f"'{email}' is not an email address")
+        if not email.endswith("@" + self.email_domain):
+            # The site only lets @email_domain accounts sign in, so anyone else could never open the recording.
+            raise ValueError(f"Only @{self.email_domain} addresses can be added; {email} could not sign in to see it")
         self.jobs.add_viewer(bot_id, email, by)
 
     def remove(self, bot_id: str, email: str) -> None:

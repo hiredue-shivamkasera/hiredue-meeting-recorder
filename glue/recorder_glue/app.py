@@ -7,7 +7,7 @@ import os
 import queue
 import threading
 import time
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -32,7 +32,7 @@ from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard
 from .access import RecordingAccess
-from .blob import RecordingBlobs, blob_name_from_url, download_filename
+from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
@@ -69,9 +69,9 @@ class Worker:
         self.bot_lock = threading.Lock()
         self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
         self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model, switched_off=self._switched_off_codes, bot_lock=self.bot_lock) if settings.gmail_invite_watch else None
-        # On-demand actions get their own thread: a 3 GB YouTube upload plus up to 20 minutes waiting for processing must not hold back the next meeting's notes.
-        self._action_q: queue.Queue[tuple[str, str]] = queue.Queue()
-        self._action_thread = threading.Thread(target=self._action_loop, name="glue-actions", daemon=True)
+        # On-demand actions run off the recording thread, and YouTube has a thread of its own: a 3 GB upload plus up to 20 minutes waiting for processing must hold back neither the next meeting's notes nor someone's "Create Google Doc".
+        self._action_qs: dict[str, queue.Queue[tuple[str, str]]] = {"youtube": queue.Queue(), "doc": queue.Queue()}
+        self._action_threads = [threading.Thread(target=self._action_loop, args=(q,), name=f"glue-actions-{lane}", daemon=True) for lane, q in self._action_qs.items()]
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -87,12 +87,17 @@ class Worker:
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
         for bot_id, action in self.jobs.pending_actions():
-            self._action_q.put((bot_id, action))
+            self._action_queue(action).put((bot_id, action))
         self._sync_wanted.set()
         self._thread.start()
         self._sync_thread.start()
         self._watch_thread.start()
-        self._action_thread.start()
+        for t in self._action_threads:
+            t.start()
+
+    def _action_queue(self, action: str) -> queue.Queue[tuple[str, str]]:
+        """youtube has its own lane; doc and drive_share share the other."""
+        return self._action_qs["youtube" if action == "youtube" else "doc"]
 
     def pipeline(self) -> RecordingPipeline:
         return RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
@@ -102,18 +107,18 @@ class Worker:
         entry, queued = pipeline_mod.request_action(self.jobs, bot_id, action, by)
         if queued:
             log.info("action %s on %s requested by %s", action, bot_id, by)
-            self._action_q.put((bot_id, action))
+            self._action_queue(action).put((bot_id, action))
         return entry
 
-    def _action_loop(self) -> None:
+    def _action_loop(self, q: queue.Queue[tuple[str, str]]) -> None:
         while True:
-            bot_id, action = self._action_q.get()
+            bot_id, action = q.get()
             try:
                 self.pipeline().run_action(bot_id, action)
             except Exception:
                 log.exception("action %s on %s failed", action, bot_id)
             finally:
-                self._action_q.task_done()
+                q.task_done()
 
     def on_participant_event(self, bot_id: str, event_type: str) -> str:
         """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
@@ -220,6 +225,7 @@ async def lifespan(app: FastAPI):
     settings = Settings.from_env()
     app.state.settings = settings
     app.state.worker = Worker(settings)
+    app.state.folders = FolderStore(settings.db_path)
     app.state.worker.start()
     yield
 
@@ -240,6 +246,30 @@ def _static_version() -> str:
 
 
 STATIC_VERSION = _static_version()
+
+
+STATE_CHANGING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def cross_site(method: str, origin: str | None, fetch_site: str | None, own_origin: str) -> bool:
+    """True when a state-changing request came from another site. Browsers send Origin on cross-site POSTs and Sec-Fetch-Site on all modern requests; a request with neither (curl, Attendee, tests) did not come from a browser page and is let through."""
+    if method not in STATE_CHANGING:
+        return False
+    if origin:
+        return origin.rstrip("/") != own_origin
+    if fetch_site:
+        return fetch_site not in ("same-origin", "none")
+    return False
+
+
+@app.middleware("http")
+async def refuse_cross_site_writes(request: Request, call_next):
+    """Cloudflare Access's cookie rides along on a form another site submits, so without this any page a HireDue person opens could queue uploads or add viewers as them. The Attendee webhook is server-to-server and signed, so it is exempt."""
+    if request.url.path != "/attendee/webhook":
+        own = urlsplit(request.app.state.settings.public_base_url)
+        if cross_site(request.method, request.headers.get("origin"), request.headers.get("sec-fetch-site"), f"{own.scheme}://{own.netloc}"):
+            return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
+    return await call_next(request)
 
 
 @app.middleware("http")
@@ -284,6 +314,7 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
 
 @app.post("/reprocess/{bot_id}")
 def reprocess(bot_id: str, request: Request) -> dict[str, str]:
+    _founder(request)
     worker: Worker = request.app.state.worker
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
@@ -293,6 +324,7 @@ def reprocess(bot_id: str, request: Request) -> dict[str, str]:
 
 @app.post("/sync")
 def sync_now(request: Request) -> dict[str, str]:
+    _user(request)
     request.app.state.worker.enqueue("sync")
     return {"status": "queued"}
 
@@ -303,6 +335,13 @@ templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "t
 def _user(request: Request) -> str:
     s: Settings = request.app.state.settings
     return access.user_email(request, s.access_aud, s.access_team_domain)
+
+
+def _founder(request: Request) -> str:
+    user = _user(request)
+    if user not in request.app.state.settings.admin_emails:
+        raise HTTPException(status_code=403, detail="founders only")
+    return user
 
 
 def _health(request: Request) -> dict[str, Any]:
@@ -441,10 +480,16 @@ async def email_notes(bot_id: str, request: Request):
     _viewable(request, user, bot_id)
     form = await request.form()
     st = worker.jobs.state(bot_id)
+    manager = _access(request).can_manage(user, bot_id)
     if not st.get("notes_md"):
         return _back(request, err="That recording has no notes yet.")
     people = (st.get("event") or {}).get("people", [])
     extra = [a.strip().lower() for a in str(form.get("to", "")).replace(";", ",").split(",") if "@" in a]
+    invited = {p["email"] for p in people}
+    outside = [a for a in extra if a not in invited and not a.endswith("@" + s.email_domain)]
+    if outside and not manager:
+        # People added on the Access panel may watch and pass the notes around HireDue; sending them outside is for founders and the people on the invite.
+        return _back(request, err=f"Only people on the invite can email the notes outside HireDue ({', '.join(outside)}).")
     to = []
     for e in [user, *(p["email"] for p in people), *extra]:
         if e and e not in to:
@@ -491,7 +536,7 @@ def _access(request: Request) -> RecordingAccess:
 
 
 def _folders(request: Request) -> FolderStore:
-    return FolderStore(request.app.state.settings.db_path)
+    return request.app.state.folders
 
 
 def _blobs(request: Request) -> RecordingBlobs:
@@ -536,12 +581,21 @@ def blob_name(request: Request, bot_id: str) -> str | None:
     st = worker.jobs.state(bot_id)
     if "blob_name" not in st:
         try:
-            url = worker.attendee.recording(bot_id).get("url")
+            rec = worker.attendee.recording(bot_id)
         except Exception as e:  # noqa: BLE001
             log.warning("bot %s: could not ask Attendee for the recording: %s", bot_id, e)
             return None  # not cached: Attendee being down is not the same as the file being gone
-        st = worker.jobs.save_state(bot_id, blob_name=blob_name_from_url(url, request.app.state.settings.azure_recording_container))
+        known, name = pipeline_mod.recording_blob(rec, request.app.state.settings.azure_recording_container)
+        if not known:
+            log.warning("bot %s: Attendee's recording URL is outside container %s", bot_id, request.app.state.settings.azure_recording_container)
+            return None
+        st = worker.jobs.save_state(bot_id, blob_name=name)
     return st["blob_name"]
+
+
+def _signed_redirect(url: str) -> RedirectResponse:
+    # The SAS link expires; a cached redirect would send the browser to a dead link later.
+    return RedirectResponse(url, status_code=302, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/r/{bot_id}/stream")
@@ -550,7 +604,7 @@ def stream_recording(bot_id: str, request: Request):
     name = blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
-    return RedirectResponse(_blobs(request).playback_url(name), status_code=302)
+    return _signed_redirect(_blobs(request).playback_url(name))
 
 
 @app.get("/r/{bot_id}/download")
@@ -560,7 +614,7 @@ def download_recording(bot_id: str, request: Request):
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     meta = job["state"].get("meta") or {}
-    return RedirectResponse(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""))), status_code=302)
+    return _signed_redirect(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""))))
 
 
 @app.post("/r/{bot_id}/actions/{action}")
@@ -703,6 +757,8 @@ async def toggle_record(event_key: str, request: Request):
 
 @app.get("/jobs")
 def jobs(request: Request) -> list[dict[str, Any]]:
+    """Every job with its full state, Drive links included: founders only."""
+    _founder(request)
     rows = request.app.state.worker.jobs.recent()
     for r in rows:
         r["state"].pop("transcript_lines", None)

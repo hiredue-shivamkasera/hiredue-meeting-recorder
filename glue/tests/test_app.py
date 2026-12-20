@@ -39,6 +39,9 @@ def make_client(tmp_path):
 
     app.state.settings = Settings.from_env()
     app.state.worker = StubWorker(str(tmp_path / "j.sqlite3"))
+    from recorder_glue.folders import FolderStore
+
+    app.state.folders = FolderStore(str(tmp_path / "j.sqlite3"))
     return TestClient(app), app.state.worker
 
 
@@ -244,3 +247,70 @@ def test_folder_routes(tmp_path):
     assert client.delete(f"/data/folders/{sub['id']}", headers=me).status_code == 400
     assert client.get("/data/recordings/bot_1", headers=me).json()["folder"]["name"] == "Acme Corp"
     assert client.delete("/data/folders/999", headers=me).status_code == 404
+
+
+def test_operator_routes_need_identity_and_jobs_and_reprocess_need_a_founder(tmp_path):
+    # /jobs lists every recording with its Drive link; it must not be open to the whole company, let alone to anyone reaching the port.
+    client, worker = seeded(tmp_path)
+    for method, path in (("get", "/jobs"), ("post", "/reprocess/bot_1"), ("post", "/sync")):
+        assert getattr(client, method)(path).status_code == 401
+    assert client.get("/jobs", headers=as_user("a@hiredue.com")).status_code == 403
+    assert client.post("/reprocess/bot_1", headers=as_user("a@hiredue.com")).status_code == 403
+    assert client.get("/jobs", headers=as_user("shivam.kasera@hiredue.com")).status_code == 200
+    assert client.post("/reprocess/bot_1", headers=as_user("shivam.kasera@hiredue.com")).status_code == 200
+    assert client.post("/sync", headers=as_user("a@hiredue.com")).status_code == 200
+
+
+def test_cross_site_posts_are_refused(tmp_path):
+    # Cloudflare Access cookies ride along on a cross-site form post, so without this any page could queue uploads or add viewers as the signed-in person.
+    client, worker = seeded(tmp_path)
+    me = as_user("a@hiredue.com")
+    assert client.post("/r/bot_1/actions/youtube", headers={**me, "Origin": "https://evil.example"}).status_code == 403
+    assert client.post("/data/folders", json={"name": "x"}, headers={**me, "Sec-Fetch-Site": "cross-site"}).status_code == 403
+    assert client.post("/record-now", headers={**me, "Origin": "https://evil.example"}, follow_redirects=False).status_code == 403
+    assert worker.queued == []
+    assert client.post("/data/folders", json={"name": "x"}, headers={**me, "Origin": "https://meetings.hiredue.com"}).status_code == 201
+    assert client.post("/data/folders", json={"name": "y"}, headers={**me, "Sec-Fetch-Site": "same-origin"}).status_code == 201
+
+
+def test_webhook_is_not_subject_to_the_origin_check(tmp_path):
+    client, worker = make_client(tmp_path)
+    payload = {"idempotency_key": "o1", "calendar_id": "c", "trigger": "calendar.events_update", "data": {}}
+    r = client.post("/attendee/webhook", json=payload, headers={"X-Webhook-Signature": signature.sign(SECRET, payload), "Origin": "https://attendee.example"})
+    assert r.status_code == 200
+
+
+def test_signed_redirects_are_not_cached(tmp_path):
+    client, worker = seeded(tmp_path)
+    for path in ("/r/bot_1/stream", "/r/bot_1/download"):
+        assert client.get(path, headers=as_user("a@hiredue.com"), follow_redirects=False).headers["cache-control"] == "no-store"
+
+
+def test_blob_name_not_cached_when_attendee_url_is_elsewhere(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_old", meta={"title": "Old", "date": "2026-10-01"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    worker.attendee.recording = lambda bot_id: {"url": "https://x.blob.core.windows.net/other/a.mp4?sig=1"}
+    assert client.get("/r/bot_old/stream", headers=as_user("a@hiredue.com"), follow_redirects=False).status_code == 404
+    assert "blob_name" not in worker.jobs.state("bot_old")
+    worker.attendee.recording = lambda bot_id: {"url": None}
+    client.get("/r/bot_old/stream", headers=as_user("a@hiredue.com"), follow_redirects=False)
+    assert worker.jobs.state("bot_old")["blob_name"] is None
+
+
+def test_panel_viewers_can_email_notes_only_inside_hiredue(tmp_path):
+    # Someone added just to watch must not be able to send the notes to an outside address; founders and invitees still can.
+    client, worker = seeded(tmp_path)
+    sent = []
+
+    class G:
+        def send_rich_email(self, sender, name, to, subject, html, text, images):
+            sent.append(to)
+
+    worker.google = G()
+    client.post("/data/recordings/bot_1/access", json={"email": "c@hiredue.com"}, headers=as_user("a@hiredue.com"))
+    r = client.post("/recordings/bot_1/email", data={"to": "leak@gmail.com"}, headers=as_user("c@hiredue.com"), follow_redirects=False)
+    assert r.status_code == 303 and "err=" in r.headers["location"] and sent == []
+    client.post("/recordings/bot_1/email", data={"to": "d@hiredue.com"}, headers=as_user("c@hiredue.com"), follow_redirects=False)
+    assert sent == [["c@hiredue.com", "a@hiredue.com", "guest@example.com", "d@hiredue.com"]]
+    client.post("/recordings/bot_1/email", data={"to": "partner@vc.example"}, headers=as_user("a@hiredue.com"), follow_redirects=False)
+    assert sent[-1][-1] == "partner@vc.example"
