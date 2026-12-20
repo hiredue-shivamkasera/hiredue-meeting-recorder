@@ -28,6 +28,7 @@ THUMB_WIDTH = 640
 STRIP_MAX_FRAMES = 120
 STRIP_COLS = 10
 TILE_W, TILE_H = 160, 90
+STRIP_QUALITY = 8  # ffmpeg's JPEG -q:v, 2 (best) to 31; measured on a 90 s test clip: q5 122 KB, q8 96 KB, q11 83 KB
 STRIP_MIN_INTERVAL_S = 2
 FFMPEG_TIMEOUT_S = 30 * 60
 BUSY_WAIT_S = 60
@@ -133,10 +134,10 @@ def thumb_command(url: str, at_s: float, out: str) -> list[str]:
 
 
 def strip_command(url: str, plan: dict[str, int], out: str) -> list[str]:
-    """Decodes keyframes only (-skip_frame nokey), which is what makes a whole-recording pass affordable; fps picks one frame per interval and tile lays them out in one JPEG."""
+    """Decodes keyframes only (-skip_frame nokey), which is what makes a whole-recording pass affordable; fps picks one frame per interval and tile lays them out in one JPEG. STRIP_QUALITY 8 (was 5) makes the sheet about a fifth smaller; a seek-bar preview is a 160 px glance, not a frame to study."""
     w, h = plan["tile_w"], plan["tile_h"]
     vf = f"fps=1/{plan['interval_s']},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,tile={plan['cols']}x{plan['rows']}"
-    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-skip_frame", "nokey", "-i", url, "-an", "-sn", "-dn", "-vf", vf, "-frames:v", "1", "-q:v", "5", out]
+    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-skip_frame", "nokey", "-i", url, "-an", "-sn", "-dn", "-vf", vf, "-frames:v", "1", "-q:v", str(STRIP_QUALITY), out]
 
 
 def thumb_blob(bot_id: str) -> str:
