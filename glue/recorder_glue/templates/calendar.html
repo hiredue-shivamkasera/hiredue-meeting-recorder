@@ -2,11 +2,13 @@
 {% from "_icons.html" import icon, badge %}
 {% from "_send.html" import send_button, send_dialog with context %}
 {% block title %}Calendar{% endblock %}
+{% block body_class %}{{ 'cal-fill' if week else '' }}{% endblock %}
 {% block width %}max-w-7xl{% endblock %}
 {% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
 {% macro kind_word(k) -%}{{ {'recorded': 'Recorded', 'scheduled': 'Scheduled', 'missed': 'Missed'}[k] }}{%- endmacro %}
 {% macro event_block(b, cls, style='') -%}
 {%- set inner -%}<span class="ev-line">{% if b.kind != 'recorded' %}<span class="ev-kind">{{ kind_word(b.kind) }}</span>{% endif %}<span class="ev-title">{{ b.title }}</span></span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}</span>{%- endset -%}
+{%- set cls = cls ~ (' fc fc-' ~ b.color if b.color else '') -%}
 {%- if b.url %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ base }}{{ b.url }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}{% if b.end_time %} to {{ b.end_time }}{% endif %}. Open the recording.">{{ inner }}</a>
 {%- elif b.meeting_url and b.kind == 'scheduled' %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ b.meeting_url }}" target="_blank" rel="noopener" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. Scheduled; opens the Meet link.">{{ inner }}</a>
 {%- else %}<div class="ev ev-{{ b.kind }} {{ cls }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. {{ kind_word(b.kind) }}{% if b.kind == 'missed' %}: the call ended with no recording{% endif %}.">{{ inner }}</div>{% endif -%}
@@ -18,7 +20,7 @@
   <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}{% if staff %}<a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a>{% endif %}</div>
 </div>
 
-<div class="card">
+<div class="card cal-card">
   <div class="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center lg:justify-between">
     <div class="flex items-center gap-2">
       <a class="btn btn-outline btn-sm {{ 'opacity-60' if is_current else '' }}" href="{{ href(today) }}">Today</a>
@@ -36,12 +38,12 @@
   </div>
 
   {% if week %}
-  <div class="hidden md:block">
+  <div class="cal-week hidden md:flex md:flex-col">
+    <div class="week-scroll" data-week-scroll tabindex="0" aria-label="Week of {{ label }}, hour by hour">
     <div class="week-head" style="--cols: 7">
       <div></div>
       {% for d in week.days %}<div class="week-day {{ 'today' if d.today else '' }}"><span class="text-xs font-medium text-muted-foreground">{{ d.dow }}</span><span class="week-num">{{ d.day }}</span></div>{% endfor %}
     </div>
-    <div class="week-scroll" data-week-scroll>
       <div class="week-body" style="height: {{ week.height }}px; --hour: {{ week.hour_px }}px" data-week-body data-first="{{ week.first }}" data-hour="{{ week.hour_px }}">
         <div class="week-gutter">{% for h in week.hours %}<span style="top: {{ loop.index0 * week.hour_px }}px">{{ '%02d:00'|format(h) }}</span>{% endfor %}</div>
         {% for d in week.days %}<div class="week-col {{ 'today' if d.today else '' }}" aria-label="{{ d.dow }} {{ d.day }}" data-slot-day="{{ d.iso }}">
@@ -67,7 +69,7 @@
     {% for day in agenda %}<div class="border-b last:border-0">
       <div class="flex items-center gap-2 bg-muted/60 px-4 py-2 text-xs font-medium text-muted-foreground">{{ day.label }}{% if day.today %}<span class="rounded-md bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">Today</span>{% endif %}</div>
       <ul class="divide-y">{% for b in day.blocks %}<li>{% if b.url %}<a class="flex items-center gap-3 px-4 py-3 hover:bg-muted/50" href="{{ base }}{{ b.url }}">{% else %}<div class="flex items-center gap-3 px-4 py-3">{% endif %}
-        <span class="bar bar-{{ b.kind }}" aria-hidden="true"></span>
+        <span class="bar bar-{{ b.kind }}{{ ' fc fc-' ~ b.color if b.color else '' }}" aria-hidden="true"></span>
         <span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium">{{ b.title }}</span><span class="block text-xs text-muted-foreground">{{ b.time }} – {{ b.end_time }}</span></span>
         {% if b.kind == 'recorded' %}{{ icon('chevron-right', 'h-4 w-4 text-muted-foreground') }}{% elif b.kind == 'missed' %}{{ badge('Missed', 'warning') }}{% else %}{{ badge('Scheduled', 'outline') }}{% endif %}
       {% if b.url %}</a>{% else %}</div>{% endif %}</li>{% endfor %}</ul>

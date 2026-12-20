@@ -115,7 +115,7 @@ def folder_options(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
         seen = 0
         for n in nodes:
             count = n.get("count", 0)
-            entry = {"id": n["id"], "name": n["name"], "path": prefix + n["name"], "depth": depth, "count": count, "hidden": max(0, n.get("total", count) - count), "parent_id": n.get("parent_id"), "children": len(n.get("children") or [])}
+            entry = {"id": n["id"], "name": n["name"], "path": prefix + n["name"], "depth": depth, "count": count, "hidden": max(0, n.get("total", count) - count), "parent_id": n.get("parent_id"), "children": len(n.get("children") or []), "color": n.get("color") or ""}
             out.append(entry)
             below, inside = walk(n.get("children") or [], entry["path"] + " / ", depth + 1)
             entry["below"], entry["deep"] = {n["id"]} | below, count + inside
@@ -143,6 +143,44 @@ def folder_paths(options: list[dict[str, Any]], folder_ids: Any) -> list[list[di
     known = {o["id"] for o in options}
     trails = [[{"id": f["id"], "name": f["name"]} for f in folder_trail(options, fid)] for fid in _as_set(folder_ids) if fid in known]
     return sorted(trails, key=lambda t: [c["name"].lower() for c in t])
+
+
+class FolderColors:
+    """Folder colours for one page, built once from folder_options and FolderStore.color_picks so a list of any length costs no further queries. A recording shows the colour of the folder chosen for it, if it is still in that folder and the folder has a colour; otherwise the first of its coloured folders in Directories' tree order (top-level folders by name, each followed by its subfolders by name); otherwise none."""
+
+    def __init__(self, options: list[dict[str, Any]], picks: dict[str, int] | None = None):
+        self.order = {o["id"]: i for i, o in enumerate(options)}
+        self.color = {o["id"]: o["color"] for o in options if o.get("color")}
+        self.picks = picks or {}
+
+    def of(self, bot_id: str, folder_ids: Any) -> tuple[str, int | None]:
+        """(colour, the folder it comes from), or ('', None)."""
+        if not self.color:
+            return "", None
+        mine = _as_set(folder_ids)
+        pick = self.picks.get(bot_id)
+        if pick in mine and pick in self.color:
+            return self.color[pick], pick
+        best = min((f for f in mine if f in self.color), key=lambda f: self.order[f], default=None)
+        return (self.color[best], best) if best is not None else ("", None)
+
+    def by_bot(self, memberships: dict[str, set[int]]) -> dict[str, str]:
+        """bot_id to colour for every recording that has one."""
+        out = {}
+        for bot, ids in memberships.items():
+            c, _ = self.of(bot, ids)
+            if c:
+                out[bot] = c
+        return out
+
+
+def series_colors(rows: list[tuple[str, str]], colors: dict[str, str]) -> dict[str, str]:
+    """series id to the colour of its newest coloured recording. rows are (bot_id, series_id), newest first; upcoming meetings of a repeating series take this colour on the calendar."""
+    out: dict[str, str] = {}
+    for bot, series in rows:
+        if series and series not in out and colors.get(bot):
+            out[series] = colors[bot]
+    return out
 
 
 def deep_counts(options: list[dict[str, Any]], memberships: dict[str, set[int]], visible: set[str]) -> dict[int, int]:
@@ -173,17 +211,21 @@ def short_people(raw: str) -> dict[str, Any]:
     return {"shown": ", ".join(n.split(" ")[0] for n in names[:2]), "more": max(0, len(names) - 2), "all": ", ".join(names)}
 
 
-def card(row: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], this_year: str, series_size: int = 0) -> dict[str, Any]:
-    """A dashboard.recorded_meetings row (which already carries thumb_url, has_video_file and youtube_removed) dressed for the grid and list views: length, short people line, folder chips and a date without the current year."""
+def card(row: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], this_year: str, series_size: int = 0, colors: FolderColors | None = None) -> dict[str, Any]:
+    """A dashboard.recorded_meetings row (which already carries thumb_url, has_video_file and youtube_removed) dressed for the grid and list views: length, short people line, folder chips (each with its colour), the recording's own colour and a date without the current year."""
     label = row.get("date_label") or ""
     paths = folder_paths(options, folder_ids)
+    fc = colors or FolderColors(options)
+    color, color_folder = fc.of(row["bot_id"], folder_ids)
+    tint = fc.color
     return {
         **row, "has_video": bool(row.get("has_video_file")),
         "duration": duration_label(row.get("duration_s")), "clock": clock_label(row.get("duration_s")),
         "date_short": label[: -len(this_year) - 1] if this_year and label.endswith(" " + this_year) else label,
         "who": short_people(row.get("attended") or row.get("people") or ""),
-        "folders": [{"id": t[-1]["id"], "name": t[-1]["name"], "path": " / ".join(c["name"] for c in t)} for t in paths],
+        "folders": [{"id": t[-1]["id"], "name": t[-1]["name"], "path": " / ".join(c["name"] for c in t), "color": tint.get(t[-1]["id"], "")} for t in paths],
         "folder_ids": sorted(_as_set(folder_ids)),
+        "color": color, "color_folder": color_folder,
         "series_size": series_size,
     }
 

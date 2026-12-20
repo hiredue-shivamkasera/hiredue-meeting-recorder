@@ -17,6 +17,7 @@ from email.utils import parseaddr
 from typing import Any, Callable
 
 from . import dashboard
+from . import glossary as glossary_mod
 from .calendar_sync import event_key
 
 log = logging.getLogger(__name__)
@@ -210,7 +211,7 @@ class GmailInviteWatcher:
             if meet_code(invite.meeting_url) in off:
                 log.info("gmail %s skipped: %s is switched off for recording", mid, invite.meeting_url)
                 continue
-            req, seed = dashboard.record_now_request(invite.meeting_url, invite.inviter, self._bot_name, self._model)
+            req, seed = dashboard.record_now_request(invite.meeting_url, invite.inviter, self._bot_name, self._model, glossary_mod.transcription_prompt(glossary_mod.load(self._jobs)))
             seed["event"]["agenda"] = f"Recorder invited from Google Meet by {dashboard.pretty_name(invite.inviter)}."
             with self._bot_lock:
                 if meet_code(invite.meeting_url) in in_call_codes(self._attendee.active_bots()):

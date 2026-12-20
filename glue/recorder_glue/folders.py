@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 MAX_NAME = 100
+# The soft pastel colours a folder can carry (DESIGN.md, Folder colours); each has a light and a dark pair of CSS tokens (.fc-<name> in input.css). None is the default.
+COLORS = ("yellow", "peach", "rose", "lavender", "sky", "mint", "sage", "sand")
 
 
 class FolderError(ValueError):
@@ -28,6 +30,15 @@ class FolderStore:
                 now = datetime.now(timezone.utc).isoformat()
                 c.execute("INSERT OR IGNORE INTO recording_folders SELECT r.bot_id, r.folder_id, 'v2', ? FROM recording_folder r JOIN folders f ON f.id = r.folder_id", (now,))
                 c.execute("INSERT INTO folder_migrations VALUES ('recording_folders', ?)", (now,))
+            # v6: a colour per folder. ALTER TABLE has no IF NOT EXISTS, so look at the columns first; a second start, or two processes starting together, changes nothing.
+            if "color" not in {r["name"] for r in c.execute("PRAGMA table_info(folders)")}:
+                try:
+                    c.execute("ALTER TABLE folders ADD COLUMN color TEXT")
+                except sqlite3.OperationalError as e:
+                    if "duplicate column" not in str(e):
+                        raise
+            # Which coloured folder a recording takes its colour from, when it sits in more than one. A missing row means the default (views.recording_colors).
+            c.execute("CREATE TABLE IF NOT EXISTS recording_color (bot_id TEXT PRIMARY KEY, folder_id INTEGER NOT NULL, set_by TEXT, set_at TEXT NOT NULL)")
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
@@ -68,16 +79,62 @@ class FolderStore:
             self._require(c, folder_id)
             c.execute("UPDATE folders SET name = ? WHERE id = ?", (name, folder_id))
 
+    @staticmethod
+    def check_color(color: str | None) -> str | None:
+        """The colour as stored: one of COLORS, or None for '' and None. Raises FolderError for any other value."""
+        color = (color or "").strip().lower() or None
+        if color is not None and color not in COLORS:
+            raise FolderError(f"Pick one of: {', '.join(COLORS)}")
+        return color
+
+    def check_name(self, name: str) -> str:
+        return self._name(name)
+
+    def check_move(self, folder_id: int, new_parent_id: int | None) -> None:
+        """Raises what move() would (KeyError for a missing folder, FolderError for a cycle) without changing anything."""
+        with self._conn() as c:
+            self._check_move(c, folder_id, new_parent_id)
+
+    def _check_move(self, c: sqlite3.Connection, folder_id: int, new_parent_id: int | None) -> None:
+        self._require(c, folder_id)
+        self._require(c, new_parent_id)
+        cursor = new_parent_id
+        while cursor is not None:
+            if cursor == folder_id:
+                raise FolderError("A folder cannot go inside itself or one of its own subfolders")
+            cursor = c.execute("SELECT parent_id FROM folders WHERE id = ?", (cursor,)).fetchone()["parent_id"]
+
+    def set_color(self, folder_id: int, color: str | None) -> None:
+        """Gives a folder one of COLORS, or none with None or ''. Raises FolderError for any other value."""
+        color = self.check_color(color)
+        with self._lock, self._conn() as c:
+            self._require(c, folder_id)
+            c.execute("UPDATE folders SET color = ? WHERE id = ?", (color, folder_id))
+
+    def color_picks(self) -> dict[str, int]:
+        """bot_id to the folder it takes its colour from, for every recording where someone chose one; one query for a whole page."""
+        with self._conn() as c:
+            return {r["bot_id"]: r["folder_id"] for r in c.execute("SELECT bot_id, folder_id FROM recording_color")}
+
+    def pick_color(self, bot_id: str, folder_id: int | None, by: str = "") -> None:
+        """Makes the recording take its colour from folder_id; None goes back to the default. Refuses a folder the recording is not in, or one with no colour."""
+        with self._lock, self._conn() as c:
+            if folder_id is None:
+                c.execute("DELETE FROM recording_color WHERE bot_id = ?", (bot_id,))
+                return
+            row = c.execute("SELECT color FROM folders WHERE id = ?", (folder_id,)).fetchone()
+            if not row:
+                raise KeyError(f"no folder {folder_id}")
+            if not row["color"]:
+                raise FolderError("That folder has no colour")
+            if not c.execute("SELECT 1 FROM recording_folders WHERE bot_id = ? AND folder_id = ?", (bot_id, folder_id)).fetchone():
+                raise FolderError("Add the recording to that folder first")
+            c.execute("INSERT INTO recording_color VALUES (?, ?, ?, ?) ON CONFLICT(bot_id) DO UPDATE SET folder_id = excluded.folder_id, set_by = excluded.set_by, set_at = excluded.set_at", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
+
     def move(self, folder_id: int, new_parent_id: int | None) -> None:
         """Reparents a folder; None moves it to the top level. Refuses to put a folder inside itself or any folder below it."""
         with self._lock, self._conn() as c:
-            self._require(c, folder_id)
-            self._require(c, new_parent_id)
-            cursor = new_parent_id
-            while cursor is not None:
-                if cursor == folder_id:
-                    raise FolderError("A folder cannot go inside itself or one of its own subfolders")
-                cursor = c.execute("SELECT parent_id FROM folders WHERE id = ?", (cursor,)).fetchone()["parent_id"]
+            self._check_move(c, folder_id, new_parent_id)
             c.execute("UPDATE folders SET parent_id = ? WHERE id = ?", (new_parent_id, folder_id))
 
     def delete(self, folder_id: int) -> None:
@@ -89,6 +146,7 @@ class FolderStore:
             if c.execute("SELECT 1 FROM recording_folders WHERE folder_id = ?", (folder_id,)).fetchone():
                 raise FolderError("Move the recordings out first")
             c.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
+            c.execute("DELETE FROM recording_color WHERE folder_id = ?", (folder_id,))
 
     def add(self, bot_id: str, folder_id: int, by: str = "") -> None:
         """Puts a recording in one more folder; adding it where it already is changes nothing."""
@@ -97,8 +155,9 @@ class FolderStore:
             c.execute("INSERT OR IGNORE INTO recording_folders VALUES (?, ?, ?, ?)", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
 
     def remove(self, bot_id: str, folder_id: int) -> bool:
-        """Takes a recording out of one folder; False when it was not in it."""
+        """Takes a recording out of one folder; False when it was not in it. A colour chosen from that folder goes with it."""
         with self._lock, self._conn() as c:
+            c.execute("DELETE FROM recording_color WHERE bot_id = ? AND folder_id = ?", (bot_id, folder_id))
             return c.execute("DELETE FROM recording_folders WHERE bot_id = ? AND folder_id = ?", (bot_id, folder_id)).rowcount > 0
 
     def assign(self, bot_id: str, folder_id: int | None, by: str = "") -> None:
@@ -107,6 +166,7 @@ class FolderStore:
             if folder_id is not None:
                 self._require(c, folder_id)
             c.execute("DELETE FROM recording_folders WHERE bot_id = ?", (bot_id,))
+            c.execute("DELETE FROM recording_color WHERE bot_id = ?", (bot_id,))
             if folder_id is not None:
                 c.execute("INSERT INTO recording_folders VALUES (?, ?, ?, ?)", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
 
@@ -127,8 +187,9 @@ class FolderStore:
         """Every folder the recording is in as {id, name, path}, path running from the top level down to the folder itself, sorted by path so "Clients / Acme" comes before "Hiring"."""
         with self._conn() as c:
             paths = self._paths(c)
+            colors = {r["id"]: r["color"] for r in c.execute("SELECT id, color FROM folders")}
             ids = [r["folder_id"] for r in c.execute("SELECT folder_id FROM recording_folders WHERE bot_id = ?", (bot_id,))]
-        out = [{"id": fid, "name": paths[fid][-1]["name"], "path": paths[fid]} for fid in ids if fid in paths]
+        out = [{"id": fid, "name": paths[fid][-1]["name"], "color": colors.get(fid), "path": paths[fid]} for fid in ids if fid in paths]
         return sorted(out, key=lambda f: [p["name"].casefold() for p in f["path"]])
 
     def folder_of(self, bot_id: str) -> dict[str, Any] | None:

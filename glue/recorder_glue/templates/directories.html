@@ -19,7 +19,7 @@
         {% for n in nav recursive %}<li class="tree-item" data-folder="{{ n.id }}"{% if n.open %} data-on-path{% endif %}>
           <div class="tree-row {{ 'active' if n.current else '' }}" style="--depth: {{ n.depth }}">
             {% if n.kids %}<button type="button" class="tree-toggle" aria-expanded="true" aria-controls="tree-kids-{{ n.id }}" aria-label="Folders in {{ n.name }}">{{ icon('chevron-right', 'h-3.5 w-3.5') }}</button>{% else %}<span class="tree-toggle" aria-hidden="true"></span>{% endif %}
-            <a class="tree-link" href="{{ base }}/directories/{{ n.id }}" data-tree-link{% if n.current %} aria-current="page"{% endif %}>{{ icon('folder-open' if n.current else 'folder', 'h-4 w-4 shrink-0') }}<span class="truncate">{{ n.name }}</span><span class="count">{{ n.count or '' }}</span></a>
+            <a class="tree-link" href="{{ base }}/directories/{{ n.id }}" data-tree-link{% if n.current %} aria-current="page"{% endif %}>{{ icon('folder-open' if n.current else 'folder', 'h-4 w-4 shrink-0') }}<span class="truncate">{{ n.name }}</span>{% if n.color %}<span class="cdot fc-{{ n.color }} ml-0.5" title="{{ n.color|capitalize }}"></span>{% endif %}<span class="count">{{ n.count or '' }}</span></a>
             <a class="tree-edit" href="#folder-{{ n.id }}" data-dialog title="Rename, move, add a subfolder or delete" aria-label="Edit folder {{ n.name }}">{{ icon('more', 'h-4 w-4') }}</a>
           </div>
           {% if n.kids %}<ul class="tree-group" id="tree-kids-{{ n.id }}">{{ loop(n.kids) }}</ul>{% endif %}
@@ -56,7 +56,7 @@
 
     {% if subfolders and not q %}<section class="mb-8" aria-labelledby="sub-title">
       <h2 id="sub-title" class="mb-3 text-sm font-semibold">Folders</h2>
-      <div class="folder-tiles">{% for f in subfolders %}<a class="folder-tile" href="{{ base }}/directories/{{ f.id }}"><span class="folder-tile-icon">{{ icon('folder', 'h-5 w-5') }}</span><span class="min-w-0"><span class="block truncate text-sm font-medium">{{ f.name }}</span><span class="block text-xs text-muted-foreground">{{ f.deep }} recording{{ '' if f.deep == 1 else 's' }}{% if f.children %} · {{ f.children }} folder{{ '' if f.children == 1 else 's' }}{% endif %}</span></span></a>{% endfor %}</div>
+      <div class="folder-tiles">{% for f in subfolders %}<a class="folder-tile" href="{{ base }}/directories/{{ f.id }}"><span class="folder-tile-icon{{ ' fc fc-' ~ f.color if f.color else '' }}">{{ icon('folder', 'h-5 w-5') }}</span><span class="min-w-0"><span class="block truncate text-sm font-medium">{{ f.name }}</span><span class="block text-xs text-muted-foreground">{{ f.deep }} recording{{ '' if f.deep == 1 else 's' }}{% if f.children %} · {{ f.children }} folder{{ '' if f.children == 1 else 's' }}{% endif %}</span></span></a>{% endfor %}</div>
     </section>{% endif %}
 
     <section aria-labelledby="rec-title">
@@ -90,6 +90,16 @@
       <input type="hidden" name="back" value="/directories/{{ o.id }}">
       <label class="label" for="rn-{{ o.id }}">Name</label>
       <div class="flex gap-2"><input class="input" id="rn-{{ o.id }}" name="name" value="{{ o.name }}" required maxlength="100"><button class="btn btn-outline" type="submit">Rename</button></div>
+    </form>
+    <form method="post" action="{{ base }}/data/folders/{{ o.id }}" class="space-y-2">
+      <input type="hidden" name="back" value="/directories/{{ o.id }}">
+      <span class="label block" id="fc-{{ o.id }}-label">Colour</span>
+      {% if staff %}<div class="swatches" role="group" aria-labelledby="fc-{{ o.id }}-label">
+        <button class="swatch swatch-none" type="submit" name="color" value="" aria-pressed="{{ 'false' if o.color else 'true' }}" title="No colour" aria-label="No colour">{{ icon('tick', 'h-3.5 w-3.5') }}</button>
+        {% for c in folder_colors %}<button class="swatch fc-{{ c }}" type="submit" name="color" value="{{ c }}" aria-pressed="{{ 'true' if o.color == c else 'false' }}" title="{{ c|capitalize }}" aria-label="{{ c|capitalize }}">{{ icon('tick', 'h-3.5 w-3.5') }}</button>{% endfor %}
+      </div>
+      <p class="text-xs text-muted-foreground">Recordings in this folder show it on their cards and on the calendar, and so do upcoming meetings of the same series.</p>
+      {% else %}<p class="text-sm text-muted-foreground">{% if o.color %}<span class="cdot fc-{{ o.color }} mr-1.5"></span>{{ o.color|capitalize }}. {% else %}None. {% endif %}Only HireDue people can change it.</p>{% endif %}
     </form>
     <form method="post" action="{{ base }}/data/folders" class="space-y-2">
       <input type="hidden" name="parent_id" value="{{ o.id }}">

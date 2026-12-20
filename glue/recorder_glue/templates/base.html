@@ -16,7 +16,7 @@
 <script src="{{ static_base }}/app.js?v={{ static_v }}" defer></script>
 {% block head %}{% endblock %}
 </head>
-<body class="min-h-full">
+<body class="min-h-full {% block body_class %}{% endblock %}">
 <div class="flex min-h-screen">
   <aside class="sidebar hidden flex-col border-r md:fixed md:inset-y-0 md:left-0 md:z-20 md:flex md:h-screen md:overflow-hidden" aria-label="Sidebar">
     <div class="flex h-14 shrink-0 items-center gap-2 border-b px-3">
@@ -27,12 +27,13 @@
       {% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="side-link {{ 'active' if page == key else '' }}" title="{{ label }}"{% if page == key %} aria-current="page"{% endif %}>{% if key == 'status' %}<span class="relative flex shrink-0">{{ icon(ic, 'h-4 w-4') }}{% if health %}<span class="health-dot-mini dot absolute -right-1 -top-1 hidden h-1.5 w-1.5 {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}"></span>{% endif %}</span><span class="side-label">{{ label }}</span>{% if health %}<span class="side-label ml-auto dot {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}" title="{{ health.verdict }}"></span>{% endif %}{% else %}{{ icon(ic, 'h-4 w-4 shrink-0') }}<span class="side-label">{{ label }}</span>{% endif %}</a>
       {% endfor %}
     </nav>
-    <div class="shrink-0 border-t p-2">{{ theme_toggle('side-link w-full') }}<div class="flex items-center gap-3 rounded-md px-2 py-1.5" title="{{ user }}"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase">{{ user[:2] }}</span><div class="side-label min-w-0"><div class="truncate text-sm font-medium">{{ user.split('@')[0] }}</div><div class="truncate text-xs text-muted-foreground">{{ user }}</div></div></div></div>
+    <div class="shrink-0 border-t p-2">{% if staff %}<a href="{{ base }}/vocabulary" class="side-link side-sub {{ 'active' if page == 'vocabulary' else '' }}" title="Vocabulary: HireDue words for transcripts and notes"{% if page == 'vocabulary' %} aria-current="page"{% endif %}>{{ icon('book', 'h-4 w-4 shrink-0') }}<span class="side-label">Vocabulary</span></a>{% endif %}{{ theme_toggle('side-link side-sub w-full') }}<div class="flex items-center gap-3 rounded-md px-2 py-1.5" title="{{ user }}"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase">{{ user[:2] }}</span><div class="side-label min-w-0"><div class="truncate text-sm font-medium">{{ user.split('@')[0] }}</div><div class="truncate text-xs text-muted-foreground">{{ user }}</div></div></div></div>
   </aside>
   <div class="content flex min-w-0 flex-1 flex-col">
     <header class="sticky top-0 z-10 flex h-14 items-center gap-3 border-b bg-background px-4 md:hidden">
       <a href="{{ base }}/meetings" class="flex items-center gap-2 text-sm font-semibold"><span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-primary-foreground"></span></span>Meeting recorder</a>
-      {{ theme_toggle('ml-auto flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground', false) }}
+      {% if staff %}<a href="{{ base }}/vocabulary" class="ml-auto flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground" title="Vocabulary" aria-label="Vocabulary"{% if page == 'vocabulary' %} aria-current="page"{% endif %}>{{ icon('book', 'h-4 w-4') }}</a>{% endif %}
+      {{ theme_toggle(('' if staff else 'ml-auto ') ~ 'flex h-8 w-8 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground', false) }}
       <span class="flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase" title="{{ user }}">{{ user[:2] }}</span>
     </header>
     <nav class="tabbar md:hidden" aria-label="Main">{% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="{{ 'active' if page == key else '' }}"{% if page == key %} aria-current="page"{% endif %}>{{ icon(ic, 'h-5 w-5') }}<span>{{ label }}</span></a>{% endfor %}</nav>

@@ -144,16 +144,21 @@
     select(tabs.indexOf(saved) >= 0 ? saved : tabs[0]);
   });
 
-  // Player: timestamps seek, the line being spoken is highlighted, and a stream that fails to load shows the empty state.
+  // Player: timestamps seek, the line being spoken is highlighted, and a stream that fails to load shows the empty state. reindexTranscript re-reads the lines after Regenerate notes swaps the transcript in.
+  var reindexTranscript = null;
   var video = $("[data-player]");
   if (video) {
     video.addEventListener("error", function () { video.hidden = true; $("[data-player-error]").classList.remove("hidden"); });  // the custom bar hides itself on the same event
-    var lines = $$("[data-transcript-list] [data-t]");
-    var times = lines.map(function (l) { return Number(l.dataset.t); });
-    var list = $("[data-transcript-list]");
-    var current = null;
+    var lines, times, list, current = null;
     var userScrolledAt = 0;
-    if (list) list.addEventListener("wheel", function () { userScrolledAt = Date.now(); }, { passive: true });
+    reindexTranscript = function () {
+      lines = $$("[data-transcript-list] [data-t]");
+      times = lines.map(function (l) { return Number(l.dataset.t); });
+      list = $("[data-transcript-list]");
+      current = null;
+      if (list) list.addEventListener("wheel", function () { userScrolledAt = Date.now(); }, { passive: true });
+    };
+    reindexTranscript();
     document.addEventListener("click", function (e) {
       var b = e.target.closest("[data-seek]");
       if (!b) return;
@@ -392,15 +397,33 @@
 
   // Watch page actions: start them with fetch, then poll the recording's JSON and swap in the server-rendered action bar when a status changes.
   var bar = $("[data-actions]");
+  // The action line never wraps: when its labels do not fit (long states such as Uploading to YouTube… beside Retry Drive upload), it drops to icons, whose title and aria-label keep the words.
+  function fitActions() {
+    var row = bar && $(".act-row", bar);
+    if (!row) return;
+    row.classList.remove("act-snug", "act-tight");
+    if (row.scrollWidth > row.clientWidth + 1) row.classList.add("act-snug");  // first only Download loses its word
+    if (row.scrollWidth > row.clientWidth + 1) row.classList.add("act-tight");
+  }
+  fitActions();
+  window.addEventListener("resize", function () { clearTimeout(fitActions.t); fitActions.t = setTimeout(fitActions, 100); });
   function signature(actions) {
     return Object.keys(actions).sort().map(function (k) { return k + ":" + ((actions[k] || {}).status || "") + ";"; }).join("");
   }
   function refreshBar() {
     return fetch(location.pathname, { headers: { Accept: "text/html" }, credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (html) {
-      var fresh = new DOMParser().parseFromString(html, "text/html").querySelector("[data-actions]");
+      var page = new DOMParser().parseFromString(html, "text/html");
+      var fresh = page.querySelector("[data-actions]");
       if (!fresh) return;
+      // Regenerate notes rewrites the notes and the transcript: bring both panels up to date with the bar. Their hidden state (the open tab) stays as it is.
+      var notesSig = function (el) { var m = /notes:([^;]*);/.exec(el.dataset.sig || ""); return m ? m[1] : ""; };
+      if (notesSig(fresh) !== notesSig(bar)) {
+        ["[data-notes-panel]", "[data-transcript-panel]"].forEach(function (sel) { var a = $(sel), b = page.querySelector(sel); if (a && b) a.innerHTML = b.innerHTML; });
+        if (reindexTranscript) reindexTranscript();
+      }
       bar.replaceWith(fresh);
       bar = fresh;
+      fitActions();
       if (bar.dataset.busy) { pollUntil = Date.now() + 10 * 60 * 1000; poll(); }
     });
   }
@@ -656,12 +679,14 @@
     });
   }
 
-  // Calendar: open the week scrolled to the morning or the first meeting, and keep the now-line on the clock.
+  // Calendar: open the week scrolled to the current time (a third of the way down), else the first meeting, else 08:00, and keep the now-line on the clock. Offsets are inside the hour grid; the sticky day header sits above it in the same scroller.
   var weekScroll = $("[data-week-scroll]");
-  if (weekScroll) {
+  var weekBody = $("[data-week-body]");
+  if (weekScroll && weekBody) {
     var nowLine = $("[data-now-line]");
-    var firstBlock = $(".ev-abs", weekScroll);
-    var target = nowLine ? nowLine.offsetTop - 160 : firstBlock ? Math.min.apply(null, $$(".ev-abs", weekScroll).map(function (b) { return b.offsetTop; })) - 24 : 0;
+    var blocks = $$(".ev-abs", weekScroll);
+    var hourPx = Number(weekBody.dataset.hour), firstHour = Number(weekBody.dataset.first);
+    var target = nowLine ? nowLine.offsetTop - weekScroll.clientHeight / 3 : blocks.length ? Math.min.apply(null, blocks.map(function (b) { return b.offsetTop; })) - 24 : Math.max(0, 8 - firstHour) * hourPx;
     weekScroll.scrollTop = Math.max(0, target);
     if (nowLine) setInterval(function () {
       var ist = new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60000);
@@ -739,6 +764,30 @@
     function showPressed(ids) {
       $$("[data-fp-form]", picker).forEach(function (f) { f.querySelector("button").setAttribute("aria-pressed", ids.indexOf(f.dataset.folder) >= 0 ? "true" : "false"); });
     }
+    // The colour a recording shows: the folder picked for it if it is still in that folder, else its first coloured folder in the picker's order (the server's views.FolderColors rule).
+    var pickedColor = "";
+    function effectiveColor() {
+      var rows = $$("[data-fp-form]", picker).filter(function (f) { return f.dataset.color && f.querySelector("button").getAttribute("aria-pressed") === "true"; });
+      var chosen = rows.filter(function (f) { return f.dataset.folder === pickedColor; })[0] || rows[0];
+      return chosen ? { folder: chosen.dataset.folder, color: chosen.dataset.color } : { folder: "", color: "" };
+    }
+    function showColor() {
+      var eff = effectiveColor();
+      $$("[data-fp-color-form]", picker).forEach(function (f) {
+        var on = f.dataset.folder === eff.folder;
+        f.querySelector("button").setAttribute("aria-pressed", on ? "true" : "false");
+        f.querySelector("[name=folder_id]").value = on && pickedColor ? "" : f.dataset.folder;
+      });
+      return eff;
+    }
+    function repaintCard(bot) {
+      var eff = showColor();
+      var card = $('.rec[data-bot="' + bot + '"]');
+      var meta = card && $(".rec-meta", card), dot = card && $("[data-color-dot]", card);
+      if (!dot && meta && eff.color) { dot = document.createElement("span"); dot.setAttribute("data-color-dot", ""); meta.insertBefore(dot, meta.firstChild); }
+      if (dot) { dot.className = "cdot" + (eff.color ? " fc-" + eff.color : ""); dot.hidden = !eff.color; }
+      if (pickerItem) pickerItem.dataset.colorFolder = pickedColor;
+    }
     function redrawChips(bot) {
       var card = $('.rec[data-bot="' + bot + '"]');
       if (!card) return;
@@ -748,12 +797,15 @@
       $$("[data-fp-form]", picker).forEach(function (f) {
         if (f.querySelector("button").getAttribute("aria-pressed") !== "true") return;
         var a = document.createElement("a");
-        a.className = "chip chip-link";
+        a.className = "chip chip-link" + (f.dataset.color ? " fc fc-" + f.dataset.color : "");
         a.href = pickerBase + "/directories/" + f.dataset.folder;
         a.title = f.dataset.path;
         var svg = f.querySelectorAll(".fp-row svg")[1];
-        if (svg) { var c = svg.cloneNode(true); c.setAttribute("class", "h-3 w-3"); a.appendChild(c); }
-        a.appendChild(document.createTextNode(f.dataset.name));
+        if (svg) { var c = svg.cloneNode(true); c.setAttribute("class", "h-3 w-3 shrink-0"); a.appendChild(c); }
+        var name = document.createElement("span");
+        name.className = "truncate";
+        name.textContent = f.dataset.name;
+        a.appendChild(name);
         chips.appendChild(a);
       });
     }
@@ -764,6 +816,8 @@
       pickerOpener = item;
       picker.dataset.bot = item.dataset.foldersFor;
       showPressed((item.dataset.folderIds || "").split(",").filter(Boolean));
+      pickedColor = item.dataset.colorFolder || "";
+      showColor();
       var name = $("[data-fp-name]", picker);
       if (name) name.textContent = item.dataset.title || "";
       if (fpError) fpError.classList.add("hidden");
@@ -772,7 +826,21 @@
       if (menu) { menu.removeAttribute("open"); pickerOpener = menu.querySelector("summary") || item; }  // the menu item is hidden once the menu shuts, so focus goes back to the menu's button
       openDialog("folder-picker");
     });
-    if (picker.hasAttribute("data-reload-on-change")) { var nameEl = $("[data-fp-name]", picker), h1 = $("h1"); if (nameEl && h1) nameEl.textContent = h1.textContent; }
+    if (picker.hasAttribute("data-reload-on-change")) { var nameEl = $("[data-fp-name]", picker), h1 = $("h1"); if (nameEl && h1) nameEl.textContent = h1.textContent; var pressedColor = $("[data-fp-color-form] [aria-pressed=true]", picker); pickedColor = pressedColor ? pressedColor.closest("form").dataset.folder : ""; }
+    document.addEventListener("submit", function (e) {
+      var form = e.target.closest("[data-fp-color-form]");
+      if (!form || !picker.contains(form)) return;
+      e.preventDefault();
+      var bot = picker.dataset.bot, btn = form.querySelector("button"), value = form.querySelector("[name=folder_id]").value;
+      btn.disabled = true;
+      fetch(pickerBase + "/data/recordings/" + encodeURIComponent(bot) + "/color", { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ folder_id: value ? Number(value) : null }) }).then(function (r) {
+        btn.disabled = false;
+        if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { if (fpError) { fpError.textContent = d.detail || "That did not save. Try again."; fpError.classList.remove("hidden"); } });
+        pickedColor = value;
+        pickerChanged = true;
+        repaintCard(bot);
+      }, function () { btn.disabled = false; if (fpError) { fpError.textContent = "Network error. Try again."; fpError.classList.remove("hidden"); } });
+    });
     document.addEventListener("submit", function (e) {
       var form = e.target.closest("[data-fp-form]");
       if (!form || !picker.contains(form)) return;
@@ -790,6 +858,8 @@
         var ids = pressedIds();
         if (pickerItem) pickerItem.dataset.folderIds = ids.join(",");
         redrawChips(bot);
+        if (on && pickedColor === fid) pickedColor = "";  // the server drops a colour picked from a folder the recording leaves
+        repaintCard(bot);
         var lib = $("[data-lib][data-current-folder]");
         var card = $('.rec[data-bot="' + bot + '"]');
         if (lib && card && lib.dataset.currentFolder === fid) { card.hidden = on; if (on) card.setAttribute("data-removed", ""); else card.removeAttribute("data-removed"); }
