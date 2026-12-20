@@ -1,4 +1,6 @@
 FROM python:3.12-slim
+# ffmpeg makes the thumbnails and filmstrips (recorder_glue/thumbs.py).
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 RUN useradd --create-home --uid 10001 glue
 WORKDIR /app
 COPY pyproject.toml ./

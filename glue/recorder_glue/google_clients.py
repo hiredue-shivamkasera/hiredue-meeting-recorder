@@ -113,6 +113,15 @@ class GoogleClients:
         v = items[0]
         return {"upload": v["status"].get("uploadStatus", ""), "rejection": v["status"].get("rejectionReason", ""), "failure": v["status"].get("failureReason", ""), "processing": (v.get("processingDetails") or {}).get("processingStatus", "")}
 
+    def videos_status(self, video_ids: list[str]) -> dict[str, dict[str, str] | None]:
+        """One videos.list call (1 quota unit) for up to 50 ids: upload status and the rejection or failure reason for each, None for an id YouTube no longer lists."""
+        out: dict[str, dict[str, str] | None] = {v: None for v in video_ids}
+        items = self._svc("youtube", "v3").videos().list(part="status", id=",".join(video_ids[:50]), maxResults=50).execute().get("items", [])
+        for v in items:
+            st = v.get("status") or {}
+            out[v["id"]] = {"upload": st.get("uploadStatus", ""), "rejection": st.get("rejectionReason", ""), "failure": st.get("failureReason", ""), "privacy": st.get("privacyStatus", "")}
+        return out
+
     def add_to_playlist(self, playlist_id: str, video_id: str) -> None:
         if not playlist_id:
             return
@@ -298,9 +307,9 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
-    def gmail_message_ids(self, query: str) -> list[str]:
+    def gmail_message_ids(self, query: str, max_results: int = 50) -> list[str]:
         """Ids of recorder@'s messages matching a Gmail search, newest first; first page only, which is plenty for a minute's mail. Needs gmail.readonly on the account token."""
-        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=50).execute()
+        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=max_results).execute()
         return [m["id"] for m in body.get("messages", [])]
 
     def gmail_message(self, message_id: str) -> dict[str, Any]:

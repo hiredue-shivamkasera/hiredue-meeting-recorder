@@ -30,10 +30,12 @@ from .jobs import JobStore
 from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
-from . import access, dashboard, views
+from . import access, dashboard, views, youtube_check
+from . import library as library_mod  # app.library is the /recordings page handler
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
+from .thumbs import Thumbnailer
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -76,6 +78,12 @@ class Worker:
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
         self._timer_lock = threading.Lock()
+        self.blobs = RecordingBlobs(settings.azure_storage_account_name, settings.azure_storage_account_key, settings.azure_recording_container)
+        self.thumbs = Thumbnailer(jobs=self.jobs, blobs=self.blobs, attendee=self.attendee, bot_name=settings.bot_name, container=settings.azure_recording_container, work_dir=settings.work_dir, busy=self.bot_in_a_call)
+
+    def bot_in_a_call(self) -> bool:
+        """True while any bot is joining, waiting, recording or leaving a call: background work that eats CPU (thumbnails) waits for it to end."""
+        return any(b.get("state") in dashboard.IN_CALL_STATES for b in self.attendee.active_bots())
 
     @property
     def google(self) -> GoogleClients:
@@ -96,6 +104,17 @@ class Worker:
             t.start()
         # Its own thread so startup is not held up by a minute of Attendee calls for recordings made before v2.
         threading.Thread(target=self._backfill_times, name="glue-backfill", daemon=True).start()
+        threading.Thread(target=self.thumbs.loop, name="glue-thumbs", daemon=True).start()
+        threading.Thread(target=self._youtube_check_loop, name="glue-youtube-check", daemon=True).start()
+
+    def _youtube_check_loop(self) -> None:
+        """At start-up and then daily: flag recordings whose YouTube copy YouTube removed (youtube_check.py)."""
+        while True:
+            try:
+                log.info("youtube check: %s", json.dumps(youtube_check.check_youtube(self.jobs, lambda ids: self.google.videos_status(ids))))
+            except Exception:
+                log.exception("youtube check failed")
+            time.sleep(youtube_check.CHECK_EVERY_S)
 
     def _backfill_times(self) -> None:
         try:
@@ -108,7 +127,9 @@ class Worker:
         return self._action_qs["youtube" if action == "youtube" else "doc"]
 
     def pipeline(self) -> RecordingPipeline:
-        return RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+        p = RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+        p.blobs = self.blobs  # lets the run check the MP4's size when it first stores the blob name
+        return p
 
     def request_action(self, bot_id: str, action: str, by: str) -> dict[str, Any]:
         """Queues an on-demand action unless it is already queued, running or done; returns its state entry. Raises ValueError when the recording is not ready for it."""
@@ -177,6 +198,7 @@ class Worker:
             try:
                 if kind == "recording":
                     self.pipeline().run(ref)
+                    self.thumbs.wake()
                 elif kind == "video_shift":
                     self.pipeline().backfill_video_shift(ref)
             except Exception:
@@ -297,13 +319,13 @@ async def asset_cache_headers(request: Request, call_next):
     return response
 
 
-# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src.
+# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video and the thumbnails redirect to the Blob container, hence media-src and img-src.
 CSP = "; ".join((
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    "img-src 'self' data:",
+    "img-src 'self' data: https://*.blob.core.windows.net",
     "media-src 'self' https://*.blob.core.windows.net",
     "connect-src 'self'",
     "object-src 'none'",
@@ -399,6 +421,7 @@ def _health(request: Request) -> dict[str, Any]:
         "disk": lambda: status_mod.check_disk(s.work_dir if os.path.exists(s.work_dir) else "/"),
         "recent_jobs": lambda: status_mod.check_recent_jobs(worker.jobs.recent(5)),
         "recording_now": recording_now,
+        "gmail_invites": lambda: status_mod.check_gmail_watch(getattr(worker, "gmail_invites", None)),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
 
@@ -426,10 +449,6 @@ def _view_choice(request: Request) -> str:
     return v if v in VIEWS else ""
 
 
-def _matches(r: dict[str, Any], q: str) -> bool:
-    return q.lower() in " ".join((r["title"], r["attended"], r["people"], r["date"], r["date_label"])).lower()
-
-
 @app.get("/meetings")
 def meetings(request: Request):
     """Two tabs: Recorded (a grid of thumbnails, or a list) and Upcoming (the next 90 days, a repeating meeting folded into one row). ?tab=upcoming, ?view=grid|list, ?q= searches the recorded ones."""
@@ -440,13 +459,14 @@ def meetings(request: Request):
     qp = request.query_params
     tab = "upcoming" if qp.get("tab") == "upcoming" else "recorded"
     q = qp.get("q", "").strip()
-    rows, states = _visible_and_states(request, user)
-    cards = _cards(request, [r for r in rows if not q or _matches(r, q)], rows, states)
+    rows = _visible(request, user)
+    options = _folder_options(request, rows)
+    cards = _cards(rows, _folders(request).memberships(), options, q=q)
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
     return _render(
         request, "meetings.html", page="meetings", user=user, health=_health(request), tab=tab, view=_view_choice(request), q=q,
-        cards=cards, total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=_folder_options(request, rows), clock=_clock(now),
+        cards=cards, total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
     )
 
 
@@ -516,21 +536,30 @@ async def record_now(request: Request):
 
 @app.post("/schedule")
 async def schedule(request: Request):
+    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/502 {detail}; a plain form post is sent back to the page in 'back' (default the dashboard) with a message."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
-    form = {k: str(v) for k, v in (await request.form()).items()}
-    back = _safe_path(form.pop("back", None), "/")  # the calendar's dialog sends people back to the week they were on
+    body = await _payload(request)
+    wants_json = "application/json" in request.headers.get("accept", "")
+    back = _safe_path(body.get("back"), "/")
     try:
-        spec = dashboard.schedule_request(form, user, s.recorder_email)
-        record = spec.pop("record")
-        ev = worker.google.create_event(**spec)
-        if not record:
-            worker.jobs.set_override(ev["id"], False, set_by=user)
-        worker.enqueue("sync")
-        return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}", path=back)
+        spec = dashboard.schedule_request(body, user, s.recorder_email, now=datetime.now(timezone.utc) if wants_json else None)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400) if wants_json else _back(request, err=f"Could not create the meeting: {e}", path=back)
+    record = spec.pop("record")
+    try:
+        ev = await run_in_threadpool(worker.google.create_event, **spec)
     except Exception as e:  # noqa: BLE001
-        return _back(request, err=f"Could not create the meeting: {e}", path=back)
+        log.warning("schedule by %s failed: %s", user, e)
+        return JSONResponse({"detail": f"Google Calendar did not create the meeting: {e}"}, status_code=502) if wants_json else _back(request, err=f"Could not create the meeting: {e}", path=back)
+    if not record:
+        worker.jobs.set_override(ev["id"], False, set_by=user)
+    worker.enqueue("sync")
+    log.info("meeting %s scheduled by %s for %s", ev["id"], user, spec["start_iso"])
+    if wants_json:
+        return JSONResponse({"event_id": ev["id"], "start": spec["start_iso"], "end": spec["end_iso"], "html_link": ev.get("link", ""), "meet_link": ev.get("meet", ""), "record": record, "attendees": spec["attendees"]}, status_code=201)
+    return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}", path=back)
 
 
 @app.post("/recordings/{bot_id}/email")
@@ -621,21 +650,13 @@ def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
     return job
 
 
-def _visible_and_states(request: Request, user: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
-    """recorded_meetings rows for every recording the person can open, plus each job's light state (no transcript) by bot id for the pictures on cards. Every page that lists recordings goes through here, so the access rule lives in one place."""
+def _visible(request: Request, user: str) -> list[dict[str, Any]]:
+    """recorded_meetings rows for every recording the person can open. Every page, count and folder that lists recordings goes through here, so the access rule lives in one place."""
     s: Settings = request.app.state.settings
     jobs = request.app.state.worker.jobs
-    listing = jobs.listing(5000)
-    rows = dashboard.recorded_meetings(listing, user, s.admin_emails, s.email_domain, jobs.all_viewers())
+    rows = dashboard.recorded_meetings(jobs.listing(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
     # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
-    rows = sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
-    seen = {r["bot_id"] for r in rows}
-    return rows, {j["bot_id"]: j.get("state") or {} for j in listing if j["bot_id"] in seen}
-
-
-def _visible(request: Request, user: str) -> list[dict[str, Any]]:
-    """recorded_meetings rows for every recording the person can open."""
-    return _visible_and_states(request, user)[0]
+    return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
 
 def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -643,16 +664,44 @@ def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[s
     return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
 
 
-def _cards(request: Request, shown: list[dict[str, Any]], rows: list[dict[str, Any]], states: dict[str, dict[str, Any]], options: list[dict[str, Any]] | None = None, memberships: dict[str, set[int]] | None = None) -> list[dict[str, Any]]:
-    """shown (a subset of rows) dressed for the grid and list views; rows is everything the viewer can open, used to size each repeating series."""
-    options = options if options is not None else _folder_options(request, rows)
-    memberships = memberships if memberships is not None else views.memberships_from(_folders(request))
+def _cards(rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "") -> list[dict[str, Any]]:
+    """The cards for Meetings and Directories. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw. Each repeating series is sized over all of rows."""
+    by_id = {r["bot_id"]: r for r in rows}
     year = str(datetime.now(dashboard.IST).year)
     series_size: dict[str, int] = {}
     for r in rows:
         if r["series_id"]:
             series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
-    return [views.card(r, states.get(r["bot_id"], {}), memberships.get(r["bot_id"]), options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0) for r in shown]
+    out = []
+    for item in library_mod.library_items(rows, memberships, folder=folder, q=q):
+        r = by_id[item["bot_id"]]
+        out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0))
+    return out
+
+
+def visible_ids(request: Request, user: str) -> set[str]:
+    """Bot ids of every recording the person can open: the one visibility rule behind every list, count and folder."""
+    return {r["bot_id"] for r in _visible(request, user)}
+
+
+def library_for(request: Request, user: str, folder: str = "all", q: str = "", sort: str = "newest") -> list[dict[str, Any]]:
+    """The recordings the person can open, shaped by library_mod.library_item: what /data/library returns and what the Meetings and Directories pages should render, so both share one code path. folder is 'all', 'unfiled' or a folder id; an unknown folder raises a 404, a malformed one a 400."""
+    target: str | int = folder or library_mod.FOLDER_ALL
+    if target not in (library_mod.FOLDER_ALL, library_mod.FOLDER_UNFILED):
+        try:
+            target = int(target)
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail="folder is a folder id, 'unfiled' or 'all'") from e
+        _folder_call(_folders(request).get, target)
+    return library_mod.library_items(_visible(request, user), _folders(request).memberships(), folder=target, q=q, sort=sort if sort in library_mod.SORTS else "newest")
+
+
+@app.get("/data/library")
+def library_data(request: Request) -> dict[str, Any]:
+    """?folder=<id|unfiled|all>&q=&sort=<newest|oldest|title>. Every recording the person can open, filtered and sorted, as {"items": [...], "count": n}."""
+    qp = request.query_params
+    items = library_for(request, _user(request), qp.get("folder", "all"), qp.get("q", ""), qp.get("sort", "newest"))
+    return {"items": items, "count": len(items)}
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -691,17 +740,48 @@ def _signed_redirect(url: str) -> RedirectResponse:
 
 @app.get("/r/{bot_id}/stream")
 def stream_recording(bot_id: str, request: Request):
-    _viewable(request, _user(request), bot_id)
+    job = _viewable(request, _user(request), bot_id)
+    if job["state"].get("video_missing"):
+        raise HTTPException(status_code=404, detail="this recording has no video file")
     name = blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     return _signed_redirect(_blobs(request).playback_url(name))
 
 
+IMAGE_CACHE_S = 600  # the browser reuses a thumbnail redirect this long; blob.IMAGE_TTL keeps the link alive past it
+
+
+def _image_redirect(request: Request, bot_id: str, which: str) -> RedirectResponse:
+    """A grid page asks for dozens of these at once, so the access check reads the state without transcript and notes, once."""
+    s: Settings = request.app.state.settings
+    user = _user(request)
+    jobs = request.app.state.worker.jobs
+    st = jobs.light_state(bot_id)
+    if st is None or not access.can_view_recording(user, st, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
+        raise HTTPException(status_code=404, detail="no such recording")
+    name = st.get("thumb") if which == "thumb" else (st.get("strip") or {}).get("blob")
+    if not name:
+        raise HTTPException(status_code=404, detail=f"no {which} for this recording yet")
+    return RedirectResponse(_blobs(request).image_url(name), status_code=302, headers={"Cache-Control": f"private, max-age={IMAGE_CACHE_S}"})
+
+
+@app.get("/r/{bot_id}/thumb.jpg")
+def recording_thumb(bot_id: str, request: Request):
+    """The frame from the moment the most people were in the call; 404 until the thumbnailer has made it."""
+    return _image_redirect(request, bot_id, "thumb")
+
+
+@app.get("/r/{bot_id}/strip.jpg")
+def recording_strip(bot_id: str, request: Request):
+    """The filmstrip sprite sheet; its layout is 'strip' in /data/recordings/{id}."""
+    return _image_redirect(request, bot_id, "strip")
+
+
 @app.get("/r/{bot_id}/download")
 def download_recording(bot_id: str, request: Request):
     job = _viewable(request, _user(request), bot_id)
-    name = blob_name(request, bot_id)
+    name = None if job["state"].get("video_missing") else blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     meta = job["state"].get("meta") or {}
@@ -735,7 +815,7 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     acc = _access(request)
     series_id = job["state"].get("series_id")
     series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
-    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=_folders(request).folder_of(bot_id), series=series)
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
 
 
 async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
@@ -748,7 +828,7 @@ async def _form_or_json(request: Request, default_back: str, ok: str, work) -> A
         work(body)
     except HTTPException as e:
         # A form post always lands back on a page; a missing folder sends people to the library rather than to that folder's own 404.
-        return _back(request, err=str(e.detail), path="/recordings" if e.status_code == 404 else back)
+        return _back(request, err=str(e.detail), path="/directories" if e.status_code == 404 else back)
     return _back(request, ok=ok, path=back)
 
 
@@ -792,20 +872,60 @@ async def remove_viewer(bot_id: str, request: Request):
 
 @app.post("/data/recordings/{bot_id}/folder")
 async def file_recording(bot_id: str, request: Request):
-    """Body {"folder_id": n} files the recording there; {"folder_id": null} or an empty value takes it out of every folder."""
-    _viewable(request, _user(request), bot_id)
+    """v2's Move to folder, kept for old pages: body {"folder_id": n} adds folder n to the ones the recording is already in; {"folder_id": null} or an empty value takes it out of every folder. New callers use /data/recordings/{id}/folders."""
+    user = _user(request)
+    _manageable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         raw = body.get("folder_id")
         try:
-            _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
+            if raw in (None, ""):
+                _folders(request).assign(bot_id, None, by=user)
+            else:
+                _folders(request).add(bot_id, int(raw), user)
         except KeyError as e:
             raise HTTPException(status_code=404, detail="no such folder") from e
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
-        return {"folder": _folders(request).folder_of(bot_id)}
+        return {"folder": _folders(request).folder_of(bot_id), "folders": _folders(request).folders_of(bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}", "Moved.", work)
+
+
+@app.get("/data/recordings/{bot_id}/folders")
+def recording_folders(bot_id: str, request: Request) -> dict[str, Any]:
+    """Every folder the recording is in, each {id, name, path: [{id, name}, ... from the top level down to itself]}."""
+    _viewable(request, _user(request), bot_id)
+    return {"folders": _folders(request).folders_of(bot_id)}
+
+
+@app.post("/data/recordings/{bot_id}/folders")
+async def add_to_folder(bot_id: str, request: Request):
+    """Body {"folder_id": n} (JSON or form) puts the recording in folder n as well as wherever it already is. Founders and invitees only: people added on the Access panel watch, they do not file."""
+    user = _user(request)
+    _manageable(request, user, bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        folder_id = _int_or_none(body.get("folder_id"))
+        if folder_id is None:
+            raise HTTPException(status_code=400, detail="folder_id is required")
+        _folder_call(_folders(request).add, bot_id, folder_id, user)
+        return {"folders": _folders(request).folders_of(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Added to folder.", work)
+
+
+@app.delete("/data/recordings/{bot_id}/folders/{folder_id}")
+@app.post("/data/recordings/{bot_id}/folders/{folder_id}/remove")  # the same, for an HTML form, which cannot send DELETE
+async def remove_from_folder(bot_id: str, folder_id: int, request: Request):
+    """Takes the recording out of one folder and leaves the others. Removing it from a folder it is not in is not an error. Founders and invitees only."""
+    _manageable(request, _user(request), bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        _folders(request).remove(bot_id, folder_id)
+        return {"folders": _folders(request).folders_of(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Removed from folder.", work)
 
 
 def _folder_call(fn, *args):
@@ -830,7 +950,7 @@ def _int_or_none(value: Any) -> int | None:
 @app.get("/data/folders")
 def list_folders(request: Request) -> dict[str, Any]:
     user = _user(request)
-    return {"tree": _folders(request).tree({r["bot_id"] for r in _visible(request, user)})}
+    return {"tree": _folders(request).tree(visible_ids(request, user))}
 
 
 @app.post("/data/folders")
@@ -842,10 +962,10 @@ async def create_folder(request: Request):
         made.update(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user))
         return JSONResponse(made, status_code=201)
 
-    answer = await _form_or_json(request, "/recordings", "Folder created.", work)
+    answer = await _form_or_json(request, "/directories", "Folder created.", work)
     # A form post lands in the new folder, so the next thing the person sees is where they will file recordings.
     if made and _from_form(request) and isinstance(answer, RedirectResponse):
-        return _back(request, ok=f"Created {made['name']}.", path=f"/recordings?folder={made['id']}")
+        return _back(request, ok=f"Created {made['name']}.", path=f"/directories/{made['id']}")
     return answer
 
 
@@ -863,7 +983,7 @@ async def update_folder(folder_id: int, request: Request):
             _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
         return _folder_call(fs.get, folder_id)
 
-    return await _form_or_json(request, f"/recordings?folder={folder_id}", "Folder saved.", work)
+    return await _form_or_json(request, f"/directories/{folder_id}", "Folder saved.", work)
 
 
 @app.delete("/data/folders/{folder_id}")
@@ -875,7 +995,7 @@ async def delete_folder(folder_id: int, request: Request):
         _folder_call(_folders(request).delete, folder_id)
         return {"deleted": folder_id}
 
-    return await _form_or_json(request, "/recordings", "Folder deleted.", work)
+    return await _form_or_json(request, "/directories", "Folder deleted.", work)
 
 
 @app.get("/data/folders/{folder_id}/recordings")
@@ -912,29 +1032,27 @@ def directories(request: Request, key: str = ""):
     q = request.query_params.get("q", "").strip()
     if not key and request.query_params.get("folder"):
         return recordings_moved(request)  # the phone's folder picker submits ?folder= when JavaScript is off
-    rows, states = _visible_and_states(request, user)
+    rows = _visible(request, user)
     visible = {r["bot_id"] for r in rows}
     options = _folder_options(request, rows)
-    memberships = views.memberships_from(_folders(request))
+    memberships = _folders(request).memberships()
     filed = {b for b, ids in memberships.items() if ids}
     counts = views.deep_counts(options, memberships, visible)
     current, subfolders = None, []
+    folder: str | int = library_mod.FOLDER_ALL
     if key == "unfiled":
-        shown = [r for r in rows if r["bot_id"] not in filed]
+        folder = library_mod.FOLDER_UNFILED
     elif key:
         current = next((o for o in options if str(o["id"]) == key), None)
         if current is None:
             raise HTTPException(status_code=404, detail="no such folder")
-        shown = [r for r in rows if current["id"] in memberships.get(r["bot_id"], set())]
+        folder = current["id"]
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] == current["id"]]
     else:
-        shown = rows
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
-    if q:
-        shown = [r for r in shown if _matches(r, q)]
     return _render(
         request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=None, key=key, q=q, view=_view_choice(request),
-        cards=_cards(request, shown, rows, states, options, memberships), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
+        cards=_cards(rows, memberships, options, folder=folder, q=q), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
     )
@@ -946,24 +1064,25 @@ def watch(bot_id: str, request: Request):
     user = _user(request)
     job = _viewable(request, user, bot_id)
     acc = _access(request)
-    rows, states = _visible_and_states(request, user)
+    rows = _visible(request, user)
     series_id = job["state"].get("series_id") or ""
+    fs = _folders(request)
     options = _folder_options(request, rows)
-    memberships = views.memberships_from(_folders(request))
-    mine = memberships.get(bot_id, set())
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=None, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
-    look = views.media(job["state"], bot_id)
+    in_folders = fs.folders_of(bot_id)
+    mine = {f["id"] for f in in_folders}
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
     if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
-    nxt = [{**r, **views.media(states.get(r["bot_id"], {}), r["bot_id"]), "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, memberships)]
+    nxt = [{**r, "has_video": r["has_video_file"], "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, fs.memberships())]
     return _render(
         request, "watch.html", page="directories", user=user, health=None, r=detail, look=look,
-        strip=views.filmstrip(look["strip"], f"/r/{bot_id}/strip.jpg", detail["duration_s"]) if look["has_video"] else None,
+        strip=views.filmstrip(detail["strip"], detail["duration_s"]) if look["has_video"] else None,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
-        up_next=nxt, folders=options, in_folders=mine, crumbs=views.folder_paths(options, mine),
+        up_next=nxt, folders=options, in_folders=mine, crumbs=sorted((f["path"] for f in in_folders), key=lambda t: [c["name"].casefold() for c in t]),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
     )
 

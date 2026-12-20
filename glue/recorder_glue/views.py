@@ -87,19 +87,12 @@ def clock_label(seconds: Any) -> str:
     return f"{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
-def _ids(value: Any) -> set[int]:
-    """A folder id, a set of them, or None, as a set: v2 filed a recording in one folder, v3 in several."""
-    if value is None:
-        return set()
-    return set(value) if isinstance(value, (set, frozenset, list, tuple)) else {value}
-
-
-def up_next(current: str, series_id: str, folder_id: int | set[int] | None, rows: list[dict[str, Any]], filed: dict[str, Any], limit: int = 8) -> list[dict[str, Any]]:
-    """Recordings to show beside the player: the same series first, then a folder this one is in, then the newest. rows are recorded_meetings rows, newest first; folder_id is the current recording's folder or set of folders; filed maps bot_id to a folder id or a set of them. Each row gains 'reason'."""
+def up_next(current: str, series_id: str, folder_ids: int | set[int] | None, rows: list[dict[str, Any]], filed: dict[str, set[int]], limit: int = 8) -> list[dict[str, Any]]:
+    """Recordings to show beside the player: the same series first, then anything sharing a folder with this one, then the newest. rows are recorded_meetings rows, newest first; filed is FolderStore.memberships() (bot_id to its folder ids). Each row gains 'reason'."""
+    mine = set() if folder_ids is None else ({folder_ids} if isinstance(folder_ids, int) else set(folder_ids))
     out: list[dict[str, Any]] = []
     seen = {current}
-    mine = _ids(folder_id)
-    for reason, keep in (("series", lambda r: bool(series_id) and r.get("series_id") == series_id), ("folder", lambda r: bool(mine & _ids(filed.get(r["bot_id"])))), ("recent", lambda r: True)):
+    for reason, keep in (("series", lambda r: bool(series_id) and r.get("series_id") == series_id), ("folder", lambda r: bool(mine & _as_set(filed.get(r["bot_id"])))), ("recent", lambda r: True)):
         for r in rows:
             if len(out) >= limit:
                 return out
@@ -107,6 +100,10 @@ def up_next(current: str, series_id: str, folder_id: int | set[int] | None, rows
                 out.append({**r, "reason": reason})
                 seen.add(r["bot_id"])
     return out
+
+
+def _as_set(v: Any) -> set[int]:
+    return set() if v is None else ({v} if isinstance(v, int) else set(v))
 
 
 def folder_options(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -141,17 +138,10 @@ def folder_trail(options: list[dict[str, Any]], folder_id: int | None) -> list[d
     return trail
 
 
-def memberships_from(store: Any) -> dict[str, set[int]]:
-    """bot_id to the set of folder ids it is filed in. Uses FolderStore.memberships() (v3, a recording in several folders) and falls back to assignments() (v2, one folder each)."""
-    if hasattr(store, "memberships"):
-        return {b: set(ids) for b, ids in store.memberships().items()}
-    return {b: {f} for b, f in store.assignments().items()}
-
-
 def folder_paths(options: list[dict[str, Any]], folder_ids: Any) -> list[list[dict[str, Any]]]:
     """One breadcrumb per folder a recording is in, each a list of {id, name} from the top level down, sorted by path. Folders that no longer exist are left out."""
     known = {o["id"] for o in options}
-    trails = [[{"id": f["id"], "name": f["name"]} for f in folder_trail(options, fid)] for fid in _ids(folder_ids) if fid in known]
+    trails = [[{"id": f["id"], "name": f["name"]} for f in folder_trail(options, fid)] for fid in _as_set(folder_ids) if fid in known]
     return sorted(trails, key=lambda t: [c["name"].lower() for c in t])
 
 
@@ -177,41 +167,29 @@ def folder_nav(options: list[dict[str, Any]], counts: dict[int, int], current: i
     return top
 
 
-def media(state: dict[str, Any], bot_id: str) -> dict[str, Any]:
-    """What a card or the watch page needs to draw a recording's picture: thumb_url (None until the thumbnail exists), has_video (false when the MP4 is known to be missing or empty), youtube_removed and the filmstrip metadata."""
-    has_file = bool(state.get("blob_name")) or "blob_name" not in state
-    strip = state.get("strip") if isinstance(state.get("strip"), dict) else None
-    return {
-        "thumb_url": f"/r/{bot_id}/thumb.jpg" if state.get("thumb") else None,
-        "has_video": has_file and not state.get("video_missing") and not state.get("skipped"),
-        "youtube_removed": bool(state.get("youtube_removed")),
-        "strip": strip if strip and strip.get("count") and strip.get("interval_s") else None,
-    }
-
-
 def short_people(raw: str) -> dict[str, Any]:
     """'Shivam Kasera, Trisha Mukherjee, Sanglap Kundu' as first names for a card: {'shown': 'Shivam, Trisha', 'more': 1, 'all': the full list}."""
     names = [n.strip() for n in (raw or "").split(",") if n.strip() and n.strip() != "—"]
     return {"shown": ", ".join(n.split(" ")[0] for n in names[:2]), "more": max(0, len(names) - 2), "all": ", ".join(names)}
 
 
-def card(row: dict[str, Any], state: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], this_year: str, series_size: int = 0) -> dict[str, Any]:
-    """A recorded_meetings row dressed for the grid and list views: picture, length, short people line, folder chips and a date without the current year."""
+def card(row: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], this_year: str, series_size: int = 0) -> dict[str, Any]:
+    """A dashboard.recorded_meetings row (which already carries thumb_url, has_video_file and youtube_removed) dressed for the grid and list views: length, short people line, folder chips and a date without the current year."""
     label = row.get("date_label") or ""
     paths = folder_paths(options, folder_ids)
     return {
-        **row, **media(state, row["bot_id"]),
+        **row, "has_video": bool(row.get("has_video_file")),
         "duration": duration_label(row.get("duration_s")), "clock": clock_label(row.get("duration_s")),
         "date_short": label[: -len(this_year) - 1] if this_year and label.endswith(" " + this_year) else label,
         "who": short_people(row.get("attended") or row.get("people") or ""),
         "folders": [{"id": t[-1]["id"], "name": t[-1]["name"], "path": " / ".join(c["name"] for c in t)} for t in paths],
-        "folder_ids": sorted(_ids(folder_ids)),
+        "folder_ids": sorted(_as_set(folder_ids)),
         "series_size": series_size,
     }
 
 
-def filmstrip(strip: dict[str, Any] | None, src: str, duration_s: Any = None, tile_px: int = 128) -> dict[str, Any] | None:
-    """Frames of the sprite sheet for the scrollable timeline, each with its video time and the background offsets that show it at tile_px wide. None when the recording has no strip."""
+def filmstrip(strip: dict[str, Any] | None, duration_s: Any = None, tile_px: int = 128) -> dict[str, Any] | None:
+    """Frames of the sprite sheet (dashboard.strip_info: its layout plus 'url') for the scrollable timeline, each with its video time and the background offsets that show it at tile_px wide. None when the recording has no strip."""
     if not strip:
         return None
     try:
@@ -231,7 +209,7 @@ def filmstrip(strip: dict[str, Any] | None, src: str, duration_s: Any = None, ti
         if end is not None and t >= end:
             break
         frames.append({"i": i, "t": t, "stamp": _stamp(t), "x": round((i % cols) * tw * scale), "y": round((i // cols) * th * scale)})
-    return {"src": src, "frames": frames, "w": tile_px, "h": h, "sheet_w": round(cols * tw * scale), "sheet_h": round(rows * th * scale), "interval": interval}
+    return {"src": strip.get("url", ""), "frames": frames, "w": tile_px, "h": h, "sheet_w": round(cols * tw * scale), "sheet_h": round(rows * th * scale), "interval": interval}
 
 
 def _parse(iso: str) -> datetime:

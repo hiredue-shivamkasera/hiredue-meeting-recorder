@@ -69,19 +69,7 @@ app = app_mod.app
 app.state.settings = Settings.from_env()
 w = Worker()
 app.state.worker = w
-class ManyFolders(FolderStore):
-    """v3's memberships() on top of the v2 store, so the preview can show a recording in two folders."""
-
-    extra: dict = {}
-
-    def memberships(self):
-        out = {b: {f} for b, f in self.assignments().items()}
-        for b, ids in self.extra.items():
-            out.setdefault(b, set()).update(ids)
-        return out
-
-
-app.state.folders = fs = ManyFolders(DB)
+app.state.folders = fs = FolderStore(DB)
 
 PROD_NOTES = """## Summary
 - Onboarding drop-off is at the resume upload step: 41% of new users leave there, up from 33% two weeks ago.
@@ -212,7 +200,8 @@ product = fs.create("Product", None, TEAM["shivam"])
 roadmap = fs.create("Roadmap 2027", product["id"], TEAM["shivam"])
 for bot, folder in (("int1", finals), ("int0", backend), ("camp", campus), ("acme", acme), ("prod0", product), ("prod1", product), ("prod2", product)):
     fs.assign(bot, folder["id"])
-fs.extra = {"prod2": {roadmap["id"]}, "int1": {hiring["id"]}}
+fs.add("prod2", roadmap["id"])
+fs.add("int1", hiring["id"])
 
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
@@ -272,7 +261,7 @@ for name, (path, h) in pages.items():
     app_mod._health = lambda request, h=h or health_ok: h
     r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"], "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
-    html = re.sub(r'https://meetings\.hiredue\.com/r/([A-Za-z0-9_-]+)/thumb\.jpg', r'./thumbs/\1.svg', r.text).replace("https://meetings.hiredue.com/r/prod2/strip.jpg", "./strip.svg")
+    html = re.sub(r'https://meetings\.hiredue\.com/r/([A-Za-z0-9_-]+)/thumb\.jpg(\?v=\d+)?', r'./thumbs/\1.svg', r.text).replace("https://meetings.hiredue.com/r/prod2/strip.jpg?v=0", "./strip.svg")
     html = html.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/prod1/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
     # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
     open(f"{OUT}/{name}.html", "w").write(html.replace("</head>", "<style>header{position:static!important}body>div.flex{position:relative}aside.sidebar{position:absolute!important;top:0;bottom:0;height:auto!important}.content{position:relative}.tabbar{position:absolute!important}</style></head>", 1))
