@@ -181,3 +181,82 @@ def test_pages_report_server_timing(site):
         timing = client.get(path, headers=ME).headers["server-timing"]
         assert re.search(r"app;dur=\d+\.\d", timing) and "render;dur=" in timing, path
     assert "listing;dur=" in client.get("/meetings", headers=ME).headers["server-timing"]
+
+
+GUEST = as_user("guest@example.com")
+
+
+def test_only_hiredue_people_and_founders_may_send_the_recorder_or_create_meetings(site):
+    client, worker = site
+    r = client.post("/record-now", json={"meeting_url": "https://meet.google.com/abc-defg-hij"}, headers={**GUEST, **JSON})
+    assert r.status_code == 403 and worker.attendee.created == []
+    r = client.post("/record-now", data={"meeting_url": "https://meet.google.com/abc-defg-hij"}, headers={**GUEST, "Accept": "text/html"}, follow_redirects=False)
+    assert r.status_code == 303 and "err=Only+HireDue" in r.headers["location"]
+    r = client.post("/schedule", json={"title": "x", "start": "2099-01-05T10:00"}, headers={**GUEST, **JSON})
+    assert r.status_code == 403
+    for path in ("/meetings", "/calendar", "/directories"):
+        html = client.get(path, headers=GUEST).text
+        assert 'href="#send-recorder"' not in html and 'id="send-recorder"' not in html and "New meeting</a>" not in html and 'id="new-meeting"' not in html, path
+    assert 'id="new-meeting"' in client.get("/calendar", headers=ME).text
+
+
+def test_retry_is_for_people_who_may_manage_the_recording(site):
+    client, worker = site
+    worker.jobs.mark("bot_05", "failed", error="boom")
+    worker.jobs.add_viewer("bot_05", "viewer@hiredue.com", "a@hiredue.com")
+    viewer = as_user("viewer@hiredue.com")
+    assert "/recordings/bot_05/retry" not in client.get("/data/cards?bot=bot_05", headers=viewer).text
+    assert "/recordings/bot_05/retry" not in client.get("/r/bot_05", headers=viewer).text
+    assert client.post("/recordings/bot_05/retry", headers=viewer).status_code == 403
+    html = client.get("/data/cards?bot=bot_05", headers=ME).text
+    assert html.count('data-row-action="retry"') == 2  # list row and card menu, both through the script's disabling submit
+    r = client.post("/recordings/bot_05/retry", headers={**ME, **JSON})
+    assert r.status_code == 200 and r.json()["status"] == "queued" and ("recording", "bot_05") in worker.queued
+
+
+def test_sidebar_health_dot_comes_from_the_background_result(site):
+    client, worker = site
+    assert "health-dot-mini" not in client.get("/meetings", headers=ME).text  # no result yet, no dot, and no live checks on the page
+    worker.health_cache = {"ready": False, "verdict": "NOT READY", "warnings": [], "checked_at": "now", "checks": {}, "failed": ["google"]}
+    html = client.get("/meetings", headers=ME).text
+    assert "health-dot-mini" in html and "bg-red-500" in html
+
+
+def test_a_fetch_that_began_before_an_invalidation_is_not_cached(site):
+    _, worker = site
+    epoch = app_mod.events_epoch(worker)
+    app_mod._invalidate_events(worker)
+    assert app_mod.store_events(worker, epoch, [{"id": "stale"}]) is False and worker.events_cache is None
+    assert app_mod.store_events(worker, app_mod.events_epoch(worker), [{"id": "fresh"}]) is True
+
+
+def test_sync_reuses_its_own_fetch_for_the_events_cache(tmp_path):
+    from recorder_glue.app import Worker
+
+    class Fake:
+        def __init__(self):
+            self.full = 0
+
+        def calendar_events(self, cal, since=None):
+            if since is None:
+                self.full += 1
+                return [{"id": "a", "name": "A", "start_time": "2099-01-01T10:00:00Z"}, {"id": "b", "name": "B", "start_time": "2099-01-02T10:00:00Z"}]
+            return [{"id": "b", "name": "B moved", "start_time": "2099-01-03T10:00:00Z"}]
+
+    w = Worker.__new__(Worker)
+    w.attendee, w.s, w.events_cache = Fake(), type("S", (), {"attendee_calendar_id": "c"})(), None
+    w.refresh_events(list(w.attendee.calendar_events("c")), full=True, epoch=app_mod.events_epoch(w))
+    assert w.attendee.full == 1 and [e["id"] for e in w.events_cache[1]] == ["a", "b"]
+    w.refresh_events(w.attendee.calendar_events("c", since="x"), full=False, epoch=app_mod.events_epoch(w))
+    assert w.attendee.full == 1 and [e["name"] for e in w.events_cache[1]] == ["A", "B moved"]
+
+
+def test_generation_bumps_are_not_lost_across_threads(site):
+    _, worker = site
+    start = worker.jobs._gen
+    threads = [threading.Thread(target=lambda: [worker.jobs._bump() for _ in range(2000)]) for _ in range(8)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert worker.jobs._gen == start + 16000

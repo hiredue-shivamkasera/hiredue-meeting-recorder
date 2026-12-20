@@ -28,6 +28,7 @@ class JobStore:
     def __init__(self, path: str):
         self._path = path
         self._lock = threading.Lock()
+        self._gen_lock = threading.Lock()  # += is not atomic across threads; a lost bump could leave a stale memo in place
         self._gen = 0  # bumped by every write that changes what a page lists; memo() entries from an older generation are thrown away
         self._memo: dict[str, tuple[int, float, Any]] = {}
         self._memo_lock = threading.Lock()
@@ -42,7 +43,8 @@ class JobStore:
             c.execute("CREATE TABLE IF NOT EXISTS recording_access (bot_id TEXT NOT NULL, email TEXT NOT NULL, added_by TEXT, added_at TEXT NOT NULL, PRIMARY KEY (bot_id, email))")
 
     def _bump(self) -> None:
-        self._gen += 1
+        with self._gen_lock:
+            self._gen += 1
 
     def memo(self, key: str, compute: Callable[[], Any]) -> Any:
         """compute() once per write generation (or MEMO_TTL_S), shared by every request: the Meetings, Directories and Calendar pages all start from the same listing, and reading it means parsing every job's JSON. Callers must not mutate what it returns."""

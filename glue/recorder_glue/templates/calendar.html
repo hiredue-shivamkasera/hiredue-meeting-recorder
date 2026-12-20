@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
-{% from "_send.html" import send_button, send_dialog %}
+{% from "_send.html" import send_button, send_dialog with context %}
 {% block title %}Calendar{% endblock %}
 {% block width %}max-w-7xl{% endblock %}
 {% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
@@ -14,8 +14,8 @@
 
 {% block body %}
 <div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-  <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.<span class="hidden md:inline"> Click or drag on an empty slot to create a meeting.</span></p></div>
-  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}<a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a></div>
+  <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.{% if staff %}<span class="hidden md:inline"> Click or drag on an empty slot to create a meeting.</span>{% endif %}</p></div>
+  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}{% if staff %}<a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a>{% endif %}</div>
 </div>
 
 <div class="card">
@@ -76,7 +76,7 @@
   {% if not agenda %}<p class="hidden border-t px-4 py-3 text-center text-xs text-muted-foreground md:block">Nothing {{ 'on the calendar' if show_all else 'recorded' }} this {{ view }}.{% if not show_all %} Switch on “Show scheduled and missed” to see meetings the recorder did not attend.{% endif %}</p>{% endif %}
 </div>
 
-<dialog id="new-meeting" class="dialog" aria-labelledby="nm-title">
+{% if staff %}<dialog id="new-meeting" class="dialog" aria-labelledby="nm-title">
   <form method="post" action="{{ base }}/schedule" class="space-y-4" data-new-meeting-form data-back="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
     <input type="hidden" name="back" value="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
     <div class="flex items-start justify-between gap-4"><div><h2 id="nm-title" class="text-lg font-semibold">New meeting</h2><p class="mt-1 text-sm text-muted-foreground">Sends a Google Calendar invite with a Meet link from recorder@hiredue.com. You are added automatically.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
@@ -91,6 +91,6 @@
     <p class="hidden rounded-md bg-red-50 px-3 py-2 text-sm text-red-700" role="alert" data-form-error></p>
     <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-primary" type="submit" data-submit>{{ icon('calendar') }}Send invite</button></div>
   </form>
-</dialog>
+</dialog>{% endif %}
 {{ send_dialog(base, "/calendar") }}
 {% endblock %}

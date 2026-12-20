@@ -21,7 +21,7 @@
     {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener">{{ icon('youtube', 'h-4 w-4') }}Uploaded to YouTube{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
     {% if c.drive %}<a class="menu-item" href="{{ c.drive }}" target="_blank" rel="noopener">{{ icon('cloud-upload', 'h-4 w-4') }}Open Drive copy{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
     {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
-    {% if c.status == 'failed' %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-red-700" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
+    {% if c.status == 'failed' and c.can_manage %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-red-700" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
   </div>
 </details>
 {%- endmacro %}
@@ -29,7 +29,7 @@
 {# The list view's inline buttons: Download, the YouTube upload and the Drive share link, the same actions and labels as the watch page. The grid hides them (CSS); the menu keeps the rest. Failed recordings get Retry instead. #}
 {% macro row_actions(c, base) -%}
 <div class="rec-actions" data-row-actions data-bot="{{ c.bot_id }}" data-src="{{ base }}/data/recordings/{{ c.bot_id }}/actions" data-card-src="{{ base }}/data/cards?bot={{ c.bot_id }}" data-sig="youtube:{{ c.actions.youtube }};drive_share:{{ c.actions.drive_share }};">
-  {%- if c.status == 'failed' %}<form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="btn btn-destructive-outline btn-xs" type="submit" title="Reruns processing from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}Retry</button></form>
+  {%- if c.status == 'failed' %}{% if c.can_manage %}<form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="btn btn-destructive-outline btn-xs" type="submit" title="Reruns processing from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}<span class="rec-act-label-always">Retry</span></button></form>{% endif %}
   {%- elif c.has_video %}
   <a class="btn btn-outline btn-xs" href="{{ base }}/r/{{ c.bot_id }}/download" title="Download the MP4" aria-label="Download {{ c.title }}">{{ icon('download', 'h-3.5 w-3.5') }}<span class="rec-act-label">Download</span></a>
   {%- set yt = '' if c.youtube_removed and c.actions.youtube not in ('queued', 'running') else c.actions.youtube %}

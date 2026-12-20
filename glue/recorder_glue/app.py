@@ -242,6 +242,7 @@ class Worker:
             log.warning("ATTENDEE_CALENDAR_ID not set, skipping sync")
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
+        epoch = events_epoch(self)
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
         with self._timer_lock:
             left = set(self._left_events)
@@ -253,20 +254,49 @@ class Worker:
             counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
-        self.refresh_events()
+        self.refresh_events(events, full=since is None, epoch=epoch)
         return counts
 
-    def invalidate_events(self) -> None:
-        """Drops the cached calendar events (see calendar_events_cached), for anything that just changed the calendar or a bot."""
-        self.events_cache = None
-
-    def refresh_events(self) -> None:
-        """Refills the events cache from the sync thread, so the next Meetings or Calendar view does not wait on Attendee."""
+    def refresh_events(self, fetched: list[dict[str, Any]], *, full: bool, epoch: int) -> None:
+        """Refills the events cache from what sync() just fetched, so the next Meetings or Calendar view does not wait on Attendee. A full fetch replaces the cache; an incremental one (events changed since the last sync) is merged into it by id; with nothing to merge into, the full list is asked for once. Nothing is stored if the cache was invalidated after the fetch began (store_events)."""
         try:
-            self.events_cache = (time.monotonic(), list(self.attendee.calendar_events(self.s.attendee_calendar_id)))
+            if full:
+                store_events(self, epoch, fetched)
+                return
+            cached = self.events_cache
+            if cached is None:
+                epoch = events_epoch(self)
+                store_events(self, epoch, list(self.attendee.calendar_events(self.s.attendee_calendar_id)))
+                return
+            merged = {e.get("id"): e for e in cached[1]}
+            merged.update({e.get("id"): e for e in fetched})
+            store_events(self, epoch, sorted(merged.values(), key=lambda e: e.get("start_time") or ""))
         except Exception:
             log.exception("could not refresh the calendar events cache")
-            self.events_cache = None
+
+
+# The calendar events cache lives on the worker as (monotonic time, events). events_epoch counts invalidations, so a fetch that began before one (a sync, or a page's cache miss) cannot write back a list that predates the change.
+_EVENTS_LOCK = threading.Lock()
+
+
+def events_epoch(worker: Any) -> int:
+    return getattr(worker, "events_epoch", 0)
+
+
+def store_events(worker: Any, epoch: int, events: list[dict[str, Any]]) -> bool:
+    """Caches events unless the cache was invalidated since epoch was read; True when stored."""
+    with _EVENTS_LOCK:
+        if events_epoch(worker) != epoch:
+            return False
+        worker.events_cache = (time.monotonic(), events)
+        return True
+
+
+def _invalidate_events(worker: Any) -> None:
+    """Drops the cached calendar events, for anything that just changed the calendar or a bot."""
+    with _EVENTS_LOCK:
+        worker.events_epoch = events_epoch(worker) + 1
+        worker.events_cache = None
 
 
 @asynccontextmanager
@@ -276,6 +306,7 @@ async def lifespan(app: FastAPI):
     app.state.worker = Worker(settings)
     app.state.folders = FolderStore(settings.db_path)
     app.state.worker.start()
+    threading.Thread(target=health_loop, args=(settings, app.state.worker), name="glue-health", daemon=True).start()
     yield
 
 
@@ -435,10 +466,34 @@ def _founder(request: Request) -> str:
     return user
 
 
+def _staff(s: Settings, user: str) -> bool:
+    """HireDue people and founders: the only ones who may send the recorder or create meetings on recorder@'s calendar."""
+    return bool(user) and (user.endswith("@" + s.email_domain) or user in s.admin_emails)
+
+
 def _health(request: Request) -> dict[str, Any]:
-    """Every dependency, checked live. Used by /status and for the pill on the dashboard."""
-    s: Settings = request.app.state.settings
-    worker: Worker = request.app.state.worker
+    """Every dependency, checked live, for /status."""
+    return compute_health(request.app.state.settings, request.app.state.worker)
+
+
+HEALTH_EVERY_S = 60
+
+
+def health_loop(settings: Settings, worker: Any) -> None:
+    """Runs the health checks every HEALTH_EVERY_S on its own thread and keeps the result on the worker, so the sidebar's health dot costs a page nothing (pages show no dot until the first run finishes)."""
+    while True:
+        try:
+            worker.health_cache = compute_health(settings, worker)
+        except Exception:
+            log.exception("background health check failed")
+        time.sleep(HEALTH_EVERY_S)
+
+
+def _cached_health(request: Request) -> dict[str, Any] | None:
+    return getattr(request.app.state.worker, "health_cache", None)
+
+
+def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
 
     def models() -> list[str]:
@@ -468,7 +523,7 @@ def _health(request: Request) -> dict[str, Any]:
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
     with timed(request, "render"):
-        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -510,7 +565,7 @@ def meetings(request: Request):
     with timed(request, "upcoming"):
         upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
     return _render(
-        request, "meetings.html", page="meetings", user=user, health=None, tab=tab, view=_view_choice(request), q=q,
+        request, "meetings.html", page="meetings", user=user, health=_cached_health(request), tab=tab, view=_view_choice(request), q=q,
         cards=cards, matching=matching, more=_more_url(request, "all", q, len(cards), matching), total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
     )
 
@@ -552,6 +607,8 @@ async def record_now(request: Request):
     body = await _payload(request)
     wants_json = "application/json" in request.headers.get("accept", "")
     back = _safe_path(body.get("back"), "/meetings")
+    if not _staff(s, user):
+        return JSONResponse({"detail": "Only HireDue people can send the recorder."}, status_code=403) if wants_json else _back(request, err="Only HireDue people can send the recorder.", path=back)
     try:
         req, seed = dashboard.record_now_request(str(body.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
     except ValueError as e:
@@ -577,13 +634,15 @@ async def record_now(request: Request):
 
 @app.post("/schedule")
 async def schedule(request: Request):
-    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/502 {detail}; a plain form post is sent back to the page in 'back' (default the dashboard) with a message."""
+    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/403/502 {detail}; a plain form post is sent back to the page in 'back' (default /calendar) with a message. Only HireDue people and founders may create meetings."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
     body = await _payload(request)
     wants_json = "application/json" in request.headers.get("accept", "")
     back = _safe_path(body.get("back"), "/calendar")
+    if not _staff(s, user):
+        return JSONResponse({"detail": "Only HireDue people can create meetings here."}, status_code=403) if wants_json else _back(request, err="Only HireDue people can create meetings here.", path=back)
     try:
         spec = dashboard.schedule_request(body, user, s.recorder_email, now=datetime.now(timezone.utc) if wants_json else None)
     except ValueError as e:
@@ -650,15 +709,17 @@ async def email_notes(bot_id: str, request: Request):
 
 @app.post("/recordings/{bot_id}/retry")
 async def retry_recording(bot_id: str, request: Request):
-    """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
+    """Retry on a failed recording (card menu, list row, watch page): rerun the pipeline from the step that failed. Founders and invitees only, like the other actions. fetch() gets {"status": "queued"}; a form post goes back with a message."""
     worker: Worker = request.app.state.worker
     user = _user(request)
-    _viewable(request, user, bot_id)
+    _manageable(request, user, bot_id)
     back = _safe_path((await request.form()).get("back"), "/meetings")
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
     log.info("retry of %s requested by %s", bot_id, user)
+    if "application/json" in request.headers.get("accept", ""):
+        return {"status": "queued", "bot_id": bot_id}
     return _back(request, ok="Retrying from the failed step. Reload in a minute.", path=back)
 
 
@@ -1160,7 +1221,7 @@ def directories(request: Request, key: str = ""):
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
     cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, limit=_page_limit(request))
     return _render(
-        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=None, key=key, q=q, view=_view_choice(request),
+        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=_cached_health(request), key=key, q=q, view=_view_choice(request),
         cards=cards, matching=matching, more=_more_url(request, key_for_more, q, len(cards), matching), cards_src=f"/data/cards?folder={key_for_more}", folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
@@ -1187,7 +1248,7 @@ def watch(bot_id: str, request: Request):
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
     nxt = [{**r, "has_video": r["has_video_file"], "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, fs.memberships())]
     return _render(
-        request, "watch.html", page="directories", user=user, health=None, r=detail, look=look,
+        request, "watch.html", page="directories", user=user, health=_cached_health(request), r=detail, look=look,
         strip=detail["strip"] if look["has_video"] else None,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]), duration_clock=views.clock_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
@@ -1207,14 +1268,11 @@ def calendar_events_cached(request: Request) -> list[dict[str, Any]]:
     cached = getattr(worker, "events_cache", None)  # on the worker, so a new worker (a restart, or a test) starts empty
     if cached and time.monotonic() - cached[0] < EVENTS_TTL_S and request.query_params.get("fresh") != "1":  # fresh=1 comes back from New meeting, which just added an event
         return cached[1]
+    epoch = events_epoch(worker)
     with timed(request, "calendar"):
         events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    worker.events_cache = (time.monotonic(), events)
+    store_events(worker, epoch, events)
     return events
-
-
-def _invalidate_events(worker: Any) -> None:
-    worker.events_cache = None
 
 
 def _in_range(event: dict[str, Any], start: date, end: date) -> bool:
@@ -1262,7 +1320,7 @@ def calendar_page(request: Request):
             agenda.append({"date": day, "label": f"{day.strftime('%a')} {day.day} {day.strftime('%b')}", "today": day == today, "blocks": []})
         agenda[-1]["blocks"].append({**it, "time": datetime.fromisoformat(it["start"]).strftime("%H:%M"), "end_time": datetime.fromisoformat(it["end"]).strftime("%H:%M")})
     return _render(
-        request, "calendar.html", page="calendar", user=user, health=None, view=view, show_all=show_all, label=label,
+        request, "calendar.html", page="calendar", user=user, health=_cached_health(request), view=view, show_all=show_all, label=label,
         anchor=anchor.isoformat(), prev=prev.isoformat(), next=nxt.isoformat(), today=today.isoformat(), is_current=start <= today < end,
         week=views.week_grid(items, start, now.astimezone(dashboard.IST)) if view == "week" else None,
         month=views.month_grid(items, anchor, today) if view == "month" else None,

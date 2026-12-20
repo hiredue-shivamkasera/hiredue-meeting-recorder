@@ -350,7 +350,7 @@
       if (el.closest && (el.closest("input, textarea, select, [contenteditable], dialog[open]"))) return;
       var onControl = el.closest && el.closest("button, a, summary, [role=tab], [role=slider], [role=switch]");
       var key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
-      if (key === " " && onControl) return;
+      if (key === " " && onControl && onControl !== seek) return;  // Space presses a focused button; on the seek bar it plays and pauses
       if ((key === "ArrowLeft" || key === "ArrowRight") && onControl && !wrap.contains(el)) return;
       var handled = true;
       if (key === " " || key === "k") toggle();
@@ -474,12 +474,14 @@
   function loadMore(m) {
     if (m.dataset.busy) return;
     var list = m.previousElementSibling;
+    var ticket = list.dataset.ticket || "0";  // a search that replaces the list moves the ticket; this page then belongs to the old list and is dropped
     m.dataset.busy = "1";
     m.classList.add("loading");
     list.setAttribute("aria-busy", "true");
     fetchCards(m.getAttribute("data-more")).then(function (res) {
-      res.cards.forEach(function (c) { list.appendChild(c); });
       delete m.dataset.busy;
+      if ((list.dataset.ticket || "0") !== ticket) { m.classList.remove("loading"); return; }
+      res.cards.forEach(function (c) { if (!$('.rec[data-bot="' + c.getAttribute("data-bot") + '"]', list)) list.appendChild(c); });
       m.classList.remove("loading");
       list.setAttribute("aria-busy", "false");
       watchRunningRows(list);
@@ -514,6 +516,7 @@
     }
     function remote(q) {
       var ticket = ++asked;
+      scope.dataset.ticket = String(Number(scope.dataset.ticket || "0") + 1);
       var url = new URL(scope.dataset.cards, location.href);
       url.searchParams.set("q", q);
       url.searchParams.set("offset", "0");
@@ -578,6 +581,12 @@
     var btn = form.querySelector("button"), label = $(".rec-act-label", btn);
     btn.disabled = true;
     fetch(form.action, { method: "POST", headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
+      if (r.ok && form.dataset.rowAction === "retry") {
+        var shown = $(".rec-act-label-always", btn) || label;
+        if (shown) shown.textContent = "Retrying";
+        toast("Retrying from the failed step. Reload in a minute to see it.");
+        return;
+      }
       if (r.ok) {
         if (label) label.textContent = "Queued";
         btn.setAttribute("aria-label", "Queued");

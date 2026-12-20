@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
-{% from "_send.html" import send_button, send_dialog %}
+{% from "_send.html" import send_button, send_dialog with context %}
 {% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Directories') }}{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% set here = "/directories" ~ ("/" ~ key if key else "") %}
