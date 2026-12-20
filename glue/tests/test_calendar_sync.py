@@ -44,7 +44,32 @@ def test_skips_deleted_and_past_events():
 
 
 def test_records_when_recorder_is_organizer():
-    assert RULE.wants_bot(event(attendees=[], raw={"organizer": {"email": "recorder@hiredue.com"}}), NOW)
+    assert RULE.wants_bot(event(attendees=[{"email": "shivam.kasera@hiredue.com"}], raw={"organizer": {"email": "recorder@hiredue.com"}}), NOW)
+
+
+def test_outsider_inviting_the_recorder_gets_no_bot():
+    # Requirement 1: only HireDue people may use the recorder; an outside guest who adds recorder@ to their own meeting must not get a recording.
+    outsider = event(attendees=[{"email": "founder@startup.io"}, {"email": "recorder@hiredue.com"}], raw={"organizer": {"email": "founder@startup.io"}})
+    assert not RULE.wants_bot(outsider, NOW)
+    assert RULE.skip_reason(outsider, NOW) == "no HireDue person on the invite"
+
+
+def test_recorder_and_rooms_do_not_count_as_hiredue_people():
+    # recorder@ is on every invite it acts on and rooms carry the domain's calendar address, so either would let an outsider's meeting through.
+    ev = event(attendees=[{"email": "recorder@hiredue.com"}, {"email": "hiredue.com_room1@resource.calendar.google.com"}, {"email": "guest@gmail.com"}], raw={"organizer": {"email": "guest@gmail.com"}})
+    assert RULE.skip_reason(ev, NOW) == "no HireDue person on the invite"
+
+
+def test_hiredue_organizer_alone_is_enough():
+    ev = event(attendees=[{"email": "recorder@hiredue.com"}, {"email": "guest@gmail.com"}], raw={"organizer": {"email": "Sanglap.Kundu@HireDue.com"}})
+    assert RULE.skip_reason(ev, NOW) is None and RULE.wants_bot(ev, NOW)
+
+
+def test_skip_reason_names_each_rule():
+    assert RULE.skip_reason(event(meeting_url=None), NOW) == "no Google Meet link"
+    assert RULE.skip_reason(event(name="x [no-rec]"), NOW) == "no-rec tag in the title"
+    assert RULE.skip_reason(event(attendees=[{"email": "shivam.kasera@hiredue.com"}]), NOW) == "recorder not invited"
+    assert RULE.skip_reason(event(), NOW, {"evt_1": False}) == "switched off"
 
 
 def test_bot_request_shape():
