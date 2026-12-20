@@ -13,6 +13,22 @@
     toast.timer = setTimeout(function () { t.classList.remove("show"); }, 2200);
   }
 
+  // Controls that used inline handlers before the Content-Security-Policy: sidebar collapse, the schedule form's switch, auto-submitting pickers, select-on-click fields.
+  document.addEventListener("click", function (e) {
+    var collapse = e.target.closest("[data-collapse-sidebar]");
+    if (collapse) {
+      var r = document.documentElement, c = r.getAttribute("data-sidebar") === "collapsed";
+      if (c) r.removeAttribute("data-sidebar"); else r.setAttribute("data-sidebar", "collapsed");
+      try { localStorage.setItem("sidebar", c ? "open" : "collapsed"); } catch (err) { /* storage blocked */ }
+    }
+    var field = e.target.closest("[data-select-all]");
+    if (field) field.select();
+  });
+  document.addEventListener("change", function (e) {
+    if (e.target.matches("[data-switch-input]")) e.target.parentElement.dataset.state = e.target.checked ? "checked" : "unchecked";
+    if (e.target.matches("[data-autosubmit]")) e.target.form.submit();
+  });
+
   // Dialogs: links point at #id so they open through :target without JavaScript; here they open as real modals with focus trapping and Escape.
   function openDialog(id) {
     var d = document.getElementById(id);

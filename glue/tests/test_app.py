@@ -428,3 +428,16 @@ def test_watch_page_seeks_to_video_time_and_backfills_old_recordings(tmp_path):
     worker.jobs.save_state("bot_1", video_shift_s=42.0)
     html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
     assert 'data-seek="43"' in html and ">0:43<" in html
+
+
+def test_pages_carry_a_csp_and_no_inline_script(tmp_path):
+    # The CSP only protects if the pages themselves need nothing inline; the JSON data blocks are not executed, so they are allowed.
+    import re
+
+    client, worker = seeded(tmp_path)
+    for path in ("/r/bot_1", "/recordings", "/calendar"):
+        r = client.get(path, headers=as_user("a@hiredue.com"))
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert not re.search(r"<script(?![^>]*(src=|application/json))", r.text), path
+        assert not re.search(r"\son[a-z]+=\"", r.text), path

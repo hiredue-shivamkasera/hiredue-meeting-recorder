@@ -7,6 +7,8 @@ from datetime import date, datetime, timedelta
 from typing import Any
 
 import markdown
+from markdown.extensions import Extension
+from markdown.treeprocessors import Treeprocessor
 from markupsafe import Markup
 
 from .pipeline import plain_bullets
@@ -36,9 +38,35 @@ def transcript_rows(lines: list[str], shift: float = 0) -> list[dict[str, Any]]:
     return rows
 
 
+SAFE_SCHEMES = ("http:", "https:", "mailto:")
+
+
+class _SafeLinks(Treeprocessor):
+    """Keeps only http, https and mailto links and removes images, so Markdown cannot turn the model's text into a javascript: or data: URL."""
+
+    def run(self, root):
+        for parent in list(root.iter()):
+            for el in list(parent):
+                if el.tag == "img":
+                    parent.remove(el)
+                elif el.tag == "a":
+                    href = "".join((el.get("href") or "").split()).lower()
+                    if href.startswith(SAFE_SCHEMES):
+                        el.set("target", "_blank")
+                        el.set("rel", "noopener noreferrer")
+                    else:
+                        el.attrib.pop("href", None)
+        return None
+
+
+class _SafeLinksExtension(Extension):
+    def extendMarkdown(self, md):
+        md.treeprocessors.register(_SafeLinks(md), "safe_links", 0)  # priority 0 runs after the inline patterns have built every link
+
+
 def notes_html(notes_md: str) -> Markup:
-    """The notes as HTML. The model writes them, so any HTML it emits is escaped first and shows as text."""
-    return Markup(markdown.markdown(html.escape(plain_bullets(notes_md or ""), quote=False)))
+    """The notes as HTML. The model writes them, so any HTML it emits is escaped first and shows as text, and links are limited to http, https and mailto."""
+    return Markup(markdown.markdown(html.escape(plain_bullets(notes_md or ""), quote=False), extensions=[_SafeLinksExtension()]))
 
 
 def duration_label(seconds: Any) -> str:

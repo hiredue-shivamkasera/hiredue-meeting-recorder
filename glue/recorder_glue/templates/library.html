@@ -47,7 +47,7 @@
 <div class="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
   <form method="get" action="{{ base }}/recordings" class="flex gap-2 lg:hidden">
     <label class="sr-only" for="folder-jump">Folder</label>
-    <select class="select" id="folder-jump" name="folder" onchange="this.form.submit()"><option value="" {{ 'selected' if not selected else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if selected == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{{ o.path }} ({{ o.count }})</option>{% endfor %}</select>
+    <select class="select" id="folder-jump" name="folder" data-autosubmit><option value="" {{ 'selected' if not selected else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if selected == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{{ o.path }} ({{ o.count }})</option>{% endfor %}</select>
     <noscript><button class="btn btn-outline" type="submit">Go</button></noscript>
   </form>
   <nav class="card hidden p-2 lg:sticky lg:top-8 lg:block" aria-label="Folders">

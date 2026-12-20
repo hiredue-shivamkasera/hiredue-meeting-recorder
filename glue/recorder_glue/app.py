@@ -241,7 +241,7 @@ def _static_version() -> str:
     import hashlib
 
     h = hashlib.sha1()
-    for name in ("app.css", "app.js"):
+    for name in ("app.css", "app.js", "boot.js"):
         try:
             with open(os.path.join(os.path.dirname(__file__), "static", name), "rb") as f:
                 h.update(f.read())
@@ -285,7 +285,24 @@ async def asset_cache_headers(request: Request, call_next):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.query_params.get("v") else "no-cache"
     elif "text/html" in response.headers.get("content-type", ""):
         response.headers["Cache-Control"] = "no-store"
+        response.headers["Content-Security-Policy"] = CSP
     return response
+
+
+# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src.
+CSP = "; ".join((
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src https://fonts.gstatic.com",
+    "img-src 'self' data:",
+    "media-src 'self' https://*.blob.core.windows.net",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    "frame-ancestors 'none'",
+))
 
 
 @app.get("/health")

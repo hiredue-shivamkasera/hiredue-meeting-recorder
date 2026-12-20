@@ -25,6 +25,14 @@ def test_notes_html_escapes_markup_the_model_wrote():
     assert "[ ]" not in out  # checkboxes become plain bullets, as in the Doc
 
 
+def test_notes_html_drops_links_and_images_that_would_run_script():
+    # The notes come from a model reading what people said; a meeting where someone says a javascript: link must not produce one.
+    out = str(views.notes_html("- [click](javascript:alert(1)) and [b](JAVASCRIPT:x) and ![x](data:text/html;base64,PHN2Zz4=) and [c]( vbscript:y)"))
+    assert "javascript" not in out.lower() and "data:" not in out and "vbscript" not in out and "<img" not in out
+    out = str(views.notes_html("- [doc](https://docs.google.com/d/1) and [mail](mailto:a@hiredue.com)"))
+    assert 'href="https://docs.google.com/d/1"' in out and 'href="mailto:a@hiredue.com"' in out and 'rel="noopener noreferrer"' in out
+
+
 def test_duration_labels():
     assert views.duration_label(None) == "" and views.duration_label(2520) == "42 min" and views.duration_label(3900) == "1 h 05 min"
     assert views.clock_label(2530) == "42:10" and views.clock_label(3900) == "1:05:00"
