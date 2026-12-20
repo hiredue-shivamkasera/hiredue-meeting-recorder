@@ -1,4 +1,4 @@
-"""Renders every page with realistic fake data into .impeccable/review/*.html so they can be screenshotted without the VM. Run from the repo root. Not a test."""
+"""Renders every page with realistic fake data into .impeccable/review/v4/*.html so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
 import re
 import shutil
@@ -180,10 +180,10 @@ job("inv", "Investor update: Sailboard", at(-3, 17), 38, ["shivam", "sanglap", "
 job("hpr", "Hiring pipeline review", at(4, 12), 31, everyone, ["shivam", "rishabh", "trisha"], status="failed", notes="", transcript=[])
 job("dsr", "Design review: onboarding flow", at(5, 14), 47, ["trisha", "shivam"], ["trisha", "shivam"], status="transcribing", notes="", transcript=[])
 job("adhoc", "Ad-hoc recording 02 Nov 16:10", at(-12, 16, 10), 23, ["sanglap"], ["sanglap", "shivam"], video_missing=True)
-for d in range(-11, -4):
+for d in range(-32, -4):  # enough recordings to need a second page of cards
     job(f"gtmold{d}", "GTM standup", at(d, 10), 12 + (d % 5), ["sanglap", "shivam", "rishabh"], ["sanglap", "shivam", "rishabh"], series="s_gtm")
 # Thumbnails and the filmstrip: every recording with a playable video has one, except the newest call, still waiting for its frame.
-for bot in ("prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(f"gtm{d}" for d in range(5)), *(f"gtmold{d}" for d in range(-11, -4))):
+for bot in ("prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(f"gtm{d}" for d in range(5)), *(f"gtmold{d}" for d in range(-32, -4))):
     if w.jobs.get(bot):
         w.jobs.save_state(bot, thumb=f"thumbs/{bot}.jpg")
 w.jobs.save_state("prod2", strip={"interval_s": 30, "cols": 10, "rows": 11, "count": 104, "tile_w": 160, "tile_h": 90})
@@ -212,7 +212,7 @@ checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 
-OUT = ".impeccable/review"
+OUT = ".impeccable/review/v4"
 os.makedirs(OUT, exist_ok=True)
 for name in ("app.css", "app.js", "boot.js"):
     shutil.copy(f"glue/recorder_glue/static/{name}", f"{OUT}/{name}")
@@ -249,19 +249,35 @@ for i, bot in enumerate(r["bot_id"] for r in w.jobs.listing()):
         f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">' + frame_svg(i, PEOPLE[i % len(PEOPLE)]) + "</svg>")
 with open(f"{OUT}/strip.svg", "w") as f:
     f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 990" width="1600" height="990">' + "".join(frame_svg(i // 7, PEOPLE[(i // 9) % len(PEOPLE)], (i % 10) * 160, (i // 10) * 90, 160, 90) for i in range(110)) + "</svg>")
+# A real clip and its sprite sheet, when tests/make_preview_video.sh has put them in OUT, let the custom player be tried for real on watch.html.
+VIDEO = os.path.exists(f"{OUT}/test.mp4")
+if VIDEO:
+    import json as _json
+    w.jobs.save_state("prod2", strip=_json.load(open(f"{OUT}/test-strip.json")), duration_s=_json.load(open(f"{OUT}/test-strip.json"))["duration_s"])
 pages = {
-    "dashboard": ("/", health_ok), "dashboard-notready": ("/", health_bad), "status": ("/status", health_ok), "status-notready": ("/status", health_bad),
-    "meetings": ("/meetings", health_ok), "meetings-filtered": ("/meetings?status=failed&days=30", health_ok),
+    "status": ("/status", health_ok), "status-notready": ("/status", health_bad),
+    "meetings": ("/meetings", health_ok),
     "meetings-list": ("/meetings?view=list", health_ok), "meetings-upcoming": ("/meetings?tab=upcoming", health_ok),
     "directories": ("/directories", None), "directories-folder": (f"/directories/{folder_of['hiring']}", None), "directories-subfolder": (f"/directories/{folder_of['backend']}?view=list", None), "directories-empty": (f"/directories/{folder_of['empty']}", None), "directories-unfiled": ("/directories/unfiled", None),
     "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/adhoc", None), "watch-removed": ("/r/prod1", None), "watch-failed": ("/r/hpr", None),
     "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
 }
+def rewrite(text):
+    """Points images, the sprite, the video and the next page of cards at the files written next to the preview."""
+    text = re.sub(r'https://meetings\.hiredue\.com/r/([A-Za-z0-9_-]+)/thumb\.jpg(\?v=\d+)?', r'./thumbs/\1.svg', text)
+    text = re.sub(r'https://meetings\.hiredue\.com/r/prod2/strip\.jpg(\?v=\d+)?', "./test-strip.jpg" if VIDEO else "./strip.svg", text)
+    if VIDEO:
+        text = text.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'src="./test.mp4"')
+    return re.sub(r'https://meetings\.hiredue\.com/data/cards\?folder=all&amp;q=&amp;offset=24', "./cards-2.html", text)
+
+
+r = TestClient(app).get("/data/cards?folder=all&q=&offset=24", headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"]})
+open(f"{OUT}/cards-2.html", "w").write(rewrite(r.text))
 for name, (path, h) in pages.items():
     app_mod._health = lambda request, h=h or health_ok: h
     r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"], "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
-    html = re.sub(r'https://meetings\.hiredue\.com/r/([A-Za-z0-9_-]+)/thumb\.jpg(\?v=\d+)?', r'./thumbs/\1.svg', r.text).replace("https://meetings.hiredue.com/r/prod2/strip.jpg?v=0", "./strip.svg")
+    html = rewrite(r.text)
     html = html.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/prod1/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
     # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
     open(f"{OUT}/{name}.html", "w").write(html.replace("</head>", "<style>header{position:static!important}body>div.flex{position:relative}aside.sidebar{position:absolute!important;top:0;bottom:0;height:auto!important}.content{position:relative}.tabbar{position:absolute!important}</style></head>", 1))

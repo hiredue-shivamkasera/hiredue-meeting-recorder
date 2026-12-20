@@ -1,0 +1,22 @@
+{% from "_icons.html" import icon %}
+{# Only HireDue people and founders see these (staff, set by app._render); import with context so the macros can read it. Send recorder: puts the bot into a call that is already running. The button sits in the header of Meetings, Calendar and Directories; the dialog posts to /record-now, by fetch with JSON when the script runs and as a plain form otherwise. #}
+{% macro send_button(base, cls='btn btn-outline') -%}
+{%- if staff %}<a class="{{ cls }}" href="#send-recorder" data-dialog title="Send the recorder into a Meet call that is already running">{{ icon('send', 'h-4 w-4') }}Send recorder</a>{% endif -%}
+{%- endmacro %}
+
+{% macro send_dialog(base, back) -%}
+{%- if staff %}<dialog id="send-recorder" class="dialog" aria-labelledby="send-title" aria-describedby="send-desc">
+  <form method="post" action="{{ base }}/record-now" class="space-y-4" data-send-recorder novalidate>
+    <input type="hidden" name="back" value="{{ back }}">
+    <div class="flex items-start justify-between gap-4"><div><h2 id="send-title" class="text-lg font-semibold">Send recorder</h2><p id="send-desc" class="mt-1 text-sm text-muted-foreground">For a call that is already running and has no recorder. It joins within a minute; admit it if Meet asks.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <div class="space-y-2">
+      <label class="label" for="send-url">Google Meet link</label>
+      <input class="input" id="send-url" name="meeting_url" type="text" inputmode="url" autocomplete="off" spellcheck="false" required placeholder="https://meet.google.com/abc-defg-hij" aria-describedby="send-help send-error">
+      <p id="send-help" class="text-xs text-muted-foreground">Paste the whole link or the invite text; the meet.google.com part is enough.</p>
+      <p id="send-error" class="hidden text-sm text-red-700" role="alert" data-send-error></p>
+    </div>
+    <div class="hidden items-start gap-2 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-800" role="status" data-send-ok>{{ icon('check', 'mt-0.5 h-4 w-4 shrink-0') }}<span data-send-ok-text></span></div>
+    <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Close</a><button class="btn btn-primary" type="submit" data-send-submit>{{ icon('send', 'h-4 w-4') }}Send recorder</button></div>
+  </form>
+</dialog>{% endif -%}
+{%- endmacro %}

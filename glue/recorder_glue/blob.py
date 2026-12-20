@@ -14,8 +14,6 @@ from azure.storage.blob import BlobClient, BlobSasPermissions, ContentSettings, 
 PLAYBACK_TTL = timedelta(hours=4)
 # Long enough for a slow download to start; the transfer itself keeps going after the link expires.
 DOWNLOAD_TTL = timedelta(minutes=15)
-# Thumbnail redirects are cached by the browser for IMAGE_CACHE_S, so the link they point at must outlive that.
-IMAGE_TTL = timedelta(hours=1)
 
 
 def blob_name_from_url(url: str | None, container: str) -> str | None:
@@ -74,9 +72,6 @@ class RecordingBlobs:
     def download_url(self, blob_name: str, filename: str, now: datetime | None = None) -> str:
         return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=content_disposition(filename))
 
-    def image_url(self, blob_name: str, now: datetime | None = None) -> str:
-        return self._signed(blob_name, IMAGE_TTL, now, content_type="image/jpeg")
-
     def _client(self, blob_name: str) -> BlobClient:
         return BlobClient(account_url=f"https://{self.account_name}.blob.core.windows.net", container_name=self.container, blob_name=blob_name, credential={"account_name": self.account_name, "account_key": self.account_key})
 
@@ -84,6 +79,13 @@ class RecordingBlobs:
         """Bytes in the blob, or None when there is no such blob. Other storage errors raise."""
         try:
             return int(self._client(blob_name).get_blob_properties().size)
+        except ResourceNotFoundError:
+            return None
+
+    def read(self, blob_name: str) -> bytes | None:
+        """The whole blob, for the small images the glue serves itself (thumbnails and sprite sheets); None when there is no such blob."""
+        try:
+            return self._client(blob_name).download_blob().readall()
         except ResourceNotFoundError:
             return None
 

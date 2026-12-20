@@ -8,13 +8,13 @@ import queue
 import threading
 import time
 from urllib.parse import quote, urlsplit
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -35,6 +35,7 @@ from . import library as library_mod  # app.library is the /recordings page hand
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
+from .imagecache import ImageCache
 from .thumbs import Thumbnailer
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
@@ -77,6 +78,7 @@ class Worker:
         self._action_qs: dict[str, queue.Queue[tuple[str, str]]] = {"youtube": queue.Queue(), "doc": queue.Queue()}
         self._action_threads = [threading.Thread(target=self._action_loop, args=(q,), name=f"glue-actions-{lane}", daemon=True) for lane, q in self._action_qs.items()]
         self._last_sync: datetime | None = None
+        self.events_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
         self._timer_lock = threading.Lock()
@@ -240,6 +242,7 @@ class Worker:
             log.warning("ATTENDEE_CALENDAR_ID not set, skipping sync")
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
+        epoch = events_epoch(self)
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
         with self._timer_lock:
             left = set(self._left_events)
@@ -251,7 +254,49 @@ class Worker:
             counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
+        self.refresh_events(events, full=since is None, epoch=epoch)
         return counts
+
+    def refresh_events(self, fetched: list[dict[str, Any]], *, full: bool, epoch: int) -> None:
+        """Refills the events cache from what sync() just fetched, so the next Meetings or Calendar view does not wait on Attendee. A full fetch replaces the cache; an incremental one (events changed since the last sync) is merged into it by id; with nothing to merge into, the full list is asked for once. Nothing is stored if the cache was invalidated after the fetch began (store_events)."""
+        try:
+            if full:
+                store_events(self, epoch, fetched)
+                return
+            cached = self.events_cache
+            if cached is None:
+                epoch = events_epoch(self)
+                store_events(self, epoch, list(self.attendee.calendar_events(self.s.attendee_calendar_id)))
+                return
+            merged = {e.get("id"): e for e in cached[1]}
+            merged.update({e.get("id"): e for e in fetched})
+            store_events(self, epoch, sorted(merged.values(), key=lambda e: e.get("start_time") or ""))
+        except Exception:
+            log.exception("could not refresh the calendar events cache")
+
+
+# The calendar events cache lives on the worker as (monotonic time, events). events_epoch counts invalidations, so a fetch that began before one (a sync, or a page's cache miss) cannot write back a list that predates the change.
+_EVENTS_LOCK = threading.Lock()
+
+
+def events_epoch(worker: Any) -> int:
+    return getattr(worker, "events_epoch", 0)
+
+
+def store_events(worker: Any, epoch: int, events: list[dict[str, Any]]) -> bool:
+    """Caches events unless the cache was invalidated since epoch was read; True when stored."""
+    with _EVENTS_LOCK:
+        if events_epoch(worker) != epoch:
+            return False
+        worker.events_cache = (time.monotonic(), events)
+        return True
+
+
+def _invalidate_events(worker: Any) -> None:
+    """Drops the cached calendar events, for anything that just changed the calendar or a bot."""
+    with _EVENTS_LOCK:
+        worker.events_epoch = events_epoch(worker) + 1
+        worker.events_cache = None
 
 
 @asynccontextmanager
@@ -261,6 +306,7 @@ async def lifespan(app: FastAPI):
     app.state.worker = Worker(settings)
     app.state.folders = FolderStore(settings.db_path)
     app.state.worker.start()
+    threading.Thread(target=health_loop, args=(settings, app.state.worker), name="glue-health", daemon=True).start()
     yield
 
 
@@ -321,13 +367,33 @@ async def asset_cache_headers(request: Request, call_next):
     return response
 
 
-# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video and the thumbnails redirect to the Blob container, hence media-src and img-src.
+@app.middleware("http")
+async def server_timing(request: Request, call_next):
+    """Server-Timing on every response: 'app' is the whole time in the glue, plus whatever parts the handler timed with timed() (listing, calendar, render). Browsers show it in the network panel, so slowness can be split into server and network from anywhere."""
+    t0 = time.perf_counter()
+    response = await call_next(request)
+    parts = [f"{name};dur={ms:.1f}" for name, ms in request.scope.get("state", {}).get("timings", [])]
+    response.headers["Server-Timing"] = ", ".join([*parts, f"app;dur={(time.perf_counter() - t0) * 1000:.1f}"])
+    return response
+
+
+@contextmanager
+def timed(request: Request, name: str):
+    """Adds one Server-Timing entry for the block it wraps."""
+    t0 = time.perf_counter()
+    try:
+        yield
+    finally:
+        request.scope.setdefault("state", {}).setdefault("timings", []).append((name, (time.perf_counter() - t0) * 1000))
+
+
+# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src; thumbnails come from the glue itself.
 CSP = "; ".join((
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    "img-src 'self' data: https://*.blob.core.windows.net",
+    "img-src 'self' data:",
     "media-src 'self' https://*.blob.core.windows.net",
     "connect-src 'self'",
     "object-src 'none'",
@@ -354,6 +420,7 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
     trigger = payload.get("trigger")
     data = payload.get("data") or {}
     if trigger == "calendar.events_update":
+        _invalidate_events(worker)
         worker.enqueue("sync")
         return {"status": "sync queued"}
     if trigger == "bot.state_change" and data.get("event_type") == "post_processing_completed":
@@ -379,6 +446,7 @@ def reprocess(bot_id: str, request: Request) -> dict[str, str]:
 @app.post("/sync")
 def sync_now(request: Request) -> dict[str, str]:
     _user(request)
+    _invalidate_events(request.app.state.worker)
     request.app.state.worker.enqueue("sync")
     return {"status": "queued"}
 
@@ -398,10 +466,34 @@ def _founder(request: Request) -> str:
     return user
 
 
+def _staff(s: Settings, user: str) -> bool:
+    """HireDue people and founders: the only ones who may send the recorder or create meetings on recorder@'s calendar."""
+    return bool(user) and (user.endswith("@" + s.email_domain) or user in s.admin_emails)
+
+
 def _health(request: Request) -> dict[str, Any]:
-    """Every dependency, checked live. Used by /status and for the pill on the dashboard."""
-    s: Settings = request.app.state.settings
-    worker: Worker = request.app.state.worker
+    """Every dependency, checked live, for /status."""
+    return compute_health(request.app.state.settings, request.app.state.worker)
+
+
+HEALTH_EVERY_S = 60
+
+
+def health_loop(settings: Settings, worker: Any) -> None:
+    """Runs the health checks every HEALTH_EVERY_S on its own thread and keeps the result on the worker, so the sidebar's health dot costs a page nothing (pages show no dot until the first run finishes)."""
+    while True:
+        try:
+            worker.health_cache = compute_health(settings, worker)
+        except Exception:
+            log.exception("background health check failed")
+        time.sleep(HEALTH_EVERY_S)
+
+
+def _cached_health(request: Request) -> dict[str, Any] | None:
+    return getattr(request.app.state.worker, "health_cache", None)
+
+
+def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
     now = datetime.now(timezone.utc)
 
     def models() -> list[str]:
@@ -430,7 +522,8 @@ def _health(request: Request) -> dict[str, Any]:
 
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
-    return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+    with timed(request, "render"):
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -451,6 +544,9 @@ def _view_choice(request: Request) -> str:
     return v if v in VIEWS else ""
 
 
+PAGE_SIZE = 24  # cards rendered with the page; the rest arrive as the person scrolls (/data/cards)
+
+
 @app.get("/meetings")
 def meetings(request: Request):
     """Two tabs: Recorded (a grid of thumbnails, or a list) and Upcoming (the next 90 days, a repeating meeting folded into one row). ?tab=upcoming, ?view=grid|list, ?q= searches the recorded ones."""
@@ -462,39 +558,26 @@ def meetings(request: Request):
     tab = "upcoming" if qp.get("tab") == "upcoming" else "recorded"
     q = qp.get("q", "").strip()
     rows = _visible(request, user)
-    options = _folder_options(request, rows)
-    cards = _cards(rows, _folders(request).memberships(), options, q=q)
-    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+    with timed(request, "cards"):
+        options = _folder_options(request, rows)
+        cards, matching = _cards(request, rows, _folders(request).memberships(), options, q=q, limit=_page_limit(request))
+    events = calendar_events_cached(request)
+    with timed(request, "upcoming"):
+        upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
     return _render(
-        request, "meetings.html", page="meetings", user=user, health=_health(request), tab=tab, view=_view_choice(request), q=q,
-        cards=cards, total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
+        request, "meetings.html", page="meetings", user=user, health=_cached_health(request), tab=tab, view=_view_choice(request), q=q,
+        cards=cards, matching=matching, more=_more_url(request, "all", q, len(cards), matching), total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
     )
 
 
 @app.get("/")
 def home(request: Request):
-    s: Settings = request.app.state.settings
-    worker: Worker = request.app.state.worker
-    user = _user(request)
-    now = datetime.now(timezone.utc)
-    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    health = _health(request)
-    jobs = worker.jobs.listing(500)
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, email_domain=s.email_domain)
-    return _render(
-        request, "dashboard.html", page="dashboard", user=user, health=health,
-        now_list=dashboard.happening_now(worker.attendee.active_bots()),
-        upcoming=upcoming,
-        groups=dashboard.group_series(upcoming),
-        next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
-        last=dashboard.last_recording(jobs, user, s.admin_emails, now, s.email_domain, worker.jobs.all_viewers()),
-        today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
-        clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
-    )
+    """The dashboard is gone: Meetings is the home page now, with Send recorder in its header and the record switches on its Upcoming tab."""
+    _user(request)
+    return RedirectResponse(f"{request.app.state.settings.public_base_url}/meetings", status_code=302)
 
 
-def _back(request: Request, ok: str = "", err: str = "", path: str = "/") -> RedirectResponse:
+def _back(request: Request, ok: str = "", err: str = "", path: str = "/meetings") -> RedirectResponse:
     """303 to a page on this site with the message in ?ok= or ?err=; a #fragment in path is kept after the query so a dialog can reopen."""
     s: Settings = request.app.state.settings
     from urllib.parse import urlencode
@@ -517,34 +600,49 @@ def _from_form(request: Request) -> bool:
 
 @app.post("/record-now")
 async def record_now(request: Request):
-    s: Settings = request.app.state.settings
-    worker: Worker = request.app.state.worker
-    user = _user(request)
-    form = await request.form()
-    try:
-        req, seed = dashboard.record_now_request(str(form.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
-
-        def create() -> dict[str, Any]:
-            with worker.bot_lock:
-                return worker.attendee.create_bot(req)
-
-        bot = await run_in_threadpool(create)  # the lock can be held for a whole calendar sync; waiting on it must not stall the event loop
-        worker.jobs.seed(bot["id"], **seed)
-        log.info("ad-hoc bot %s for %s requested by %s", bot["id"], req["meeting_url"], user)
-        return _back(request, ok=f"Recorder sent to {req['meeting_url']}. It joins within a minute; admit it if it knocks.")
-    except Exception as e:  # noqa: BLE001
-        return _back(request, err=f"Could not send the recorder: {e}")
-
-
-@app.post("/schedule")
-async def schedule(request: Request):
-    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/502 {detail}; a plain form post is sent back to the page in 'back' (default the dashboard) with a message."""
+    """Sends the recorder into a running Meet call (the Send recorder dialog). Accept: application/json gets 201 {bot_id, meeting_url, message} or 400/502 {detail}; a plain form post goes back to 'back' with a message."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
     body = await _payload(request)
     wants_json = "application/json" in request.headers.get("accept", "")
-    back = _safe_path(body.get("back"), "/")
+    back = _safe_path(body.get("back"), "/meetings")
+    if not _staff(s, user):
+        return JSONResponse({"detail": "Only HireDue people can send the recorder."}, status_code=403) if wants_json else _back(request, err="Only HireDue people can send the recorder.", path=back)
+    try:
+        req, seed = dashboard.record_now_request(str(body.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
+    except ValueError as e:
+        return JSONResponse({"detail": str(e)}, status_code=400) if wants_json else _back(request, err=f"Could not send the recorder: {e}", path=back)
+
+    def create() -> dict[str, Any]:
+        with worker.bot_lock:
+            return worker.attendee.create_bot(req)
+
+    try:
+        bot = await run_in_threadpool(create)  # the lock can be held for a whole calendar sync; waiting on it must not stall the event loop
+    except Exception as e:  # noqa: BLE001
+        log.warning("ad-hoc bot for %s by %s failed: %s", req["meeting_url"], user, e)
+        return JSONResponse({"detail": f"Attendee did not start the recorder: {e}"}, status_code=502) if wants_json else _back(request, err=f"Could not send the recorder: {e}", path=back)
+    worker.jobs.seed(bot["id"], **seed)
+    _invalidate_events(worker)
+    log.info("ad-hoc bot %s for %s requested by %s", bot["id"], req["meeting_url"], user)
+    message = f"Recorder sent to {req['meeting_url']}. It joins within a minute; admit it if Meet asks."
+    if wants_json:
+        return JSONResponse({"bot_id": bot["id"], "meeting_url": req["meeting_url"], "message": message}, status_code=201)
+    return _back(request, ok=message, path=back)
+
+
+@app.post("/schedule")
+async def schedule(request: Request):
+    """Creates a Google Calendar event with a Meet link on recorder@'s calendar and invites the guests (dashboard.schedule_request lists the fields). A request with Accept: application/json, such as the calendar's New meeting dialog, gets 201 {event_id, start, end, html_link, meet_link, record, attendees} or 400/403/502 {detail}; a plain form post is sent back to the page in 'back' (default /calendar) with a message. Only HireDue people and founders may create meetings."""
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    body = await _payload(request)
+    wants_json = "application/json" in request.headers.get("accept", "")
+    back = _safe_path(body.get("back"), "/calendar")
+    if not _staff(s, user):
+        return JSONResponse({"detail": "Only HireDue people can create meetings here."}, status_code=403) if wants_json else _back(request, err="Only HireDue people can create meetings here.", path=back)
     try:
         spec = dashboard.schedule_request(body, user, s.recorder_email, now=datetime.now(timezone.utc) if wants_json else None)
     except ValueError as e:
@@ -557,6 +655,7 @@ async def schedule(request: Request):
         return JSONResponse({"detail": f"Google Calendar did not create the meeting: {e}"}, status_code=502) if wants_json else _back(request, err=f"Could not create the meeting: {e}", path=back)
     if not record:
         worker.jobs.set_override(ev["id"], False, set_by=user)
+    _invalidate_events(worker)
     worker.enqueue("sync")
     log.info("meeting %s scheduled by %s for %s", ev["id"], user, spec["start_iso"])
     if wants_json:
@@ -572,7 +671,7 @@ async def email_notes(bot_id: str, request: Request):
     user = _user(request)
     _viewable(request, user, bot_id)
     form = await request.form()
-    back = _safe_path(form.get("back"), "/")
+    back = _safe_path(form.get("back"), "/meetings")
     st = worker.jobs.state(bot_id)
     manager = _access(request).can_manage(user, bot_id)
     if not st.get("notes_md"):
@@ -610,15 +709,17 @@ async def email_notes(bot_id: str, request: Request):
 
 @app.post("/recordings/{bot_id}/retry")
 async def retry_recording(bot_id: str, request: Request):
-    """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
+    """Retry on a failed recording (card menu, list row, watch page): rerun the pipeline from the step that failed. Founders and invitees only, like the other actions. fetch() gets {"status": "queued"}; a form post goes back with a message."""
     worker: Worker = request.app.state.worker
     user = _user(request)
-    _viewable(request, user, bot_id)
-    back = _safe_path((await request.form()).get("back"), "/")
+    _manageable(request, user, bot_id)
+    back = _safe_path((await request.form()).get("back"), "/meetings")
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
     log.info("retry of %s requested by %s", bot_id, user)
+    if "application/json" in request.headers.get("accept", ""):
+        return {"status": "queued", "bot_id": bot_id}
     return _back(request, ok="Retrying from the failed step. Reload in a minute.", path=back)
 
 
@@ -653,12 +754,17 @@ def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
 
 
 def _visible(request: Request, user: str) -> list[dict[str, Any]]:
-    """recorded_meetings rows for every recording the person can open. Every page, count and folder that lists recordings goes through here, so the access rule lives in one place."""
+    """recorded_meetings rows for every recording the person can open. Every page, count and folder that lists recordings goes through here, so the access rule lives in one place. Kept per person until the next job write (JobStore.memo): parsing every job's state was most of a page's server time."""
     s: Settings = request.app.state.settings
     jobs = request.app.state.worker.jobs
-    rows = dashboard.recorded_meetings(jobs.listing(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
-    # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
-    return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+    def compute() -> list[dict[str, Any]]:
+        rows = dashboard.recorded_meetings(jobs.memo("listing", lambda: jobs.listing(5000)), user, s.admin_emails, s.email_domain, jobs.memo("grants", jobs.all_viewers))
+        # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
+        return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+    with timed(request, "listing"):
+        return jobs.memo(f"visible:{user}", compute)
 
 
 def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -666,19 +772,37 @@ def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[s
     return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
 
 
-def _cards(rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "") -> list[dict[str, Any]]:
-    """The cards for Meetings and Directories. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw. Each repeating series is sized over all of rows."""
+def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "", offset: int = 0, limit: int | None = None, only: str = "") -> tuple[list[dict[str, Any]], int]:
+    """The cards for Meetings and Directories, and how many match in all. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw for the slice [offset, offset + limit). Each repeating series is sized over all of rows."""
     by_id = {r["bot_id"]: r for r in rows}
     year = str(datetime.now(dashboard.IST).year)
     series_size: dict[str, int] = {}
     for r in rows:
         if r["series_id"]:
             series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
+    items = library_mod.library_items(rows, memberships, folder=folder, q=q)
+    if only:
+        items = [i for i in items if i["bot_id"] == only]
+    picked = items[offset:] if limit is None else items[offset:offset + limit]
     out = []
-    for item in library_mod.library_items(rows, memberships, folder=folder, q=q):
+    for item in picked:
         r = by_id[item["bot_id"]]
         out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0))
-    return out
+    return out, len(items)
+
+
+def _page_limit(request: Request) -> int | None:
+    """PAGE_SIZE, or None (every card) for ?show=all, the no-JavaScript 'Show all' link."""
+    return None if request.query_params.get("show") == "all" else PAGE_SIZE
+
+
+def _more_url(request: Request, folder: str, q: str, shown: int, matching: int) -> str:
+    """Where the page's script fetches the next cards from; '' when every match is already on the page."""
+    if shown >= matching:
+        return ""
+    from urllib.parse import urlencode
+
+    return f"/data/cards?{urlencode({'folder': folder, 'q': q, 'offset': shown})}"
 
 
 def visible_ids(request: Request, user: str) -> set[str]:
@@ -696,6 +820,36 @@ def library_for(request: Request, user: str, folder: str = "all", q: str = "", s
             raise HTTPException(status_code=400, detail="folder is a folder id, 'unfiled' or 'all'") from e
         _folder_call(_folders(request).get, target)
     return library_mod.library_items(_visible(request, user), _folders(request).memberships(), folder=target, q=q, sort=sort if sort in library_mod.SORTS else "newest")
+
+
+@app.get("/data/cards")
+def cards_fragment(request: Request):
+    """Server-rendered cards for the infinite scroll and the search on Meetings and Directories: ?folder=<all|unfiled|id>&q=&offset=n gives the next PAGE_SIZE cards plus a [data-more] marker pointing at the page after them; ?bot=<id> gives that one card, redrawn after a list-row action finishes."""
+    user = _user(request)
+    qp = request.query_params
+    rows = _visible(request, user)
+    options = _folder_options(request, rows)
+    memberships = _folders(request).memberships()
+    bot = qp.get("bot", "")
+    if bot:
+        cards, _ = _cards(request, rows, memberships, options, only=bot)
+        if not cards:
+            raise HTTPException(status_code=404, detail="no such recording")
+        return _render(request, "_card_page.html", cards=cards, more="")
+    folder: str | int = qp.get("folder", "all") or library_mod.FOLDER_ALL
+    if folder not in (library_mod.FOLDER_ALL, library_mod.FOLDER_UNFILED):
+        try:
+            folder = int(folder)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail="folder is a folder id, 'unfiled' or 'all'") from e
+    try:
+        offset = max(0, int(qp.get("offset", "0")))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail="offset is a number") from e
+    q = qp.get("q", "").strip()
+    with timed(request, "cards"):
+        cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, offset=offset, limit=PAGE_SIZE)
+    return _render(request, "_card_page.html", cards=cards, more=_more_url(request, str(folder), q, offset + len(cards), matching), matching=matching)
 
 
 @app.get("/data/library")
@@ -751,33 +905,43 @@ def stream_recording(bot_id: str, request: Request):
     return _signed_redirect(_blobs(request).playback_url(name))
 
 
-IMAGE_CACHE_S = 600  # the browser reuses a thumbnail redirect this long; blob.IMAGE_TTL keeps the link alive past it
+IMAGES = ImageCache()
 
 
-def _image_redirect(request: Request, bot_id: str, which: str) -> RedirectResponse:
-    """A grid page asks for dozens of these at once, so the access check reads the state without transcript and notes, once."""
+def _image(request: Request, bot_id: str, which: str) -> Response:
+    """Thumbnail or sprite bytes from the glue itself. The URL carries ?v=thumb_v, which changes whenever the thumbnailer remakes them, so a matching request is cached by the browser for a year; the bytes come from an in-process LRU (imagecache.py), so only the first view after a restart goes to Blob. The access check reads three fields, not the state."""
     s: Settings = request.app.state.settings
     user = _user(request)
     jobs = request.app.state.worker.jobs
-    st = jobs.light_state(bot_id)
-    if st is None or not access.can_view_recording(user, st, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
+    info = jobs.image_info(bot_id)
+    if info is None or not access.can_view_recording(user, {"event": {"people": info["people"]}}, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
         raise HTTPException(status_code=404, detail="no such recording")
-    name = st.get("thumb") if which == "thumb" else (st.get("strip") or {}).get("blob")
+    name = info["thumb"] if which == "thumb" else info["strip"]
     if not name:
         raise HTTPException(status_code=404, detail=f"no {which} for this recording yet")
-    return RedirectResponse(_blobs(request).image_url(name), status_code=302, headers={"Cache-Control": f"private, max-age={IMAGE_CACHE_S}"})
+    version = int(info["thumb_v"] or 0)
+    etag = f'"{which}-{version}"'
+    current = request.query_params.get("v") == str(version)
+    headers = {"ETag": etag, "Cache-Control": "private, max-age=31536000, immutable" if current else "private, no-cache"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    with timed(request, "blob"):
+        data = IMAGES.get((name, version), lambda: _blobs(request).read(name))
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"no {which} for this recording yet")
+    return Response(data, media_type="image/jpeg", headers=headers)
 
 
 @app.get("/r/{bot_id}/thumb.jpg")
 def recording_thumb(bot_id: str, request: Request):
     """The frame from the moment the most people were in the call; 404 until the thumbnailer has made it."""
-    return _image_redirect(request, bot_id, "thumb")
+    return _image(request, bot_id, "thumb")
 
 
 @app.get("/r/{bot_id}/strip.jpg")
 def recording_strip(bot_id: str, request: Request):
     """The filmstrip sprite sheet; its layout is 'strip' in /data/recordings/{id}."""
-    return _image_redirect(request, bot_id, "strip")
+    return _image(request, bot_id, "strip")
 
 
 @app.get("/r/{bot_id}/download")
@@ -1037,6 +1201,7 @@ def directories(request: Request, key: str = ""):
     rows = _visible(request, user)
     visible = {r["bot_id"] for r in rows}
     options = _folder_options(request, rows)
+    key_for_more = "all"
     memberships = _folders(request).memberships()
     filed = {b for b, ids in memberships.items() if ids}
     counts = views.deep_counts(options, memberships, visible)
@@ -1044,17 +1209,20 @@ def directories(request: Request, key: str = ""):
     folder: str | int = library_mod.FOLDER_ALL
     if key == "unfiled":
         folder = library_mod.FOLDER_UNFILED
+        key_for_more = "unfiled"
     elif key:
         current = next((o for o in options if str(o["id"]) == key), None)
         if current is None:
             raise HTTPException(status_code=404, detail="no such folder")
         folder = current["id"]
+        key_for_more = str(folder)
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] == current["id"]]
     else:
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
+    cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, limit=_page_limit(request))
     return _render(
-        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=None, key=key, q=q, view=_view_choice(request),
-        cards=_cards(rows, memberships, options, folder=folder, q=q), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
+        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=_cached_health(request), key=key, q=q, view=_view_choice(request),
+        cards=cards, matching=matching, more=_more_url(request, key_for_more, q, len(cards), matching), cards_src=f"/data/cards?folder={key_for_more}", folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
     )
@@ -1062,7 +1230,7 @@ def directories(request: Request, key: str = ""):
 
 @app.get("/r/{bot_id}")
 def watch(bot_id: str, request: Request):
-    """The watch page: player and filmstrip, the folders it is in, actions, notes and transcript, and what to watch next."""
+    """The watch page: player (its seek bar previews frames from the sprite sheet), the folders it is in, actions, notes and transcript, and what to watch next."""
     user = _user(request)
     job = _viewable(request, user, bot_id)
     acc = _access(request)
@@ -1080,9 +1248,9 @@ def watch(bot_id: str, request: Request):
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
     nxt = [{**r, "has_video": r["has_video_file"], "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, fs.memberships())]
     return _render(
-        request, "watch.html", page="directories", user=user, health=None, r=detail, look=look,
-        strip=views.filmstrip(detail["strip"], detail["duration_s"]) if look["has_video"] else None,
-        transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
+        request, "watch.html", page="directories", user=user, health=_cached_health(request), r=detail, look=look,
+        strip=detail["strip"] if look["has_video"] else None,
+        transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]), duration_clock=views.clock_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
         up_next=nxt, folders=options, in_folders=mine, crumbs=sorted((f["path"] for f in in_folders), key=lambda t: [c["name"].casefold() for c in t]),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
@@ -1090,18 +1258,20 @@ def watch(bot_id: str, request: Request):
 
 
 CALENDAR_FIRST, CALENDAR_LAST = date(2020, 1, 1), date(2100, 12, 31)
-EVENTS_TTL_S = 60  # the calendar page asks Attendee for every event; flipping weeks should not repeat that each click
+EVENTS_TTL_S = 60  # backstop only: syncs refill the cache and anything that changes the calendar empties it (_invalidate_events)
 
 
-def _calendar_events(request: Request) -> list[dict[str, Any]]:
-    """Attendee's events for recorder@'s calendar, reused for EVENTS_TTL_S."""
+def calendar_events_cached(request: Request) -> list[dict[str, Any]]:
+    """Attendee's events for recorder@'s calendar, shared by Meetings (Upcoming) and Calendar. Asking Attendee takes a network round trip per view, so the list is kept for EVENTS_TTL_S, refilled after every calendar sync, and dropped by /sync, /schedule, Send recorder, a record switch and Attendee's calendar webhook."""
     s: Settings = request.app.state.settings
     worker = request.app.state.worker
     cached = getattr(worker, "events_cache", None)  # on the worker, so a new worker (a restart, or a test) starts empty
     if cached and time.monotonic() - cached[0] < EVENTS_TTL_S and request.query_params.get("fresh") != "1":  # fresh=1 comes back from New meeting, which just added an event
         return cached[1]
-    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    worker.events_cache = (time.monotonic(), events)
+    epoch = events_epoch(worker)
+    with timed(request, "calendar"):
+        events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
+    store_events(worker, epoch, events)
     return events
 
 
@@ -1138,8 +1308,11 @@ def calendar_page(request: Request):
         end = nxt + timedelta(days=(7 - nxt.weekday()) % 7)
         prev = (first - timedelta(days=1)).replace(day=1)
         label = first.strftime("%B %Y")
-    events = [e for e in _calendar_events(request) if _in_range(e, start, end)] if show_all else []
-    items = dashboard.calendar_items(worker.jobs.listing(5000), events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=worker.jobs.all_viewers())
+    events = [e for e in calendar_events_cached(request) if _in_range(e, start, end)] if show_all else []
+    with timed(request, "listing"):
+        listing = worker.jobs.memo("listing", lambda: worker.jobs.listing(5000))
+        grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
+    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants)
     agenda: list[dict[str, Any]] = []
     for it in items:
         day = datetime.fromisoformat(it["start"]).date()
@@ -1147,7 +1320,7 @@ def calendar_page(request: Request):
             agenda.append({"date": day, "label": f"{day.strftime('%a')} {day.day} {day.strftime('%b')}", "today": day == today, "blocks": []})
         agenda[-1]["blocks"].append({**it, "time": datetime.fromisoformat(it["start"]).strftime("%H:%M"), "end_time": datetime.fromisoformat(it["end"]).strftime("%H:%M")})
     return _render(
-        request, "calendar.html", page="calendar", user=user, health=None, view=view, show_all=show_all, label=label,
+        request, "calendar.html", page="calendar", user=user, health=_cached_health(request), view=view, show_all=show_all, label=label,
         anchor=anchor.isoformat(), prev=prev.isoformat(), next=nxt.isoformat(), today=today.isoformat(), is_current=start <= today < end,
         week=views.week_grid(items, start, now.astimezone(dashboard.IST)) if view == "week" else None,
         month=views.month_grid(items, anchor, today) if view == "month" else None,
@@ -1163,8 +1336,9 @@ async def toggle_record(event_key: str, request: Request):
     form = await request.form()
     record = str(form.get("record", "yes")).lower() in ("yes", "on", "true", "1")
     worker.jobs.set_override(event_key, record, set_by=user)
+    _invalidate_events(worker)
     worker.enqueue("sync")
-    return _back(request, ok="Recording switched " + ("on" if record else "off") + " for that meeting.")
+    return _back(request, ok="Recording switched " + ("on" if record else "off") + " for that meeting.", path=_safe_path(form.get("back"), "/meetings?tab=upcoming"))
 
 
 @app.get("/jobs")

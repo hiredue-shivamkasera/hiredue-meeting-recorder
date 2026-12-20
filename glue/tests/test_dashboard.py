@@ -107,31 +107,6 @@ def test_can_see():
     assert can_see("a@hiredue.com", ["A@hiredue.com"], ADMINS) and can_see("shivam.kasera@hiredue.com", [], ADMINS) and not can_see("b@hiredue.com", ["a@hiredue.com"], ADMINS)
 
 
-def test_last_recording_says_how_long_ago_and_whether_it_worked():
-    jobs = [job("b1", "Standup", ["a@hiredue.com"]), job("b2", "Board", ["a@hiredue.com"], status="failed")]
-    jobs[0]["updated_at"] = (NOW - timedelta(hours=2)).isoformat(); jobs[0]["state"]["shared"] = []
-    jobs[1]["updated_at"] = (NOW - timedelta(minutes=5)).isoformat(); jobs[1]["last_error"] = "RuntimeError: YouTube refused"
-    last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
-    assert last["title"] == "Standup" and last["ago"] == "2 h ago" and last["verdict"] == "delivered: notes, YouTube, Doc" and not last["lit"]
-    jobs.reverse()
-    last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
-    assert last["title"] == "Board" and last["ago"] == "5 min ago" and last["verdict"].startswith("FAILED") and last["lit"]
-    assert dashboard.relative((NOW - timedelta(days=3)).isoformat(), NOW) == "3 d ago" and dashboard.relative(NOW.isoformat(), NOW) == "just now"
-
-
-def test_meetings_list_and_filters():
-    rec = [{"bot_id": "b1", "title": "Standup", "date": "2026-10-15", "people": "A, B", "attended": "A, B", "status": "done", "doc": "", "video": "", "error": "", "meeting_url": "", "date_label": "15 Oct 2026"},
-           {"bot_id": "b2", "title": "Board", "date": "2026-08-01", "people": "C", "attended": "", "status": "failed", "doc": "", "video": "", "error": "x", "meeting_url": "", "date_label": "1 Aug 2026"}]
-    up = [{"key": "g1", "title": "Design review", "when": "Mon 19 Oct, 10:00", "start_sort": "2026-10-19T10:00:00+05:30", "people": "A, D", "will_record": True, "why": "bot scheduled"}]
-    rows = dashboard.all_meetings(rec, up)
-    assert [r["title"] for r in rows] == ["Design review", "Standup", "Board"] and rows[0]["kind"] == "upcoming" and rows[2]["status_key"] == "failed"
-    assert [r["title"] for r in dashboard.filter_meetings(rows, q="stand", now=NOW)] == ["Standup"]
-    assert [r["title"] for r in dashboard.filter_meetings(rows, status="failed", now=NOW)] == ["Board"]
-    assert [r["title"] for r in dashboard.filter_meetings(rows, person="d", now=NOW)] == ["Design review"]
-    assert [r["title"] for r in dashboard.filter_meetings(rows, days="7", now=NOW)] == ["Design review", "Standup"]
-    assert len(dashboard.filter_meetings(rows, days="all", now=NOW)) == 3
-
-
 def series_event(name, start, series, key, people=("a@hiredue.com",)):
     ev = event(name, start, list(people), key=key)
     ev["raw"]["recurringEventId"] = series

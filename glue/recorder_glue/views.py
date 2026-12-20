@@ -188,30 +188,6 @@ def card(row: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], th
     }
 
 
-def filmstrip(strip: dict[str, Any] | None, duration_s: Any = None, tile_px: int = 128) -> dict[str, Any] | None:
-    """Frames of the sprite sheet (dashboard.strip_info: its layout plus 'url') for the scrollable timeline, each with its video time and the background offsets that show it at tile_px wide. None when the recording has no strip."""
-    if not strip:
-        return None
-    try:
-        interval, cols, count = float(strip["interval_s"]), int(strip["cols"]), int(strip["count"])
-        tw, th = int(strip.get("tile_w") or 160), int(strip.get("tile_h") or 90)
-    except (KeyError, TypeError, ValueError):
-        return None
-    if interval <= 0 or cols <= 0 or count <= 0:
-        return None
-    rows = int(strip.get("rows") or -(-count // cols))
-    scale = tile_px / tw
-    h = round(th * scale)
-    end = float(duration_s) if duration_s else None
-    frames = []
-    for i in range(count):
-        t = int(i * interval)
-        if end is not None and t >= end:
-            break
-        frames.append({"i": i, "t": t, "stamp": _stamp(t), "x": round((i % cols) * tw * scale), "y": round((i // cols) * th * scale)})
-    return {"src": strip.get("url", ""), "frames": frames, "w": tile_px, "h": h, "sheet_w": round(cols * tw * scale), "sheet_h": round(rows * th * scale), "interval": interval}
-
-
 def _parse(iso: str) -> datetime:
     return datetime.fromisoformat(iso)
 

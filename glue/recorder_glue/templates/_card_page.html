@@ -1,0 +1,4 @@
+{% from "_cards.html" import rec_card, more_marker %}
+{# A slice of cards for the infinite scroll and server-side search (/data/cards), or one card redrawn after a row action. #}
+<div data-card-page data-matching="{{ matching if matching is defined else '' }}">{% for c in cards %}{{ rec_card(c, base) }}{% endfor %}</div>
+{{ more_marker(base, more) }}
