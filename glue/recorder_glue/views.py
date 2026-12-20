@@ -127,7 +127,7 @@ def _lanes(blocks: list[dict[str, Any]]) -> None:
     close()
 
 
-def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px: int = 48) -> dict[str, Any]:
+def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px: int = 56) -> dict[str, Any]:
     """Seven day columns from monday with each block's pixel 'top' and 'height' on an hour grid. The grid spans 08:00 to 20:00 and grows to fit earlier or later blocks. 'now_top' is set when today is in the week."""
     days = [monday + timedelta(days=i) for i in range(7)]
     first, last = 8, 20
@@ -144,7 +144,7 @@ def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px:
                 continue
             e = min(e, datetime.combine(d, datetime.min.time(), s.tzinfo) + timedelta(days=1))
             minutes = (s.hour - first) * 60 + s.minute
-            length = max(20, (e - s).total_seconds() / 60)
+            length = max(25, (e - s).total_seconds() / 60)  # a 15-minute standup still needs room for its title
             blocks.append({**it, "top": round(minutes * hour_px / 60), "height": round(length * hour_px / 60) - 2, "time": s.strftime("%H:%M"), "end_time": e.strftime("%H:%M")})
         _lanes(blocks)
         cols.append({"date": d, "iso": d.isoformat(), "dow": d.strftime("%a"), "day": d.day, "today": d == now.date(), "blocks": blocks})

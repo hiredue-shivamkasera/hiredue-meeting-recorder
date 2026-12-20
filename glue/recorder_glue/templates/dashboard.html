@@ -7,7 +7,7 @@
   <p class="text-xs text-muted-foreground">{{ clock }}</p>
 </div>
 
-<div class="grid gap-4 md:grid-cols-3">
+<div class="grid gap-4 md:grid-cols-3 [&>*]:min-w-0">
   <div class="card"><div class="card-header pb-2"><div class="flex items-center justify-between"><span class="text-sm font-medium">Recorder</span>{{ icon('activity', 'h-4 w-4 text-muted-foreground') }}</div></div>
     <div class="card-content">
       {% if health.ready %}<div class="flex items-center gap-2 text-2xl font-semibold tracking-tight"><span class="dot bg-emerald-500"></span>Ready</div><p class="mt-1 text-xs text-muted-foreground">Every check passed at {{ health.checked_at }}. <a class="underline underline-offset-4" href="{{ base }}/status">Health</a></p>

@@ -5,7 +5,7 @@
 {% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
 {% macro kind_word(k) -%}{{ {'recorded': 'Recorded', 'scheduled': 'Scheduled', 'missed': 'Missed'}[k] }}{%- endmacro %}
 {% macro event_block(b, cls, style='') -%}
-{%- set inner -%}<span class="ev-title">{{ b.title }}</span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}{% if b.kind != 'recorded' %} · {{ kind_word(b.kind) }}{% endif %}</span>{%- endset -%}
+{%- set inner -%}<span class="ev-title">{{ b.title }}</span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}{% if b.kind != 'recorded' and 'ev-chip' not in cls %} · {{ kind_word(b.kind) }}{% endif %}</span>{%- endset -%}
 {%- if b.url %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ base }}{{ b.url }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}{% if b.end_time %} to {{ b.end_time }}{% endif %}. Open the recording.">{{ inner }}</a>
 {%- elif b.meeting_url and b.kind == 'scheduled' %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ b.meeting_url }}" target="_blank" rel="noopener" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. Scheduled; opens the Meet link.">{{ inner }}</a>
 {%- else %}<div class="ev ev-{{ b.kind }} {{ cls }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. {{ kind_word(b.kind) }}{% if b.kind == 'missed' %}: the call ended with no recording{% endif %}.">{{ inner }}</div>{% endif -%}
@@ -38,7 +38,7 @@
   <div class="hidden md:block">
     <div class="week-head" style="--cols: 7">
       <div></div>
-      {% for d in week.days %}<div class="week-day {{ 'today' if d.today else '' }}"><span class="text-xs font-medium uppercase text-muted-foreground">{{ d.dow }}</span><span class="week-num">{{ d.day }}</span></div>{% endfor %}
+      {% for d in week.days %}<div class="week-day {{ 'today' if d.today else '' }}"><span class="text-xs font-medium text-muted-foreground">{{ d.dow }}</span><span class="week-num">{{ d.day }}</span></div>{% endfor %}
     </div>
     <div class="week-scroll" data-week-scroll>
       <div class="week-body" style="height: {{ week.height }}px; --hour: {{ week.hour_px }}px">
@@ -52,7 +52,7 @@
   </div>
   {% else %}
   <div class="hidden md:block">
-    <div class="grid grid-cols-7 border-b text-xs font-medium uppercase text-muted-foreground">{% for d in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun') %}<div class="px-3 py-2">{{ d }}</div>{% endfor %}</div>
+    <div class="grid grid-cols-7 border-b text-xs font-medium text-muted-foreground">{% for d in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun') %}<div class="px-3 py-2">{{ d }}</div>{% endfor %}</div>
     <div class="month">
       {% for w in month %}{% for c in w %}<div class="month-cell {{ '' if c.in_month else 'out' }} {{ 'today' if c.today else '' }}">
         <a class="month-num" href="{{ href(c.iso, 'week') }}" aria-label="Week of {{ c.date.strftime('%-d %B') }}">{{ c.day }}</a>

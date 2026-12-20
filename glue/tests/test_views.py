@@ -50,7 +50,7 @@ def test_week_grid_places_blocks_and_splits_overlaps_into_lanes():
     mon = date(2026, 12, 14)
     t = datetime(2026, 12, 15, 10, 0, tzinfo=IST)
     items = [block(t, 60, "a"), block(t + timedelta(minutes=30), 60, "b"), block(t + timedelta(hours=3), 30, "c")]
-    g = views.week_grid(items, mon, now=datetime(2026, 12, 15, 11, 30, tzinfo=IST))
+    g = views.week_grid(items, mon, now=datetime(2026, 12, 15, 11, 30, tzinfo=IST), hour_px=48)
     tue = g["days"][1]
     assert [d["dow"] for d in g["days"]][0] == "Mon" and tue["today"]
     a, b, c = tue["blocks"]

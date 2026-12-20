@@ -2,6 +2,7 @@
 {% from "_icons.html" import icon, badge %}
 {% block title %}Recordings{% endblock %}
 {% block width %}max-w-7xl{% endblock %}
+{% set this_year = " " ~ clock_year %}
 {% set here = "/recordings" ~ ("?folder=" ~ selected if selected else "") %}
 {% macro series_chip(r) -%}
 {%- if r.series_size > 1 %}<span class="tag" title="{{ r.series_size }} recordings of this repeating meeting">{{ icon('repeat', 'h-3 w-3') }}Series · {{ r.series_size }}</span>{% endif -%}
@@ -19,7 +20,7 @@
 {% macro people(r) -%}
 {%- set raw = r.attended or r.people -%}
 {%- set names = raw.split(', ') if raw and raw != '—' else [] -%}
-{%- if names %}<span title="{{ names|join(', ') }}">{{ names[:2]|join(', ') }}{% if names|length > 2 %} <span class="text-muted-foreground">+{{ names|length - 2 }}</span>{% endif %}</span>{% else %}<span class="text-muted-foreground">Nobody listed</span>{% endif -%}
+{%- if names %}<span title="{{ names|join(', ') }}">{% for n in names[:2] %}{{ n.split(' ')[0] }}{{ ', ' if not loop.last }}{% endfor %}{% if names|length > 2 %} <span class="text-muted-foreground">+{{ names|length - 2 }}</span>{% endif %}</span>{% else %}<span class="text-muted-foreground">Nobody listed</span>{% endif -%}
 {%- endmacro %}
 {% macro row_menu(r, suffix) -%}
 <details class="menu">
@@ -44,7 +45,12 @@
 </div>
 
 <div class="grid gap-6 lg:grid-cols-[15rem_minmax(0,1fr)] lg:items-start">
-  <nav class="card p-2 lg:sticky lg:top-8" aria-label="Folders">
+  <form method="get" action="{{ base }}/recordings" class="flex gap-2 lg:hidden">
+    <label class="sr-only" for="folder-jump">Folder</label>
+    <select class="select" id="folder-jump" name="folder" onchange="this.form.submit()"><option value="" {{ 'selected' if not selected else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if selected == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{{ o.path }} ({{ o.count }})</option>{% endfor %}</select>
+    <noscript><button class="btn btn-outline" type="submit">Go</button></noscript>
+  </form>
+  <nav class="card hidden p-2 lg:sticky lg:top-8 lg:block" aria-label="Folders">
     <a class="tree-link {{ 'active' if not selected else '' }}" href="{{ base }}/recordings"{% if not selected %} aria-current="page"{% endif %}>{{ icon('layers', 'h-4 w-4 shrink-0') }}<span class="truncate">All recordings</span><span class="count">{{ total }}</span></a>
     <a class="tree-link {{ 'active' if selected == 'unfiled' else '' }}" href="{{ base }}/recordings?folder=unfiled"{% if selected == 'unfiled' %} aria-current="page"{% endif %}>{{ icon('inbox', 'h-4 w-4 shrink-0') }}<span class="truncate">Unfiled</span><span class="count">{{ unfiled }}</span></a>
     <div class="mt-3 flex items-center justify-between pb-1 pl-3 pr-1"><span class="text-xs font-medium text-muted-foreground">Folders</span><a class="btn btn-ghost btn-icon h-7 w-7" href="#new-folder" data-dialog title="New folder" aria-label="New folder">{{ icon('plus', 'h-3.5 w-3.5') }}</a></div>
@@ -74,14 +80,14 @@
     <div class="card-content px-0 pb-0" id="rec-list">
     {% if rows %}
       <div class="hidden md:block"><table class="table">
-        <thead><tr><th class="pl-6">Recording</th><th class="w-28">Date</th><th class="w-28">Length</th><th class="hidden xl:table-cell">Attended</th><th class="hidden lg:table-cell">Available</th><th class="w-14 pr-4"><span class="sr-only">More</span></th></tr></thead>
+        <thead><tr><th class="pl-6">Recording</th><th>Date</th><th>Length</th><th class="hidden xl:table-cell">Attended</th><th class="hidden w-44 lg:table-cell">Available</th><th class="w-14 pr-4"><span class="sr-only">More</span></th></tr></thead>
         <tbody>
         {% for r in rows %}<tr data-row data-search="{{ (r.title ~ ' ' ~ r.attended ~ ' ' ~ r.people ~ ' ' ~ r.date ~ ' ' ~ r.date_label ~ ' ' ~ r.folder_path)|lower }}">
           <td class="pl-6"><div class="flex min-w-0 flex-wrap items-center gap-2"><a class="font-medium hover:underline underline-offset-4" href="{{ base }}/r/{{ r.bot_id }}">{{ r.title }}</a>{{ series_chip(r) }}{% if r.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% elif r.status != 'done' %}{{ badge('Processing', 'info') }}{% endif %}</div>
             {% if r.folder_path and not current %}<div class="mt-1 flex items-center gap-1 text-xs text-muted-foreground">{{ icon('folder', 'h-3 w-3') }}{{ r.folder_path }}</div>{% endif %}<div class="mt-0.5 text-xs text-muted-foreground xl:hidden">{{ people(r) }}</div></td>
-          <td class="whitespace-nowrap text-muted-foreground">{{ r.date_label }}</td>
+          <td class="whitespace-nowrap text-muted-foreground" title="{{ r.date_label }}">{{ r.date_label[:-5] if r.date_label.endswith(this_year) else r.date_label }}</td>
           <td class="whitespace-nowrap text-muted-foreground">{{ r.duration or '—' }}</td>
-          <td class="hidden xl:table-cell">{{ people(r) }}</td>
+          <td class="hidden whitespace-nowrap xl:table-cell">{{ people(r) }}</td>
           <td class="hidden lg:table-cell">{{ outputs(r) }}</td>
           <td class="pr-4 text-right">{{ row_menu(r, 't') }}</td>
         </tr>{% endfor %}

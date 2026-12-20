@@ -852,7 +852,7 @@ def library(request: Request):
         request, "library.html", page="recordings", user=user, health=None,
         rows=[_library_row(r, filed, paths, series_size) for r in shown], folders=options, current=current, selected=selected, subfolders=subfolders,
         trail=views.folder_trail(options, current["id"]) if current else [], q=q, total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed),
-        clock=_clock(datetime.now(timezone.utc)),
+        clock=_clock(datetime.now(timezone.utc)), clock_year=str(datetime.now(dashboard.IST).year),
     )
 
 
@@ -867,11 +867,12 @@ def watch(bot_id: str, request: Request):
     folder = fs.folder_of(bot_id)
     detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=folder, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
+    started = dashboard._ist(detail["meta"]["start_time"])
     nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, folder["id"] if folder else None, rows, fs.assignments())]
     return _render(
         request, "watch.html", page="recordings", user=user, health=None, r=detail,
         transcript=views.transcript_rows(detail["transcript_lines"]), notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
-        start_label=(dashboard._ist(detail["meta"]["start_time"]).strftime("%H:%M") if dashboard._ist(detail["meta"]["start_time"]) else ""),
+        start_label=started.strftime("%H:%M") if started else "",
         up_next=nxt, folders=options, trail=views.folder_trail(options, folder["id"] if folder else None),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
     )

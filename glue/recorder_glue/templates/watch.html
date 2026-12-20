@@ -57,7 +57,7 @@
         {% endif %}
         <span class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true"></span>
         <details class="menu menu-left">
-          <summary class="btn btn-outline btn-sm">{{ icon('folder-input', 'h-3.5 w-3.5') }}{{ r.folder.name if r.folder else 'Move to folder' }}</summary>
+          <summary class="btn btn-outline btn-sm">{{ icon('folder-input', 'h-3.5 w-3.5') }}{% if r.folder %}<span class="text-muted-foreground">Folder</span>{{ r.folder.name }}{% else %}Move to folder{% endif %}</summary>
           <form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/folder" class="menu-panel w-72 space-y-2 p-3">
             <input type="hidden" name="back" value="{{ here }}">
             <label class="label" for="move-folder">Folder</label>
