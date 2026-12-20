@@ -147,11 +147,19 @@
       if (!fresh) return;
       bar.replaceWith(fresh);
       bar = fresh;
-      if (bar.dataset.busy) poll();
+      if (bar.dataset.busy) { pollUntil = Date.now() + 10 * 60 * 1000; poll(); }
     });
   }
+  // Polls stop while the tab is hidden and give up after 10 minutes; a YouTube upload can take longer, and a forgotten tab should not poll all day.
+  var pollUntil = Date.now() + 10 * 60 * 1000;
   function poll() {
     clearTimeout(poll.timer);
+    if (document.hidden) return;
+    if (Date.now() > pollUntil) {
+      var note = bar.querySelector("[aria-live=polite]");
+      if (note) note.textContent = "Still working. Reload the page to see the latest status.";
+      return;
+    }
     poll.timer = setTimeout(function () {
       fetch(bar.dataset.src, { headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
         if (!d) return poll();
@@ -160,6 +168,7 @@
       }, poll);
     }, 4000);
   }
+  document.addEventListener("visibilitychange", function () { if (!document.hidden && bar && bar.dataset.busy) poll(); });
   if (bar) {
     if (bar.dataset.busy) poll();
     document.addEventListener("submit", function (e) {
@@ -194,6 +203,21 @@
         return r.json().then(function (d) { msg.textContent = d.detail || "Could not add that person."; input.focus(); });
       }, function () { msg.textContent = "Network error. Try again."; });
     });
+  });
+
+  // Library: one Move dialog for every row; the row's menu item fills in which recording and its current folder. Without JavaScript the item opens the recording, whose page has its own Folder control.
+  document.addEventListener("click", function (e) {
+    var item = e.target.closest("[data-move-action]");
+    var dialog = document.getElementById("move-dialog");
+    if (!item || !dialog) return;
+    e.preventDefault();
+    var form = $("[data-move-form]", dialog);
+    form.action = item.dataset.moveAction;
+    form.folder_id.value = item.dataset.moveFolder;
+    $("[data-move-name]", dialog).textContent = item.dataset.moveTitle;
+    var menu = item.closest("details");
+    if (menu) menu.removeAttribute("open");
+    openDialog("move-dialog");
   });
 
   // Library: filter the rows on the page as the person types; the form still submits to the server for a full search.

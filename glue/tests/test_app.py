@@ -441,3 +441,20 @@ def test_pages_carry_a_csp_and_no_inline_script(tmp_path):
         assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors 'none'" in csp
         assert not re.search(r"<script(?![^>]*(src=|application/json))", r.text), path
         assert not re.search(r"\son[a-z]+=\"", r.text), path
+
+
+def test_job_listing_leaves_out_transcripts_but_keeps_has_notes(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_2", meta={"title": "No notes yet"})
+    rows = {r["bot_id"]: r["state"] for r in worker.jobs.listing()}
+    assert "transcript_lines" not in rows["bot_1"] and rows["bot_1"]["notes_md"] and rows["bot_1"]["meta"]["title"] == "Weekly sync"
+    assert not rows["bot_2"]["notes_md"]
+
+
+def test_library_orders_by_when_the_meeting_happened(tmp_path):
+    # Starting an action rewrites the job row; an old call must not jump to the top because someone uploaded it today.
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_new", meta={"title": "Newest call", "date": "2026-12-19", "start_time": "2026-12-19T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    worker.jobs.seed("bot_old", meta={"title": "Oldest call", "date": "2026-11-01", "start_time": "2026-11-01T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    html = client.get("/recordings", headers=as_user("a@hiredue.com")).text
+    assert html.index("Newest call") < html.index("Weekly sync") < html.index("Oldest call")

@@ -419,7 +419,7 @@ def meetings(request: Request):
     filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
-    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
+    recorded = dashboard.recorded_meetings(worker.jobs.listing(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
     rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
     people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
     # Fold a repeating meeting's later occurrences into its next one; recorded rows stay one per call because each has its own notes.
@@ -435,7 +435,7 @@ def home(request: Request):
     now = datetime.now(timezone.utc)
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     health = _health(request)
-    jobs = worker.jobs.recent(500)
+    jobs = worker.jobs.listing(500)
     upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, email_domain=s.email_domain)
     return _render(
         request, "dashboard.html", page="dashboard", user=user, health=health,
@@ -601,7 +601,9 @@ def _visible(request: Request, user: str) -> list[dict[str, Any]]:
     """recorded_meetings rows for every recording the person can open."""
     s: Settings = request.app.state.settings
     jobs = request.app.state.worker.jobs
-    return dashboard.recorded_meetings(jobs.recent(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
+    rows = dashboard.recorded_meetings(jobs.listing(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
+    # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
+    return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -700,6 +702,13 @@ async def _form_or_json(request: Request, default_back: str, ok: str, work) -> A
             raise
         return _back(request, err=str(e.detail), path=back)
     return _back(request, ok=ok, path=back)
+
+
+@app.get("/data/recordings/{bot_id}/actions")
+def recording_actions(bot_id: str, request: Request) -> dict[str, Any]:
+    """Just the on-demand actions' states, for the watch page to poll every few seconds without shipping the transcript each time."""
+    job = _viewable(request, _user(request), bot_id)
+    return {"actions": {name: (job["state"].get("actions") or {}).get(name) or {"status": ""} for name in pipeline_mod.ACTIONS}}
 
 
 @app.post("/data/recordings/{bot_id}/access")
@@ -927,7 +936,7 @@ def calendar_page(request: Request):
         prev = (first - timedelta(days=1)).replace(day=1)
         label = first.strftime("%B %Y")
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id)) if show_all else []
-    items = dashboard.calendar_items(worker.jobs.recent(5000), events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=worker.jobs.all_viewers())
+    items = dashboard.calendar_items(worker.jobs.listing(5000), events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=worker.jobs.all_viewers())
     agenda: list[dict[str, Any]] = []
     for it in items:
         day = datetime.fromisoformat(it["start"]).date()
