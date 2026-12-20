@@ -64,7 +64,7 @@
 {%- endmacro %}
 
 {% macro more_marker(base, more, show_all_href='') -%}
-{%- if more %}<div class="lib-more" data-more="{{ base }}{{ more }}"><span class="lib-more-spin" aria-hidden="true">{{ icon('loader', 'h-4 w-4 motion-safe:animate-spin') }}</span>{% if show_all_href %}<a class="btn btn-outline btn-sm" href="{{ show_all_href }}" data-more-fallback>Show all</a>{% endif %}</div>{% endif -%}
+{%- if more %}<div class="lib-more" data-more="{{ base }}{{ more }}"><span class="lib-more-spin" aria-hidden="true">{{ icon('loader', 'h-4 w-4 motion-safe:animate-spin') }}</span>{% if show_all_href %}<a class="btn btn-outline btn-sm" href="{{ show_all_href }}" data-more-fallback data-no-prefetch>Show all</a>{% endif %}</div>{% endif -%}
 {%- endmacro %}
 
 {% macro rec_list(cards, base, view, list_id='rec-list', current_folder='', more='', show_all_href='', cards_src='') -%}

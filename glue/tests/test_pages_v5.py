@@ -45,6 +45,33 @@ def test_a_summary_exactly_at_the_limit_is_not_cut():
     assert over.endswith("…") and len(over) <= notes_mod.BLURB_CHARS
 
 
+def test_single_underscore_and_asterisk_emphasis_is_dropped():
+    assert notes_mod.blurb("## Summary\n- _Priya_ owns the *queue* and keeps my_var and 2*3*4 as written") == "Priya owns the queue and keeps my_var and 2*3*4 as written."
+
+
+def test_html_entities_are_decoded_before_the_length_is_counted():
+    assert notes_mod.blurb("## Summary\n- Q&amp;A with R&amp;D &lt;3 &quot;fast&quot;") == 'Q&A with R&D <3 "fast".'
+    text = "## Summary\n- " + "a&amp;b " * 30
+    out = notes_mod.blurb(text)
+    assert out == ("a&b " * 30).strip() + "."  # 240 characters as written, 120 once decoded: kept whole
+
+
+def test_markdown_table_rows_are_left_out():
+    md = "## Summary\n| Metric | Value |\n|---|---|\n| Drop-off | 41% |\n:---: | --- |\n- Upload moves after the first match"
+    assert notes_mod.blurb(md) == "Upload moves after the first match."
+
+
+def test_the_cut_never_splits_a_letter_from_its_marks():
+    word = "\u0915\u093f"  # Devanagari ki: a consonant and its vowel sign
+    md = "## Summary\n- " + word * 200  # one long "word", so the cut is a hard one
+    out = notes_mod.blurb(md)
+    assert out.endswith("…") and len(out) <= notes_mod.BLURB_CHARS
+    body = out[:-1]
+    assert body.endswith("\u093f") and len(body) % 2 == 0  # whole syllables only
+    emoji = notes_mod.blurb("## Summary\n- " + "\U0001f44d\U0001f3fd" * 200)
+    assert not emoji[:-1].endswith("\U0001f44d")
+
+
 # The blurb is stored next to the notes so list pages never load notes_md.
 
 def test_the_pipeline_stores_the_blurb_when_it_writes_the_notes(tmp_path):
@@ -112,6 +139,8 @@ def test_the_title_is_the_cards_only_link_to_the_recording(site):
     assert '<span class="rec-link" aria-hidden="true">' in article and 'tabindex="-1"' not in article
     css = open(app_mod.os.path.join(app_mod.os.path.dirname(app_mod.__file__), "static", "app.css")).read()
     assert '.rec-title a:after{content:"";position:absolute;inset:0' in css and ".rec-foot :is(a,button){position:relative;z-index:1}" in css and ".rec-menu[open]{z-index:30}" in css
+    assert ".rec-foot button:disabled{pointer-events:auto;cursor:not-allowed}" in css  # a disabled Uploading button swallows the click instead of opening the recording
+    assert ".rec-col-people,.rec-meta [title],.rec-tags .tag{position:relative;z-index:1}" in css or ".rec-tags .tag,.rec-meta [title],.rec-col-people{position:relative;z-index:1}" in css
 
 
 # Dark mode.
@@ -140,8 +169,11 @@ def test_the_stylesheet_has_a_dark_palette_and_no_hard_coded_light_colours_in_te
 
 def test_html_may_use_the_back_forward_cache_but_is_never_stored_by_a_proxy(site):
     client, _ = site
-    r = client.get("/meetings", headers=HTML)
-    assert r.headers["cache-control"] == "private, no-cache"
+    for path in ("/meetings", "/directories", "/calendar"):
+        assert client.get(path, headers=HTML).headers["cache-control"] == "private, no-cache", path
+    assert client.get("/r/bot_01", headers=HTML).headers["cache-control"] == "no-store"  # transcript and notes: never from the browser's cache
+    js = open(app_mod.os.path.join(app_mod.os.path.dirname(app_mod.__file__), "static", "app.js")).read()
+    assert 'addEventListener("pageshow"' in js and "e.persisted" in js and "watchRunningRows(document)" in js
     assert client.get("/r/bot_01/download", headers=ME, follow_redirects=False).headers["cache-control"] == "no-store"
 
 
@@ -163,7 +195,10 @@ def test_html_points_at_the_prefetch_rules_and_other_responses_do_not(site):
     rule = rules.json()["prefetch"][0]
     assert rule["eagerness"] == "moderate" and rule["source"] == "document"
     skipped = {w["not"].get("href_matches") for w in rule["where"]["and"] if "not" in w}
-    assert {"/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/assets/*", "/status", "/cdn-cgi/*"} <= skipped
+    assert {"/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/assets/*", "/status", "/cdn-cgi/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health/*", "/glue/*"} <= skipped
+    assert "/r/*" not in skipped  # the watch page is the most useful prefetch
+    page = client.get("/meetings", headers=HTML).text
+    assert re.search(r'href="[^"]*show=all[^"]*" data-more-fallback data-no-prefetch', page)
     assert any("[target=_blank]" in (w["not"].get("selector_matches") or "") for w in rule["where"]["and"] if "not" in w)
 
 

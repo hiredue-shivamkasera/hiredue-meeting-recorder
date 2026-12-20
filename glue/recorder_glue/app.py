@@ -369,7 +369,8 @@ async def asset_cache_headers(request: Request, call_next):
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.query_params.get("v") else "no-cache"
     elif "text/html" in response.headers.get("content-type", ""):
         # no-cache, not no-store: every normal load still asks the server, but Back and Forward can restore the page from the browser's back/forward cache instantly (no-store keeps pages out of it). private keeps Cloudflare and any proxy from storing a person's page.
-        response.headers["Cache-Control"] = "private, no-cache"
+        # The watch page is no-store on purpose: it holds the transcript and notes, so Back after a Cloudflare sign-out or a revoked share must not show it from the browser's cache.
+        response.headers["Cache-Control"] = "no-store" if WATCH_PAGE.fullmatch(request.url.path) else "private, no-cache"
         response.headers["Content-Security-Policy"] = CSP
         response.headers["Speculation-Rules"] = f'"{request.app.state.settings.public_base_url}{SPECULATION_PATH}?v={SPECULATION_VERSION}"'
     return response
@@ -390,11 +391,12 @@ app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
 
 
 SPECULATION_PATH = "/speculation-rules.json"
+WATCH_PAGE = __import__("re").compile(r"/r/[^/]+")
 
 
 def speculation_rules(prefix: str) -> dict[str, Any]:
-    """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, Attendee's own /api, /admin, /static), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi (sign-out), links opening a tab or a download, and same-page #links."""
-    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/assets/*", "/static/*", "/status", "/jobs", "/health", "/cdn-cgi/*"]
+    """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, every prefix Caddy sends to Attendee, the old /glue alias), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi (sign-out), links opening a tab or a download, and same-page #links."""
+    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health", "/health/*", "/static/*", "/glue/*", "/assets/*", "/status", "/jobs", "/cdn-cgi/*"]
     where = [{"href_matches": prefix + "/*"}, *({"not": {"href_matches": prefix + p}} for p in skip), {"not": {"selector_matches": "[target=_blank], [download], [href^='#'], [data-no-prefetch]"}}]
     return {"prefetch": [{"source": "document", "where": {"and": where}, "eagerness": "moderate"}]}
 

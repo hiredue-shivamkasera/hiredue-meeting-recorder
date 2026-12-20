@@ -11,7 +11,7 @@ module.exports = {
         page: token("page"), border: token("border"), input: token("input"), ring: token("ring"), background: token("background"), foreground: token("foreground"),
         primary: { DEFAULT: token("primary"), foreground: token("primary-foreground") }, secondary: { DEFAULT: token("muted"), foreground: token("accent-foreground") },
         muted: { DEFAULT: token("muted"), foreground: token("muted-foreground") }, accent: { DEFAULT: token("muted"), foreground: token("accent-foreground") },
-        destructive: { DEFAULT: token("destructive"), foreground: token("primary-foreground") }, card: { DEFAULT: token("background"), foreground: token("foreground") },
+        card: { DEFAULT: token("background"), foreground: token("foreground") },
         soft: token("soft"), faint: token("faint"),
         // Status tints (badge and alert background), words on them, and their borders: the Four-Tone Rule's emerald, red and amber in both themes.
         success: { DEFAULT: token("success"), foreground: token("success-foreground") },

@@ -5,6 +5,7 @@ description = "Turns Attendee meeting-bot recordings into notes and transcripts 
 requires-python = ">=3.12"
 dependencies = [
   "fastapi>=0.115",
+  "starlette>=1.5.0",  # first release whose GZipMiddleware leaves image/jpeg (thumbnails, sprites) uncompressed by default
   "uvicorn[standard]>=0.30",
   "httpx>=0.27",
   "google-api-python-client>=2.140",

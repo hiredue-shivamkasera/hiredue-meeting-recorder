@@ -964,4 +964,12 @@
       }, function () { fail("Network error. Nothing was sent; try again."); });
     });
   }
+
+  // Back and Forward can restore a list page from the back/forward cache (HTML is private, no-cache): pick up a theme changed in another page meanwhile, and restart the pollers so running uploads keep updating.
+  window.addEventListener("pageshow", function (e) {
+    if (!e.persisted) return;
+    applyTheme(themePref());
+    watchRunningRows(document);
+    if (bar && bar.dataset.busy) { pollUntil = Date.now() + 10 * 60 * 1000; poll(); }
+  });
 })();
