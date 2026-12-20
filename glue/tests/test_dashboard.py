@@ -12,7 +12,7 @@ NOW = datetime(2026, 10, 16, 6, 0, tzinfo=timezone.utc)
 
 
 def job(bot_id, title, people, video="vid", doc="https://docs/x", status="done", skipped=None):
-    st = {"meta": {"title": title, "date": "2026-10-16", "meeting_url": "https://meet.google.com/a"}, "event": {"people": [{"email": p, "name": p} for p in people]}, "video_id": video, "video_confirmed": "succeeded" if status == "done" else None, "doc": {"link": doc}, "attended": []}
+    st = {"meta": {"title": title, "date": "2026-10-16", "meeting_url": "https://meet.google.com/a"}, "event": {"people": [{"email": p, "name": p} for p in people]}, "video_id": video, "video_confirmed": "succeeded" if status == "done" else None, "doc": {"link": doc}, "attended": [], "notes_md": "## Summary\n- x"}
     if skipped:
         st["skipped"] = skipped
     return {"bot_id": bot_id, "status": status, "state": st, "created_at": "2026-10-16T06:00:00"}
@@ -24,7 +24,24 @@ def test_people_see_only_their_meetings_and_admins_see_all():
     assert [m["title"] for m in dashboard.recorded_meetings(jobs, "shivam.kasera@hiredue.com", ADMINS)] == ["Standup", "Board"]
     assert dashboard.recorded_meetings(jobs, "nobody@hiredue.com", ADMINS) == []
     m = dashboard.recorded_meetings(jobs, "a@hiredue.com", ADMINS)[0]
-    assert m["video"] == "https://youtu.be/vid" and m["doc"] == "https://docs/x"
+    assert m["video"] == "https://youtu.be/vid" and m["doc"] == "https://docs/x"  # recordings from before v2 keep their YouTube and Doc links
+
+
+def test_people_added_on_the_access_panel_see_the_recording():
+    jobs = [job("b2", "Board", ["c@hiredue.com"])]
+    assert dashboard.recorded_meetings(jobs, "d@hiredue.com", ADMINS) == []
+    assert [m["title"] for m in dashboard.recorded_meetings(jobs, "d@hiredue.com", ADMINS, grants={"b2": {"d@hiredue.com"}})] == ["Board"]
+
+
+def test_outside_guest_on_the_invite_does_not_see_the_recording():
+    jobs = [job("b1", "Call", ["a@hiredue.com", "guest@example.com"])]
+    assert dashboard.recorded_meetings(jobs, "guest@example.com", ADMINS) == []
+
+
+def test_upcoming_explains_an_outsider_invite():
+    ev = event("Pitch", NOW + timedelta(hours=1), ["founder@startup.io"], key="g7")
+    row = dashboard.upcoming_meetings([ev], "shivam.kasera@hiredue.com", ADMINS, "recorder@hiredue.com", {}, NOW)[0]
+    assert row["why"] == "no HireDue person on the invite" and not row["will_record"] and not row["can_toggle"]
 
 
 def event(name, start, people, bots=(), recorder=True, url="https://meet.google.com/a", key="g1"):
@@ -95,7 +112,7 @@ def test_last_recording_says_how_long_ago_and_whether_it_worked():
     jobs[0]["updated_at"] = (NOW - timedelta(hours=2)).isoformat(); jobs[0]["state"]["shared"] = []
     jobs[1]["updated_at"] = (NOW - timedelta(minutes=5)).isoformat(); jobs[1]["last_error"] = "RuntimeError: YouTube refused"
     last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
-    assert last["title"] == "Standup" and last["ago"] == "2 h ago" and last["verdict"] == "delivered: video, notes, shared" and not last["lit"]
+    assert last["title"] == "Standup" and last["ago"] == "2 h ago" and last["verdict"] == "delivered: notes, YouTube, Doc" and not last["lit"]
     jobs.reverse()
     last = dashboard.last_recording(jobs, "a@hiredue.com", ADMINS, NOW)
     assert last["title"] == "Board" and last["ago"] == "5 min ago" and last["verdict"].startswith("FAILED") and last["lit"]

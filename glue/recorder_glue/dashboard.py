@@ -5,8 +5,8 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from .access import can_see
-from .calendar_sync import event_key
+from .access import can_manage_recording, can_see, can_view_recording
+from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person
 from .pipeline import event_people, pretty_name
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -30,14 +30,14 @@ def _short_date(ymd: str) -> str:
         return ymd
 
 
-def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...]) -> list[dict[str, Any]]:
-    """Finished and in-flight recordings the user may see, newest first."""
+def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
+    """Finished and in-flight recordings the user may see (founders, HireDue invitees, people added on the Access panel), newest first. grants is JobStore.all_viewers()."""
     out = []
     for j in jobs:
         st = j.get("state") or {}
         meta = st.get("meta") or {}
         people = [p["email"] for p in (st.get("event") or {}).get("people", [])]
-        if not can_see(user, people, admins):
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
             continue
         if st.get("skipped"):
             continue
@@ -55,11 +55,16 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "meeting_url": meta.get("meeting_url", ""),
             "emailed": st.get("emailed_text"),
             "has_notes": bool(st.get("notes_md")),
+            "duration_s": st.get("duration_s"),
+            "series_id": st.get("series_id") or "",
+            "has_video_file": bool(st.get("blob_name")),
+            "can_manage": can_manage_recording(user, st, admins, email_domain),
+            "start_time": meta.get("start_time") or "",
         })
     return out
 
 
-def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7) -> list[dict[str, Any]]:
+def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com") -> list[dict[str, Any]]:
     """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
     out = []
     for ev in events:
@@ -76,8 +81,11 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
         live = [s for s in states if s in LIVE_STATES]
         key = event_key(ev)
         record = overrides.get(key, True)
+        hiredue = has_domain_person(ev, recorder_email, email_domain)
         if not invited:
             why = "recorder not invited"
+        elif not hiredue:
+            why = NO_HIREDUE_PERSON
         elif not ev.get("meeting_url"):
             why = "no Google Meet link"
         elif not record:
@@ -96,9 +104,11 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
             "people": ", ".join(p["name"] for p in people) or "—",
             "meeting_url": ev.get("meeting_url") or "",
             "calendar_link": (ev.get("raw") or {}).get("htmlLink", ""),
-            "will_record": bool(invited and ev.get("meeting_url") and record),
+            "will_record": bool(invited and hiredue and ev.get("meeting_url") and record),
             "record_switch": record,
-            "can_toggle": bool(invited and ev.get("meeting_url")) and start > now.astimezone(IST),
+            "can_toggle": bool(invited and hiredue and ev.get("meeting_url")) and start > now.astimezone(IST),
+            "series_id": (ev.get("raw") or {}).get("recurringEventId") or "",
+            "event_id": ev.get("id") or "",
             "why": why,
         })
     return sorted(out, key=lambda m: m["start_sort"])
@@ -122,13 +132,13 @@ def relative(iso: str | None, now: datetime) -> str:
     return f"{s // 86400} d ago"
 
 
-def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime) -> dict[str, Any] | None:
-    """The most recent recording the user may see, with a one-line verdict on whether everything was delivered."""
-    for m in recorded_meetings(jobs, user, admins):
+def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> dict[str, Any] | None:
+    """The most recent recording the user may see, with a one-line verdict on what exists for it. Notes are automatic; video, Doc and Drive link only exist once someone asked for them."""
+    for m in recorded_meetings(jobs, user, admins, email_domain, grants):
         row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
         st = row.get("state") or {}
         if m["status"] == "done":
-            parts = [p for p, ok in (("video", st.get("video_confirmed")), ("notes", st.get("doc")), ("shared", st.get("shared") is not None)) if ok]
+            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", st.get("video_confirmed")), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
             verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
         elif m["status"] == "failed":
             verdict, lit = "FAILED: " + (m["error"] or "see Health"), True

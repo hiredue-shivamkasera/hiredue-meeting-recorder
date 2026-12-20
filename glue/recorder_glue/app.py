@@ -53,7 +53,7 @@ class Worker:
         self.s = settings
         self.jobs = JobStore(settings.db_path)
         self.attendee = AttendeeClient(settings.attendee_base_url, settings.attendee_api_key)
-        self.rule = Rule(settings.recorder_email, settings.no_rec_tag)
+        self.rule = Rule(settings.recorder_email, settings.no_rec_tag, settings.email_domain)
         self._google: GoogleClients | None = None
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
@@ -326,8 +326,8 @@ def meetings(request: Request):
     qp = request.query_params
     filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90)
-    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails)
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+    recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
     rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
     people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
     return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
@@ -342,13 +342,13 @@ def home(request: Request):
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     health = _health(request)
     jobs = worker.jobs.recent(500)
-    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now)
+    upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, email_domain=s.email_domain)
     return _render(
         request, "dashboard.html", page="dashboard", user=user, health=health,
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
         next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
-        last=dashboard.last_recording(jobs, user, s.admin_emails, now),
+        last=dashboard.last_recording(jobs, user, s.admin_emails, now, s.email_domain, worker.jobs.all_viewers()),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
         clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"),
     )
