@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
@@ -30,6 +31,13 @@ def download_filename(date: str, title: str) -> str:
     clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", title or "")
     clean = re.sub(r"\s+", " ", clean).strip() or "Meeting"
     return f"{date} {clean}.mp4"
+
+
+def content_disposition(filename: str) -> str:
+    """RFC 6266 attachment header: an ASCII filename= for browsers that ignore filename*, and the real name as UTF-8 in filename*."""
+    ascii_name = unicodedata.normalize("NFKD", filename).replace("\u2013", "-").replace("\u2014", "-").encode("ascii", "ignore").decode("ascii")
+    ascii_name = re.sub(r"\s+", " ", ascii_name.replace('"', "").replace("\\", "")).strip() or "recording.mp4"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
 
 
 def call_seconds(events: list[dict[str, Any]]) -> int | None:
@@ -61,8 +69,7 @@ class RecordingBlobs:
         return self._signed(blob_name, PLAYBACK_TTL, now)
 
     def download_url(self, blob_name: str, filename: str, now: datetime | None = None) -> str:
-        # The filename goes inside quotes in the header; a quote in it would end the value early.
-        return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=f'attachment; filename="{filename.replace(chr(34), "")}"')
+        return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=content_disposition(filename))
 
     def _signed(self, blob_name: str, ttl: timedelta, now: datetime | None, content_disposition: str | None = None) -> str:
         if not self.configured:

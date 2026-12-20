@@ -62,17 +62,25 @@ class Rule:
         return organizer.lower() == self.recorder_email
 
 
-def has_domain_person(event: dict[str, Any], recorder_email: str, email_domain: str) -> bool:
-    """True when the organizer or any invitee is a person at email_domain. recorder@ and calendar resources (rooms, group calendars under *.calendar.google.com) are not people, so they never count."""
+def invite_people(event: dict[str, Any], recorder_email: str) -> list[tuple[str, str]]:
+    """(email, display name or "") for the organizer, then every invitee who did not decline, lowercased and without duplicates. recorder@ and calendar resources (rooms, group calendars under *.calendar.google.com) are not people. Google does not list the organizer among the attendees Attendee passes on, so it comes from raw.organizer. Both the recording rule and who may watch a recording read the invite through this one function."""
     raw = event.get("raw") or {}
-    candidates = [(raw.get("organizer") or {}).get("email"), *(event.get("attendees") or []), *(raw.get("attendees") or [])]
-    for a in candidates:
+    out: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    for a in [raw.get("organizer") or {}, *(raw.get("attendees") or event.get("attendees") or [])]:
         email = ((a.get("email") if isinstance(a, dict) else a) or "").lower()
-        if not email or email == recorder_email or email.endswith("calendar.google.com"):
+        if not email or email == recorder_email or email.endswith("calendar.google.com") or email in seen:
             continue
-        if email.endswith("@" + email_domain):
-            return True
-    return False
+        if isinstance(a, dict) and a.get("responseStatus") == "declined":
+            continue
+        seen.add(email)
+        out.append((email, (a.get("displayName") if isinstance(a, dict) else "") or ""))
+    return out
+
+
+def has_domain_person(event: dict[str, Any], recorder_email: str, email_domain: str) -> bool:
+    """True when the organizer or an invitee who has not declined is a person at email_domain."""
+    return any(email.endswith("@" + email_domain) for email, _ in invite_people(event, recorder_email))
 
 
 def event_key(event: dict[str, Any]) -> str:

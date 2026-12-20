@@ -137,3 +137,18 @@ def test_reconcile_does_not_send_another_bot_after_the_meeting_was_recorded():
     client = FakeAttendee()
     counts = reconcile(client, RULE, [event()], bot_name="B", transcription_model="m", now=NOW, finished_event_ids={"evt_1"})
     assert counts["unchanged"] == 1 and client.created == []
+
+
+def test_a_hiredue_invitee_who_declined_does_not_count():
+    # A declined invitee is not taking part, so they cannot be the HireDue person who vouches for an outsider's meeting.
+    ev = event(attendees=[{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com", "responseStatus": "declined"}], raw={"organizer": {"email": "guest@gmail.com"}})
+    assert RULE.skip_reason(ev, NOW) == "no HireDue person on the invite"
+
+
+def test_the_rule_and_default_viewers_read_the_invite_the_same_way():
+    # The recording rule and who may watch both come from invite_people; if they drifted, a recording could exist that no HireDue invitee can open.
+    from recorder_glue.calendar_sync import has_domain_person, invite_people
+    from recorder_glue.pipeline import event_people
+    ev = event(attendees=[{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com", "responseStatus": "declined"}, {"email": "b@hiredue.com"}], raw={"organizer": {"email": "guest@gmail.com"}})
+    assert [p["email"] for p in event_people(ev, "recorder@hiredue.com")["people"]] == [e for e, _ in invite_people(ev, "recorder@hiredue.com")] == ["guest@gmail.com", "b@hiredue.com"]
+    assert has_domain_person(ev, "recorder@hiredue.com", "hiredue.com")

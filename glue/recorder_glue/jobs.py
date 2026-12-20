@@ -5,7 +5,7 @@ import json
 import sqlite3
 import threading
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 
 class JobStore:
@@ -83,6 +83,22 @@ class JobStore:
             actions[action] = {**actions.get(action, {}), **fields}
             c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
             return actions[action]
+
+    def queue_action(self, bot_id: str, action: str, by: str, blocker: Callable[[dict[str, Any]], str | None]) -> tuple[dict[str, Any], bool]:
+        """Check-and-set under the lock, so two clicks at once queue one action. Raises ValueError with blocker's reason; returns (current entry, False) when the action is already queued, running or done."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            state = json.loads(row["state"]) if row else {}
+            reason = blocker(state)
+            if reason:
+                raise ValueError(reason)
+            actions = state.setdefault("actions", {})
+            current = actions.get(action) or {}
+            if current.get("status") in ("queued", "running", "done"):
+                return current, False
+            actions[action] = {**current, "status": "queued", "error": None, "by": by, "at": self._now()}
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            return actions[action], True
 
     def pending_actions(self) -> list[tuple[str, str]]:
         """(bot_id, action) for every on-demand action that was queued or running when the glue stopped."""

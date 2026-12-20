@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, urlparse
 
 from recorder_glue.blob import RecordingBlobs, blob_name_from_url, call_seconds, download_filename
 
@@ -31,7 +31,7 @@ def test_playback_url_is_read_only_inline_and_short_lived():
 def test_download_url_asks_the_browser_to_save_with_a_readable_name():
     url = BLOBS.download_url("bot_1-rec_2.mp4", "2026-12-18 Weekly sync.mp4", now=NOW)
     q = parse_qs(urlparse(url).query)
-    assert unquote(q["rscd"][0]) == 'attachment; filename="2026-12-18 Weekly sync.mp4"'
+    assert q["rscd"][0] == "attachment; filename=\"2026-12-18 Weekly sync.mp4\"; filename*=UTF-8''2026-12-18%20Weekly%20sync.mp4"
     assert q["sp"] == ["r"]
 
 
@@ -45,3 +45,11 @@ def test_call_seconds_runs_from_recording_start_to_leaving():
     assert call_seconds(events) == 1800
     # No left_meeting means Attendee never saw the end; a guessed length would show as a real duration in the UI.
     assert call_seconds(events[:2]) is None
+
+
+def test_download_name_survives_non_ascii_titles():
+    # Browsers that ignore filename* need a plain ASCII filename=; the others get the real title from filename*.
+    url = BLOBS.download_url("b.mp4", "2026-12-18 Café – sync.mp4", now=NOW)
+    cd = parse_qs(urlparse(url).query)["rscd"][0]
+    assert cd.startswith('attachment; filename="2026-12-18 Cafe - sync.mp4"; ')
+    assert "filename*=UTF-8''2026-12-18%20Caf%C3%A9%20%E2%80%93%20sync.mp4" in cd

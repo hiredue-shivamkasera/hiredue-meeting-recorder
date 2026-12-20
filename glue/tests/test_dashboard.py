@@ -172,3 +172,13 @@ def test_calendar_can_add_scheduled_and_missed_events():
     events = [event("Sync", datetime(2026, 10, 15, 4, 30, tzinfo=timezone.utc), ["a@hiredue.com"], key="g1"), event("Missed", NOW - timedelta(hours=3), ["a@hiredue.com"], key="g2"), event("Later", NOW + timedelta(days=1), ["a@hiredue.com"], key="g3")]
     items = dashboard.calendar_items(jobs, events, "a@hiredue.com", ADMINS, "recorder@hiredue.com", datetime(2026, 10, 12).date(), datetime(2026, 10, 19).date(), NOW, include_scheduled=True)
     assert [(i["kind"], i["title"]) for i in items] == [("recorded", "Sync"), ("missed", "Missed"), ("scheduled", "Later")]  # the recorded event is not repeated as a calendar block
+
+
+def test_has_video_file_agrees_between_list_and_detail():
+    # Old recordings have no blob_name yet; both views must treat them as "maybe has a file" or the list and the watch page disagree about the play button.
+    for st_extra, expected in (({}, True), ({"blob_name": None}, False), ({"blob_name": "x.mp4"}, True)):
+        j = job("b1", "T", ["a@hiredue.com"])
+        j["state"].update(st_extra)
+        row = dashboard.recorded_meetings([j], "a@hiredue.com", ADMINS)[0]
+        detail = dashboard.recording_detail(j, can_manage=True, viewers=[], folder=None, series=[])
+        assert row["has_video_file"] == detail["has_video_file"] == expected

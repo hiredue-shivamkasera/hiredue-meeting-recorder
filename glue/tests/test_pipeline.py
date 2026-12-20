@@ -312,3 +312,51 @@ def test_video_removed_by_youtube_fails_the_action(tmp_path):
     with pytest.raises(RuntimeError):
         p.run_action("bot_1", "youtube")
     assert jobs.state("bot_1")["actions"]["youtube"]["status"] == "failed"
+
+
+def test_youtube_action_does_not_re_add_an_old_video_to_the_playlist(tmp_path):
+    # Videos uploaded before v2 were added to the playlist with the upload but may never have been confirmed; adding them again duplicates the playlist entry.
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    jobs.save_state("bot_1", video_id="v_old")
+    p.run_action("bot_1", "youtube")
+    assert g.uploads == [] and g.playlist == []
+
+
+def test_youtube_upload_interrupted_before_playlist_is_added_on_resume(tmp_path):
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    g.add_to_playlist = lambda pl, vid: (_ for _ in ()).throw(RuntimeError("playlist down"))
+    with pytest.raises(RuntimeError):
+        p.run_action("bot_1", "youtube")
+    g.add_to_playlist = lambda pl, vid: g.playlist.append((pl, vid))
+    p.run_action("bot_1", "youtube")
+    assert len(g.uploads) == 1 and g.playlist == [("PL1", "vid123")]
+
+
+def test_request_action_is_atomic_across_threads(tmp_path):
+    # Two clicks landing at once must queue one upload, not two.
+    import threading
+    p, att, g, jobs = make(tmp_path)
+    p.run("bot_1")
+    results = []
+    threads = [threading.Thread(target=lambda: results.append(request_action(jobs, "bot_1", "youtube", "a@hiredue.com")[1])) for _ in range(8)]
+    [t.start() for t in threads]
+    [t.join() for t in threads]
+    assert results.count(True) == 1
+
+
+def test_blob_name_is_left_unset_when_attendee_points_outside_our_container(tmp_path):
+    # A URL into another container is a misconfiguration, not a missing file; caching None would hide the video for good once it is fixed.
+    att = FakeAttendee()
+    att.recording = lambda bot_id: {"url": "https://other.blob.core.windows.net/elsewhere/x.mp4?sig=1"}
+    p, att, g, jobs = make(tmp_path, att=att)
+    st = p.run("bot_1")
+    assert "blob_name" not in st and st["notes_md"]
+
+
+def test_blob_name_is_cached_as_none_when_attendee_has_no_file(tmp_path):
+    att = FakeAttendee()
+    att.recording = lambda bot_id: {"url": None}
+    p, att, g, jobs = make(tmp_path, att=att)
+    assert p.run("bot_1")["blob_name"] is None

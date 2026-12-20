@@ -10,6 +10,7 @@ import html
 import logging
 import os
 import re
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -19,6 +20,7 @@ import httpx
 from . import notes as notes_mod
 from .attendee import AttendeeClient
 from .blob import blob_name_from_url, call_seconds
+from .calendar_sync import invite_people
 from .config import Settings
 from .jobs import JobStore
 from .transcript import format_lines
@@ -66,19 +68,9 @@ def human_attendees(event_attendees: list[Any], recorder_email: str, organizer: 
 
 
 def event_people(event: dict[str, Any], recorder_email: str) -> dict[str, Any]:
-    """Who gets the Doc and the email: the organizer plus every invitee who did not decline, minus the recorder and meeting rooms. Also the links and agenda the Doc shows."""
+    """Who gets the Doc and who may watch by default: calendar_sync.invite_people, with a display name for each. Also the links and agenda the Doc shows."""
     raw = event.get("raw") or {}
-    organizer = ((raw.get("organizer") or {}).get("email") or "").lower()
-    people: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for a in [{"email": organizer}, *(raw.get("attendees") or event.get("attendees") or [])]:
-        email = ((a.get("email") if isinstance(a, dict) else a) or "").lower()
-        if not email or email == recorder_email or email.endswith("calendar.google.com") or email in seen:
-            continue
-        if isinstance(a, dict) and a.get("responseStatus") == "declined":
-            continue
-        seen.add(email)
-        people.append({"email": email, "name": (a.get("displayName") if isinstance(a, dict) else None) or pretty_name(email)})
+    people = [{"email": email, "name": name or pretty_name(email)} for email, name in invite_people(event, recorder_email)]
     return {"people": people, "calendar_link": raw.get("htmlLink", ""), "agenda": (raw.get("description") or "").strip()}
 
 
@@ -257,14 +249,7 @@ def action_blocker(state: dict[str, Any], action: str) -> str | None:
 
 def request_action(jobs: JobStore, bot_id: str, action: str, by: str) -> tuple[dict[str, Any], bool]:
     """Marks an action queued and returns (its entry, True), or returns (the current entry, False) when it is already queued, running or done. Raises ValueError with action_blocker's reason when it cannot start."""
-    st = jobs.state(bot_id)
-    reason = action_blocker(st, action)
-    if reason:
-        raise ValueError(reason)
-    current = (st.get("actions") or {}).get(action) or {}
-    if current.get("status") in ("queued", "running", "done"):
-        return current, False
-    return jobs.set_action(bot_id, action, status="queued", error=None, by=by, at=_now()), True
+    return jobs.queue_action(bot_id, action, by, lambda state: action_blocker(state, action))
 
 
 def _now() -> str:
@@ -325,12 +310,14 @@ class RecordingPipeline:
             log.info("bot %s: nobody joined, skipping", bot_id)
             return self.jobs.save_state(bot_id, skipped="nobody joined")
 
-        if "blob_name" not in st:
-            rec = self.attendee.recording(bot_id)
-            blob_name = blob_name_from_url(rec.get("url"), self.s.azure_recording_container)
-            if blob_name is None:
-                log.warning("bot %s: Attendee gave no recording URL in container %s; the website will have no video for it", bot_id, self.s.azure_recording_container)
-            st = self.jobs.save_state(bot_id, blob_name=blob_name, duration_s=call_seconds(self.attendee.get_bot(bot_id).get("events") or []))
+        if "blob_name" not in st and "duration_s" not in st:
+            known, blob_name = recording_blob(self.attendee.recording(bot_id), self.s.azure_recording_container)
+            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or [])}
+            if known:
+                updates["blob_name"] = blob_name
+            else:
+                log.warning("bot %s: Attendee's recording URL is not in container %s; leaving blob_name unset so the website asks again", bot_id, self.s.azure_recording_container)
+            st = self.jobs.save_state(bot_id, **updates)
 
         if "transcript_lines" not in st:
             st = self.jobs.save_state(bot_id, transcript_lines=format_lines(self.attendee.transcript(bot_id)))
@@ -370,10 +357,10 @@ class RecordingPipeline:
             doc = st.get("doc")
             description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
             video_id = self.google.upload_video(self._mp4(bot_id), doc_title, description, privacy=self.s.youtube_privacy)
-            # Saved before the playlist call: a crash between the two must not upload the video again.
-            st = self.jobs.save_state(bot_id, video_id=video_id, video_described=bool(doc))
-        if "video_playlisted" not in st and "video_confirmed" not in st:
-            # Recordings from before v2 have video_confirmed and were added to the playlist with the upload; adding them again would duplicate the playlist entry.
+            # Saved before the playlist call, with video_playlisted False, so a crash between the two neither uploads again nor skips the playlist.
+            st = self.jobs.save_state(bot_id, video_id=video_id, video_described=bool(doc), video_playlisted=False)
+        if st.get("video_playlisted") is False:
+            # Only False means "uploaded here, playlist pending". Videos from before v2 have no key at all and were added to the playlist with the upload.
             self.google.add_to_playlist(self.s.youtube_playlist_id, st["video_id"])
             st = self.jobs.save_state(bot_id, video_playlisted=True)
         self._describe_video(bot_id, st)
@@ -429,14 +416,16 @@ class RecordingPipeline:
         """The recording on local disk, downloaded once and reused by the next action for keep_mp4_days. Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete."""
         os.makedirs(self.s.work_dir, exist_ok=True)
         path = os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}.mp4")
-        if os.path.exists(path) and os.path.getsize(path) > 0:
+        with _download_lock(path):
+            # YouTube and Drive actions run on different threads; the lock makes the second one wait for the first download instead of writing the same .part file.
+            if os.path.exists(path) and os.path.getsize(path) > 0:
+                return path
+            url = self.attendee.recording(bot_id).get("url")
+            if not url:
+                raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
+            self.download(url, path + ".part")
+            os.replace(path + ".part", path)
             return path
-        url = self.attendee.recording(bot_id).get("url")
-        if not url:
-            raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
-        self.download(url, path + ".part")
-        os.replace(path + ".part", path)
-        return path
 
     def _confirm_video(self, video_id: str) -> str:
         """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so the local MP4 survives and the action shows as failed."""
@@ -470,6 +459,24 @@ class RecordingPipeline:
                 if ev.get("id") == event_id:
                     return ev
         return None
+
+
+_locks_guard = threading.Lock()
+_locks: dict[str, threading.Lock] = {}
+
+
+def _download_lock(path: str) -> threading.Lock:
+    with _locks_guard:
+        return _locks.setdefault(path, threading.Lock())
+
+
+def recording_blob(rec: dict[str, Any], container: str) -> tuple[bool, str | None]:
+    """(known, blob_name) from Attendee's recording object. A recording with no URL is known to have no file: (True, None). A URL outside our container is a misconfiguration, not a missing file: (False, None), so nothing gets cached."""
+    url = (rec or {}).get("url")
+    if not url:
+        return True, None
+    name = blob_name_from_url(url, container)
+    return (name is not None), name
 
 
 def _download(url: str, path: str) -> None:

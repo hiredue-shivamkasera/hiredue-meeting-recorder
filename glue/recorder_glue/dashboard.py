@@ -30,6 +30,11 @@ def _short_date(ymd: str) -> str:
         return ymd
 
 
+def has_video_file(st: dict[str, Any]) -> bool:
+    """False only when the glue knows there is no MP4. Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    return bool(st.get("blob_name")) or "blob_name" not in st
+
+
 def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
     """Finished and in-flight recordings the user may see (founders, HireDue invitees, people added on the Access panel), newest first. grants is JobStore.all_viewers()."""
     out = []
@@ -57,7 +62,7 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "has_notes": bool(st.get("notes_md")),
             "duration_s": st.get("duration_s"),
             "series_id": st.get("series_id") or "",
-            "has_video_file": bool(st.get("blob_name")),
+            "has_video_file": has_video_file(st),
             "can_manage": can_manage_recording(user, st, admins, email_domain),
             "start_time": meta.get("start_time") or "",
         })
@@ -92,7 +97,7 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
             "meet": meta.get("meeting_url", ""),
             "calendar": (st.get("event") or {}).get("calendar_link", ""),
         },
-        "has_video_file": bool(st.get("blob_name")) or "blob_name" not in st,
+        "has_video_file": has_video_file(st),
         "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
         "access": {"can_manage": can_manage, "viewers": viewers},
         "folder": {"id": folder["id"], "name": folder["name"]} if folder else None,
