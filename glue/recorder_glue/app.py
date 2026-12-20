@@ -520,6 +520,7 @@ async def schedule(request: Request):
     worker: Worker = request.app.state.worker
     user = _user(request)
     form = {k: str(v) for k, v in (await request.form()).items()}
+    back = _safe_path(form.pop("back", None), "/")  # the calendar's dialog sends people back to the week they were on
     try:
         spec = dashboard.schedule_request(form, user, s.recorder_email)
         record = spec.pop("record")
@@ -527,9 +528,9 @@ async def schedule(request: Request):
         if not record:
             worker.jobs.set_override(ev["id"], False, set_by=user)
         worker.enqueue("sync")
-        return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}")
+        return _back(request, ok=f"Invite sent for '{spec['summary']}' to {', '.join(spec['attendees'])}. {'It will be recorded.' if record else 'It will not be recorded.'}", path=back)
     except Exception as e:  # noqa: BLE001
-        return _back(request, err=f"Could not create the meeting: {e}")
+        return _back(request, err=f"Could not create the meeting: {e}", path=back)
 
 
 @app.post("/recordings/{bot_id}/email")
@@ -932,7 +933,7 @@ def directories(request: Request, key: str = ""):
     if q:
         shown = [r for r in shown if _matches(r, q)]
     return _render(
-        request, "directories.html", page="directories", user=user, health=None, key=key, q=q, view=_view_choice(request),
+        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=None, key=key, q=q, view=_view_choice(request),
         cards=_cards(request, shown, rows, states, options, memberships), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),

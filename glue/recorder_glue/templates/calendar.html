@@ -76,13 +76,14 @@
 </div>
 
 <dialog id="new-meeting" class="dialog" aria-labelledby="nm-title">
-  <form method="post" action="{{ base }}/schedule" class="space-y-4" data-new-meeting-form data-back="{{ base }}/calendar?view={{ view }}&all=1&fresh=1">
+  <form method="post" action="{{ base }}/schedule" class="space-y-4" data-new-meeting-form data-back="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
+    <input type="hidden" name="back" value="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
     <div class="flex items-start justify-between gap-4"><div><h2 id="nm-title" class="text-lg font-semibold">New meeting</h2><p class="mt-1 text-sm text-muted-foreground">Sends a Google Calendar invite with a Meet link from recorder@hiredue.com. You are added automatically.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
     <div class="space-y-2"><label class="label" for="nm-title-input">Title</label><input class="input" type="text" id="nm-title-input" name="title" required maxlength="120" placeholder="Weekly product sync"></div>
     <div class="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
       <div class="col-span-2 space-y-2 sm:col-span-1"><label class="label" for="nm-date">Date</label><input class="input" type="date" id="nm-date" name="date" value="{{ new_date }}" required></div>
       <div class="space-y-2"><label class="label" for="nm-time">Start (IST)</label><input class="input" type="time" id="nm-time" name="time" value="10:00" step="900" required></div>
-      <div class="space-y-2"><label class="label" for="nm-minutes">Length</label><select class="select" id="nm-minutes" name="minutes">{% for m in (15, 30, 45, 60, 90) %}<option value="{{ m }}" {{ 'selected' if m == 30 else '' }}>{{ m }} min</option>{% endfor %}</select></div>
+      <div class="space-y-2"><label class="label" for="nm-minutes">Length</label><select class="select" id="nm-minutes" name="minutes">{% for m in (15, 30, 45, 60, 90, 120, 180) %}<option value="{{ m }}" {{ 'selected' if m == 30 else '' }}>{{ m }} min</option>{% endfor %}</select></div>
     </div>
     <div class="space-y-2"><label class="label" for="nm-guests">Guests</label><input class="input" type="text" id="nm-guests" name="attendees" placeholder="sanglap.kundu@hiredue.com, guest@example.com" autocomplete="off" aria-describedby="nm-guests-help"><p id="nm-guests-help" class="text-xs text-muted-foreground">Emails, separated by commas. People outside HireDue get the invite too.</p></div>
     <div class="flex items-center justify-between gap-3 rounded-lg border p-3"><div><div class="text-sm font-medium" id="nm-rec-label">Record this meeting</div><div class="text-xs text-muted-foreground">Off sends the invite without the recorder.</div></div><label class="switch" data-state="checked"><input type="checkbox" name="record" checked class="sr-only" data-switch-input aria-labelledby="nm-rec-label"><span class="switch-thumb"></span></label></div>

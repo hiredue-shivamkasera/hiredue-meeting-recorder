@@ -148,7 +148,7 @@
 
     .next-thumb { @apply overflow-hidden; } .next-thumb img { @apply absolute inset-0 h-full w-full object-cover; } .next-flag { @apply absolute bottom-1 left-1 rounded bg-black/80 px-1 text-[10px] font-medium leading-4 text-white; }
 
-    .week-col { cursor: cell; } .week-col .ev { cursor: pointer; }
+    .week-col { cursor: cell; touch-action: pan-y; } .week-col .ev { cursor: pointer; }
     .slot-ghost { @apply pointer-events-none absolute inset-x-1 z-[3] rounded-md border-2 border-zinc-900 bg-zinc-900/10 px-2 py-1 text-xs font-medium text-zinc-900; }
     .month-cell { cursor: cell; } .month-cell a { cursor: pointer; }
   }

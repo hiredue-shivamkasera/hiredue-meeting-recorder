@@ -148,7 +148,8 @@ def test_directories_hide_what_the_viewer_cannot_open(site):
     sales = fs.create("Sales", None, "a@hiredue.com")
     fs.assign("bot_9", sales["id"])
     mine = client.get(f"/directories/{sales['id']}", headers=ME).text
-    assert "Board prep" not in mine and "1 recording you can&#39;t see" in mine.replace("can't", "can&#39;t")
+    assert "Board prep" not in mine and "It also holds recordings you can" in mine and "It holds recordings you can" in mine
+    assert "1 recording" not in mine  # a non-founder learns that something is there, not how much
     assert "Board prep" in client.get(f"/directories/{sales['id']}", headers=as_user("shivam.kasera@hiredue.com")).text
     assert client.get("/directories/999", headers=ME).status_code == 404
     assert client.get("/directories/abc", headers=ME).status_code == 404
@@ -171,10 +172,29 @@ def test_calendar_offers_new_meeting_that_posts_to_schedule(site):
     html = client.get("/calendar?d=2026-12-18", headers=ME).text
     assert 'id="new-meeting"' in html and 'action="https://meetings.hiredue.com/schedule"' in html and "data-new-meeting-form" in html
     assert 'data-slot-day="2026-12-14"' in html and "data-week-body" in html
-    for m in (15, 30, 45, 60, 90):
+    for m in (15, 30, 45, 60, 90, 120, 180):
         assert f'<option value="{m}"' in html
+    assert '<input type="hidden" name="back" value="/calendar?view=week&amp;all=1&amp;fresh=1">' in html
     assert 'name="record" checked' in html
     assert 'data-slot-date="2026-12-01"' in client.get("/calendar?view=month&d=2026-12-01", headers=ME).text
+
+
+def test_schedule_sends_the_calendar_dialog_back_to_its_week(site, monkeypatch):
+    client, worker, _ = site
+    made = []
+
+    class FakeGoogle:
+        def create_event(self, **spec):
+            made.append(spec)
+            return {"id": "evt_new"}
+
+    monkeypatch.setattr(type(worker), "google", property(lambda self: FakeGoogle()), raising=False)
+    form = {"title": "Pricing review", "date": "2026-12-21", "time": "11:30", "minutes": "120", "attendees": "", "record": "on", "back": "/calendar?view=week&all=1&fresh=1"}
+    r = client.post("/schedule", data=form, headers={**ME, "Origin": "https://meetings.hiredue.com"}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/calendar?view=week&all=1&fresh=1&ok=")
+    assert made and made[0]["summary"] == "Pricing review"
+    r = client.post("/schedule", data={**form, "back": "https://evil.example/"}, headers={**ME, "Origin": "https://meetings.hiredue.com"}, follow_redirects=False)
+    assert r.headers["location"].startswith("https://meetings.hiredue.com/?ok=")
 
 
 def test_new_pages_have_no_inline_script(site):

@@ -493,4 +493,5 @@ def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=as_user("a@hiredue.com")).json()
     client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=as_user("a@hiredue.com"))
     html = client.get("/recordings", headers=as_user("c@hiredue.com")).text
-    assert "1 recording you can&#39;t see" in html or "1 recording you can't see" in html
+    assert "It holds recordings you can&#39;t see" in html or "It holds recordings you can't see" in html
+    assert "1 recording you can" not in html  # someone without access learns that the folder is not empty, not how much it holds

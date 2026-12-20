@@ -229,11 +229,11 @@
   $$("[data-filter]").forEach(function (input) {
     var scope = $(input.dataset.filter);
     if (!scope) return;
-    var empty = $("[data-filter-empty]", scope);
+    var empty = scope.nextElementSibling && scope.nextElementSibling.matches("[data-filter-empty]") ? scope.nextElementSibling : null;  // the message sits after the list, outside it
     input.addEventListener("input", function () {
       var q = input.value.trim().toLowerCase(), shown = 0;
       $$("[data-row]", scope).forEach(function (row) {
-        var hit = !q || row.dataset.search.indexOf(q) >= 0;
+        var hit = !row.hasAttribute("data-removed") && (!q || row.dataset.search.indexOf(q) >= 0);
         row.hidden = !hit;
         if (hit && row.offsetParent !== null) shown++;
       });
@@ -317,7 +317,7 @@
   // Folder picker: a recording can be in several folders. Each tick saves on its own; list pages update the card's folder chips in place, the watch page reloads its breadcrumbs when the picker closes.
   var picker = $("[data-folder-picker]");
   if (picker) {
-    var pickerOpener = null, pickerChanged = false;
+    var pickerOpener = null, pickerItem = null, pickerChanged = false;
     var pickerBase = picker.dataset.base || "";
     var fpError = $("[data-fp-error]", picker);
     function pressedIds() { return $$("[data-fp-form]", picker).filter(function (f) { return f.querySelector("button").getAttribute("aria-pressed") === "true"; }).map(function (f) { return f.dataset.folder; }); }
@@ -353,7 +353,8 @@
       if (name) name.textContent = item.dataset.title || "";
       if (fpError) fpError.classList.add("hidden");
       var menu = item.closest("details");
-      if (menu) menu.removeAttribute("open");
+      pickerItem = item;
+      if (menu) { menu.removeAttribute("open"); pickerOpener = menu.querySelector("summary") || item; }  // the menu item is hidden once the menu shuts, so focus goes back to the menu's button
       openDialog("folder-picker");
     });
     if (picker.hasAttribute("data-reload-on-change")) { var nameEl = $("[data-fp-name]", picker), h1 = $("h1"); if (nameEl && h1) nameEl.textContent = h1.textContent; }
@@ -372,15 +373,15 @@
         btn.setAttribute("aria-pressed", on ? "false" : "true");
         pickerChanged = true;
         var ids = pressedIds();
-        if (pickerOpener) pickerOpener.dataset.folderIds = ids.join(",");
+        if (pickerItem) pickerItem.dataset.folderIds = ids.join(",");
         redrawChips(bot);
         var lib = $("[data-lib][data-current-folder]");
         var card = $('.rec[data-bot="' + bot + '"]');
-        if (lib && card && lib.dataset.currentFolder === fid) card.hidden = on;
+        if (lib && card && lib.dataset.currentFolder === fid) { card.hidden = on; if (on) card.setAttribute("data-removed", ""); else card.removeAttribute("data-removed"); }
         toast((on ? "Removed from " : "Added to ") + form.dataset.name);
       }, function () { btn.disabled = false; if (fpError) { fpError.textContent = "Network error. Try again."; fpError.classList.remove("hidden"); } });
     });
-    picker.addEventListener("close", function () { if (pickerChanged && picker.hasAttribute("data-reload-on-change")) location.reload(); pickerChanged = false; });
+    picker.addEventListener("close", function () { if (pickerOpener && document.contains(pickerOpener) && !pickerOpener.closest("[hidden]")) pickerOpener.focus(); pickerOpener = null; if (pickerChanged && picker.hasAttribute("data-reload-on-change")) location.reload(); pickerChanged = false; });
   }
 
   // New folder from inside a folder starts as its subfolder.
@@ -403,6 +404,7 @@
   if (tree) {
     var closed = [];
     try { closed = JSON.parse(localStorage.getItem("tree-closed") || "[]"); } catch (err) { closed = []; }
+    if (!Array.isArray(closed)) closed = [];
     function setOpen(li, open) {
       var t = li.querySelector(":scope > .tree-row > button.tree-toggle");
       if (!t) return;
@@ -469,14 +471,32 @@
   // Calendar: New meeting. The button opens the dialog for today; a click or drag on an empty slot of the week fills in that day, time and length; a click on a day of the month fills in the day.
   var nm = $("[data-new-meeting-form]");
   if (nm) {
+    // fresh=1 only skips the events cache on the load after New meeting; keep it out of the address bar so a reload or a shared link uses the cache.
+    if (/[?&]fresh=1/.test(location.search)) {
+      var cu = new URL(location.href);
+      cu.searchParams.delete("fresh");
+      history.replaceState(null, "", cu.pathname + cu.search + cu.hash);
+    }
     var nmError = $("[data-form-error]", nm);
-    var lengths = [15, 30, 45, 60, 90];
+    var lengthSel = nm.minutes;
     var ghost = null;
     function pad(n) { return (n < 10 ? "0" : "") + n; }
     function openNew(date, minutesFromMidnight, length) {
       nm.date.value = date;
       if (minutesFromMidnight != null) nm.time.value = pad(Math.floor(minutesFromMidnight / 60) % 24) + ":" + pad(minutesFromMidnight % 60);
-      if (length) nm.minutes.value = String(lengths.filter(function (l) { return l >= length; })[0] || 90);
+      if (length) {
+        // A dragged length that is not on the list gets its own option, so 10:00–12:15 stays 135 min instead of falling to the nearest preset.
+        $$("option[data-dragged]", lengthSel).forEach(function (o) { o.remove(); });
+        if (!$('option[value="' + length + '"]', lengthSel)) {
+          var opt = document.createElement("option");
+          opt.value = String(length);
+          opt.textContent = length + " min";
+          opt.setAttribute("data-dragged", "");
+          var after = $$("option", lengthSel).filter(function (o) { return Number(o.value) > length; })[0];
+          lengthSel.insertBefore(opt, after || null);
+        }
+        lengthSel.value = String(length);
+      }
       if (nmError) nmError.classList.add("hidden");
       openDialog("new-meeting");
       nm.title.focus();
@@ -487,7 +507,8 @@
       var first = Number(body.dataset.first), hour = Number(body.dataset.hour);
       var drag = null;
       function slotAt(col, clientY) {
-        var y = Math.max(0, clientY - col.getBoundingClientRect().top);
+        var box = col.getBoundingClientRect();
+        var y = Math.min(Math.max(0, clientY - box.top), box.height - 1);  // a drag past the bottom stops at the grid's last quarter hour
         return first * 60 + Math.floor((y / hour) * 4) * 15;
       }
       function paintGhost() {
@@ -513,6 +534,10 @@
         if (!drag) return;
         drag.end = slotAt(drag.col, e.clientY);
         paintGhost();
+      });
+      body.addEventListener("pointercancel", function () {
+        drag = null;
+        if (ghost) { ghost.remove(); ghost = null; }
       });
       body.addEventListener("pointerup", function () {
         if (!drag) return;
@@ -542,7 +567,7 @@
       function done(text) {
         location.assign(nm.dataset.back + "&d=" + encodeURIComponent(nm.date.value) + "&ok=" + encodeURIComponent(text || "Invite sent for " + nm.title.value + ". It shows here once Google Calendar syncs, usually within a minute."));
       }
-      fetch(nm.action, { method: "POST", body: fd, headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
+      fetch("/schedule", { method: "POST", body: fd, headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
         if ((r.headers.get("content-type") || "").indexOf("application/json") >= 0) {
           return r.json().then(function (d) { if (r.ok) done(); else fail(typeof d.detail === "string" ? d.detail : null); });
         }
