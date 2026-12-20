@@ -7,13 +7,14 @@ import os
 import queue
 import threading
 import time
+from urllib.parse import quote
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
@@ -30,6 +31,9 @@ from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard
+from .access import RecordingAccess
+from .blob import RecordingBlobs, blob_name_from_url, download_filename
+from .folders import FolderError, FolderStore
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -434,6 +438,7 @@ async def email_notes(bot_id: str, request: Request):
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
+    _viewable(request, user, bot_id)
     form = await request.form()
     st = worker.jobs.state(bot_id)
     if not st.get("notes_md"):
@@ -469,11 +474,220 @@ def retry_recording(bot_id: str, request: Request):
     """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
     worker: Worker = request.app.state.worker
     user = _user(request)
+    _viewable(request, user, bot_id)
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
     log.info("retry of %s requested by %s", bot_id, user)
     return _back(request, ok="Retrying from the failed step. Reload in a minute.")
+
+
+# Recording pages and their data. Caddy sends /api/* to Attendee, so the glue's JSON lives under /data/. Every route answers 404 when the person may not open the recording, whether or not it exists.
+
+
+def _access(request: Request) -> RecordingAccess:
+    s: Settings = request.app.state.settings
+    return RecordingAccess(request.app.state.worker.jobs, s.admin_emails, s.email_domain)
+
+
+def _folders(request: Request) -> FolderStore:
+    return FolderStore(request.app.state.settings.db_path)
+
+
+def _blobs(request: Request) -> RecordingBlobs:
+    s: Settings = request.app.state.settings
+    return RecordingBlobs(s.azure_storage_account_name, s.azure_storage_account_key, s.azure_recording_container)
+
+
+def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
+    if not _access(request).can_view(user, bot_id):
+        raise HTTPException(status_code=404, detail="no such recording")
+    return request.app.state.worker.jobs.get(bot_id)
+
+
+def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
+    job = _viewable(request, user, bot_id)
+    if not _access(request).can_manage(user, bot_id):
+        raise HTTPException(status_code=403, detail="only founders and people on the invite can do this")
+    return job
+
+
+def _visible(request: Request, user: str) -> list[dict[str, Any]]:
+    """recorded_meetings rows for every recording the person can open."""
+    s: Settings = request.app.state.settings
+    jobs = request.app.state.worker.jobs
+    return dashboard.recorded_meetings(jobs.recent(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
+
+
+async def _payload(request: Request) -> dict[str, Any]:
+    """JSON body from fetch() or form fields from a plain HTML form; the UI may use either."""
+    if "application/json" in request.headers.get("content-type", ""):
+        try:
+            body = await request.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
+    return {k: str(v) for k, v in (await request.form()).items()}
+
+
+def blob_name(request: Request, bot_id: str) -> str | None:
+    """The MP4's blob name, from job state, or asked of Attendee once and cached for recordings processed before v2. None when Attendee has no file."""
+    worker: Worker = request.app.state.worker
+    st = worker.jobs.state(bot_id)
+    if "blob_name" not in st:
+        try:
+            url = worker.attendee.recording(bot_id).get("url")
+        except Exception as e:  # noqa: BLE001
+            log.warning("bot %s: could not ask Attendee for the recording: %s", bot_id, e)
+            return None  # not cached: Attendee being down is not the same as the file being gone
+        st = worker.jobs.save_state(bot_id, blob_name=blob_name_from_url(url, request.app.state.settings.azure_recording_container))
+    return st["blob_name"]
+
+
+@app.get("/r/{bot_id}/stream")
+def stream_recording(bot_id: str, request: Request):
+    _viewable(request, _user(request), bot_id)
+    name = blob_name(request, bot_id)
+    if not name:
+        raise HTTPException(status_code=404, detail="this recording has no video file")
+    return RedirectResponse(_blobs(request).playback_url(name), status_code=302)
+
+
+@app.get("/r/{bot_id}/download")
+def download_recording(bot_id: str, request: Request):
+    job = _viewable(request, _user(request), bot_id)
+    name = blob_name(request, bot_id)
+    if not name:
+        raise HTTPException(status_code=404, detail="this recording has no video file")
+    meta = job["state"].get("meta") or {}
+    return RedirectResponse(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""))), status_code=302)
+
+
+@app.post("/r/{bot_id}/actions/{action}")
+def start_action(bot_id: str, action: str, request: Request):
+    """Queues youtube, doc or drive_share. JSON for fetch(); a browser form post is sent back to the watch page with a message."""
+    s: Settings = request.app.state.settings
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    if action not in pipeline_mod.ACTIONS:
+        raise HTTPException(status_code=404, detail=f"no action {action}")
+    html = "text/html" in request.headers.get("accept", "")
+    try:
+        entry = request.app.state.worker.request_action(bot_id, action, user)
+    except ValueError as e:
+        if html:
+            return RedirectResponse(f"{s.public_base_url}/r/{bot_id}?err={quote(str(e))}", status_code=303)
+        raise HTTPException(status_code=409, detail=str(e)) from e
+    if html:
+        return RedirectResponse(f"{s.public_base_url}/r/{bot_id}?ok={quote('Started. This page updates when it finishes.')}", status_code=303)
+    return {"action": action, **entry}
+
+
+@app.get("/data/recordings/{bot_id}")
+def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
+    user = _user(request)
+    job = _viewable(request, user, bot_id)
+    acc = _access(request)
+    series_id = job["state"].get("series_id")
+    series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=_folders(request).folder_of(bot_id), series=series)
+
+
+@app.post("/data/recordings/{bot_id}/access")
+async def add_viewer(bot_id: str, request: Request):
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    body = await _payload(request)
+    try:
+        _access(request).add(bot_id, str(body.get("email", "")), by=user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"viewers": _access(request).panel(bot_id)}
+
+
+@app.delete("/data/recordings/{bot_id}/access")
+async def remove_viewer(bot_id: str, request: Request):
+    user = _user(request)
+    _manageable(request, user, bot_id)
+    email = request.query_params.get("email") or str((await _payload(request)).get("email", ""))
+    try:
+        _access(request).remove(bot_id, email)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    return {"viewers": _access(request).panel(bot_id)}
+
+
+@app.post("/data/recordings/{bot_id}/folder")
+async def file_recording(bot_id: str, request: Request):
+    """Body {"folder_id": n} files the recording there; {"folder_id": null} or an empty value takes it out of every folder."""
+    _viewable(request, _user(request), bot_id)
+    raw = (await _payload(request)).get("folder_id")
+    try:
+        _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="no such folder") from e
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
+    return {"folder": _folders(request).folder_of(bot_id)}
+
+
+def _folder_call(fn, *args):
+    """Runs a FolderStore call and turns its refusals into HTTP answers: KeyError is 404, FolderError is 400 with the reason."""
+    try:
+        return fn(*args)
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail="no such folder") from e
+    except FolderError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value in (None, ""):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail="folder ids are numbers") from e
+
+
+@app.get("/data/folders")
+def list_folders(request: Request) -> dict[str, Any]:
+    user = _user(request)
+    return {"tree": _folders(request).tree({r["bot_id"] for r in _visible(request, user)})}
+
+
+@app.post("/data/folders")
+async def create_folder(request: Request):
+    user = _user(request)
+    body = await _payload(request)
+    return JSONResponse(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user), status_code=201)
+
+
+@app.patch("/data/folders/{folder_id}")
+async def update_folder(folder_id: int, request: Request):
+    """Body may carry name (rename) and/or parent_id (move; null means top level)."""
+    _user(request)
+    body = await _payload(request)
+    fs = _folders(request)
+    if "name" in body:
+        _folder_call(fs.rename, folder_id, str(body["name"]))
+    if "parent_id" in body:
+        _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
+    return _folder_call(fs.get, folder_id)
+
+
+@app.delete("/data/folders/{folder_id}")
+def delete_folder(folder_id: int, request: Request):
+    _user(request)
+    _folder_call(_folders(request).delete, folder_id)
+    return {"deleted": folder_id}
+
+
+@app.get("/data/folders/{folder_id}/recordings")
+def folder_recordings(folder_id: int, request: Request) -> list[dict[str, Any]]:
+    rows = _visible(request, _user(request))
+    inside = set(_folder_call(_folders(request).recordings_in, folder_id, {r["bot_id"] for r in rows}))
+    return [r for r in rows if r["bot_id"] in inside]
 
 
 @app.post("/events/{event_key}/record")

@@ -64,6 +64,43 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
     return out
 
 
+def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folder: dict[str, Any] | None, series: list[dict[str, Any]]) -> dict[str, Any]:
+    """Everything the watch page shows for one recording. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
+    st = job.get("state") or {}
+    meta = st.get("meta") or {}
+    bot_id = job["bot_id"]
+    return {
+        "bot_id": bot_id,
+        "status": job.get("status", ""),
+        "error": job.get("last_error") or "",
+        "meta": {"title": meta.get("title") or bot_id, "date": meta.get("date", ""), "date_label": _short_date(meta.get("date", "")), "start_time": meta.get("start_time", ""), "meeting_url": meta.get("meeting_url", "")},
+        "duration_s": st.get("duration_s"),
+        "attended": st.get("attended") or [],
+        "people": (st.get("event") or {}).get("people", []),
+        "organizer": st.get("organizer", ""),
+        "series_id": st.get("series_id") or "",
+        "skipped": st.get("skipped") or "",
+        "notes_md": st.get("notes_md") or "",
+        "transcript_lines": st.get("transcript_lines") or [],
+        "links": {
+            "stream": f"/r/{bot_id}/stream",
+            "download": f"/r/{bot_id}/download",
+            # A YouTube link only once YouTube reported the upload processed; before that it plays an error.
+            "youtube": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",
+            "doc": (st.get("doc") or {}).get("link", ""),
+            "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
+            "meet": meta.get("meeting_url", ""),
+            "calendar": (st.get("event") or {}).get("calendar_link", ""),
+        },
+        "has_video_file": bool(st.get("blob_name")) or "blob_name" not in st,
+        "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
+        "access": {"can_manage": can_manage, "viewers": viewers},
+        "folder": {"id": folder["id"], "name": folder["name"]} if folder else None,
+        "series": series,
+        "emailed": st.get("emailed_text"),
+    }
+
+
 def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com") -> list[dict[str, Any]]:
     """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
     out = []

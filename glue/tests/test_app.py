@@ -19,13 +19,21 @@ class StubWorker:
     def enqueue(self, kind, ref=""):
         self.queued.append((kind, ref))
 
+    def request_action(self, bot_id, action, by):
+        from recorder_glue.pipeline import request_action
+
+        entry, queued = request_action(self.jobs, bot_id, action, by)
+        if queued:
+            self.queued.append(("action", f"{bot_id}:{action}"))
+        return entry
+
     def on_participant_event(self, bot_id, event_type):
         self.queued.append(("participant", f"{bot_id}:{event_type}"))
         return "leave scheduled in 300s"
 
 
 def make_client(tmp_path):
-    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path)})
+    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path), "AZURE_STORAGE_ACCOUNT_NAME": "stmeetrec", "AZURE_STORAGE_ACCOUNT_KEY": "a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U=", "ADMIN_EMAILS": "shivam.kasera@hiredue.com"})
     app = app_mod.app
     from recorder_glue.config import Settings
 
@@ -134,3 +142,105 @@ def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
     other = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
     assert "Old sync" not in other and "Standup" not in other
     assert client.get("/").status_code == 401
+
+
+def as_user(email):
+    return {"Cf-Access-Authenticated-User-Email": email}
+
+
+class RecordingAttendee:
+    def __init__(self):
+        self.calls = 0
+
+    def recording(self, bot_id):
+        self.calls += 1
+        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_9.mp4?sig=x"}
+
+
+def seeded(tmp_path):
+    client, worker = make_client(tmp_path)
+    worker.attendee = RecordingAttendee()
+    worker.jobs.seed("bot_1", meta={"title": "Weekly sync", "date": "2026-12-18", "month": "2026-12", "start_time": "2026-12-18T04:30:00Z", "meeting_url": "https://meet.google.com/a"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}, {"email": "guest@example.com", "name": "G"}]}, attended=["A"], notes_md="## Summary\n- hi", transcript_lines=["[00:00:01] A: hi"], blob_name="bot_1-rec_1.mp4", duration_s=1800, series_id="s1")
+    worker.jobs.mark("bot_1", "done")
+    return client, worker
+
+
+RECORDING_ROUTES = [("get", "/r/bot_1/stream"), ("get", "/r/bot_1/download"), ("get", "/data/recordings/bot_1"), ("post", "/r/bot_1/actions/youtube"), ("post", "/data/recordings/bot_1/access"), ("delete", "/data/recordings/bot_1/access?email=a@hiredue.com"), ("post", "/data/recordings/bot_1/folder"), ("post", "/recordings/bot_1/email"), ("post", "/recordings/bot_1/retry")]
+
+
+def test_every_recording_route_answers_404_to_someone_without_access(tmp_path):
+    # 404, not 403: a stranger must not learn that a recording with this id exists.
+    client, worker = seeded(tmp_path)
+    for method, path in RECORDING_ROUTES:
+        r = getattr(client, method)(path, headers=as_user("stranger@hiredue.com"), follow_redirects=False)
+        assert r.status_code == 404, (method, path, r.status_code)
+        r = getattr(client, method)(path.replace("bot_1", "bot_nope"), headers=as_user("shivam.kasera@hiredue.com"), follow_redirects=False)
+        assert r.status_code == 404, (method, path, r.status_code)
+    assert worker.queued == []
+
+
+def test_stream_and_download_redirect_to_signed_blob_links(tmp_path):
+    client, worker = seeded(tmp_path)
+    r = client.get("/r/bot_1/stream", headers=as_user("a@hiredue.com"), follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"].startswith("https://stmeetrec.blob.core.windows.net/recordings/bot_1-rec_1.mp4?") and "rscd" not in r.headers["location"]
+    r = client.get("/r/bot_1/download", headers=as_user("shivam.kasera@hiredue.com"), follow_redirects=False)
+    assert r.status_code == 302 and "2026-12-18%20Weekly%20sync.mp4" in r.headers["location"]
+
+
+def test_old_recording_learns_its_blob_name_from_attendee_once(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_old", meta={"title": "Old", "date": "2026-10-01"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    for _ in range(2):
+        r = client.get("/r/bot_old/stream", headers=as_user("a@hiredue.com"), follow_redirects=False)
+        assert r.status_code == 302 and "/recordings/bot_old-rec_9.mp4?" in r.headers["location"]
+    assert worker.attendee.calls == 1 and worker.jobs.state("bot_old")["blob_name"] == "bot_old-rec_9.mp4"
+
+
+def test_recording_json_has_what_the_watch_page_needs(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_2", meta={"title": "Weekly sync", "date": "2026-12-11"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"], series_id="s1")
+    worker.jobs.seed("bot_3", meta={"title": "Weekly sync", "date": "2026-12-04"}, event={"people": [{"email": "c@hiredue.com"}]}, attended=["C"], series_id="s1")
+    d = client.get("/data/recordings/bot_1", headers=as_user("a@hiredue.com")).json()
+    assert d["meta"]["title"] == "Weekly sync" and d["notes_md"].startswith("## Summary") and d["transcript_lines"] == ["[00:00:01] A: hi"]
+    assert d["links"]["stream"] == "/r/bot_1/stream" and d["links"]["download"] == "/r/bot_1/download" and d["links"]["youtube"] == "" and d["links"]["doc"] == ""
+    assert d["duration_s"] == 1800 and d["access"]["can_manage"] and d["folder"] is None
+    assert [r["bot_id"] for r in d["series"]] == ["bot_2"]  # bot_3 is in the series but a@ cannot see it
+    assert {v["email"] for v in d["access"]["viewers"]} == {"shivam.kasera@hiredue.com", "a@hiredue.com"}
+
+
+def test_actions_need_manage_rights_and_queue_once(tmp_path):
+    client, worker = seeded(tmp_path)
+    assert client.post("/data/recordings/bot_1/access", json={"email": "c@hiredue.com"}, headers=as_user("a@hiredue.com")).status_code == 200
+    assert client.post("/r/bot_1/actions/youtube", headers=as_user("c@hiredue.com")).status_code == 403  # added viewers watch; they do not publish
+    r = client.post("/r/bot_1/actions/youtube", headers=as_user("a@hiredue.com"))
+    assert r.status_code == 200 and r.json()["status"] == "queued"
+    client.post("/r/bot_1/actions/youtube", headers=as_user("a@hiredue.com"))
+    assert worker.queued == [("action", "bot_1:youtube")]
+    assert client.post("/r/bot_1/actions/launch", headers=as_user("a@hiredue.com")).status_code == 404
+
+
+def test_access_panel_add_and_remove(tmp_path):
+    client, worker = seeded(tmp_path)
+    assert client.get("/data/recordings/bot_1", headers=as_user("c@hiredue.com")).status_code == 404
+    client.post("/data/recordings/bot_1/access", json={"email": "c@hiredue.com"}, headers=as_user("a@hiredue.com"))
+    assert client.get("/data/recordings/bot_1", headers=as_user("c@hiredue.com")).status_code == 200
+    assert client.delete("/data/recordings/bot_1/access?email=a@hiredue.com", headers=as_user("shivam.kasera@hiredue.com")).status_code == 400
+    assert client.delete("/data/recordings/bot_1/access?email=c@hiredue.com", headers=as_user("shivam.kasera@hiredue.com")).status_code == 200
+    assert client.get("/data/recordings/bot_1", headers=as_user("c@hiredue.com")).status_code == 404
+
+
+def test_folder_routes(tmp_path):
+    client, worker = seeded(tmp_path)
+    me = as_user("a@hiredue.com")
+    sales = client.post("/data/folders", json={"name": "Sales"}, headers=me).json()
+    sub = client.post("/data/folders", json={"name": "Acme", "parent_id": sales["id"]}, headers=me).json()
+    assert client.patch(f"/data/folders/{sales['id']}", json={"parent_id": sub["id"]}, headers=me).status_code == 400
+    assert client.patch(f"/data/folders/{sub['id']}", json={"name": "Acme Corp"}, headers=me).status_code == 200
+    assert client.post("/data/recordings/bot_1/folder", json={"folder_id": sub["id"]}, headers=me).status_code == 200
+    assert [r["bot_id"] for r in client.get(f"/data/folders/{sub['id']}/recordings", headers=me).json()] == ["bot_1"]
+    assert client.get(f"/data/folders/{sub['id']}/recordings", headers=as_user("c@hiredue.com")).json() == []
+    tree = client.get("/data/folders", headers=me).json()["tree"]
+    assert tree[0]["name"] == "Sales" and tree[0]["children"][0]["name"] == "Acme Corp" and tree[0]["children"][0]["count"] == 1
+    assert client.delete(f"/data/folders/{sub['id']}", headers=me).status_code == 400
+    assert client.get("/data/recordings/bot_1", headers=me).json()["folder"]["name"] == "Acme Corp"
+    assert client.delete("/data/folders/999", headers=me).status_code == 404
