@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+from datetime import datetime
 from email.mime.text import MIMEText
 from typing import Any
 
@@ -20,6 +21,7 @@ ACCOUNT_SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.readonly",
 ]
 YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -71,6 +73,18 @@ class GoogleClients:
         }
         ev = self._svc("calendar", "v3").events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates="all").execute()
         return {"id": ev["id"], "link": ev.get("htmlLink", ""), "meet": ev.get("hangoutLink", "")}
+
+    def calendar_changes(self, updated_min: datetime) -> list[dict[str, str]]:
+        """Id and last-modified time of every event on recorder@'s calendar edited since updated_min, deleted ones included. Asks for two fields only, so a quiet minute costs one small read."""
+        svc = self._svc("calendar", "v3")
+        out: list[dict[str, str]] = []
+        page: str | None = None
+        while True:
+            body = svc.events().list(calendarId="primary", updatedMin=updated_min.isoformat(), showDeleted=True, maxResults=250, pageToken=page, fields="items(id,updated),nextPageToken").execute()
+            out.extend(body.get("items", []))
+            page = body.get("nextPageToken")
+            if not page:
+                return out
 
     def probe(self, root_folder_id: str, template_id: str) -> str:
         """Touches Drive, Docs and YouTube with the real tokens; raises on the first thing that is broken."""
@@ -269,6 +283,14 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
+    def gmail_message_ids(self, query: str) -> list[str]:
+        """Ids of recorder@'s messages matching a Gmail search, newest first; first page only, which is plenty for a minute's mail. Needs gmail.readonly on the account token."""
+        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=50).execute()
+        return [m["id"] for m in body.get("messages", [])]
+
+    def gmail_message(self, message_id: str) -> dict[str, Any]:
+        return self._svc("gmail", "v1").users().messages().get(userId="me", id=message_id, format="full").execute()
+
     def send_rich_email(self, sender: str, sender_name: str, to: list[str], subject: str, html: str, text: str, inline_images: dict[str, str] | None = None) -> None:
         """multipart/alternative (text + html) wrapped in multipart/related so images referenced by cid: render inline. inline_images maps a Content-ID to a file path."""
         from email.mime.image import MIMEImage

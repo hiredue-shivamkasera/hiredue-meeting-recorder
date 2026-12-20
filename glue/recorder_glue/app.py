@@ -6,6 +6,7 @@ import logging
 import os
 import queue
 import threading
+import time
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -15,11 +16,14 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from starlette.concurrency import run_in_threadpool
 
 from . import signature
 from .attendee import AttendeeClient
 from .calendar_sync import Rule, reconcile
+from .calendar_watch import WATCH_INTERVAL_SECONDS, CalendarWatch
 from .config import Settings
+from .gmail_invites import GmailInviteWatcher, events_already_in_a_call, switched_off_codes
 from .google_clients import GoogleClients
 from .jobs import JobStore
 from . import pipeline as pipeline_mod
@@ -53,6 +57,14 @@ class Worker:
         self._google: GoogleClients | None = None
         self._q: queue.Queue[tuple[str, str]] = queue.Queue()
         self._thread = threading.Thread(target=self._loop, name="glue-worker", daemon=True)
+        # Calendar syncs get their own thread: on the recording queue a webhook-triggered sync once waited two minutes behind a YouTube upload while a meeting was starting.
+        self._sync_wanted = threading.Event()
+        self._sync_thread = threading.Thread(target=self._sync_loop, name="glue-sync", daemon=True)
+        self._watch_thread = threading.Thread(target=self._watch_loop, name="glue-watch", daemon=True)
+        # Held by calendar sync, the Gmail watcher and Record now from reading Attendee's live bots until their own bot exists, so two threads cannot both find a call empty and each send a recorder.
+        self.bot_lock = threading.Lock()
+        self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
+        self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model, switched_off=self._switched_off_codes, bot_lock=self.bot_lock) if settings.gmail_invite_watch else None
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -67,8 +79,10 @@ class Worker:
     def start(self) -> None:
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
-        self._q.put(("sync", ""))
+        self._sync_wanted.set()
         self._thread.start()
+        self._sync_thread.start()
+        self._watch_thread.start()
 
     def on_participant_event(self, bot_id: str, event_type: str) -> str:
         """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
@@ -100,11 +114,15 @@ class Worker:
             self.attendee.leave(bot_id)
             eid = ((self.attendee.get_bot(bot_id) or {}).get("metadata") or {}).get("event_id")
             if eid:
-                self._left_events.add(eid)
+                with self._timer_lock:
+                    self._left_events.add(eid)
         except Exception:
             log.exception("bot %s: leave check failed", bot_id)
 
     def enqueue(self, kind: str, ref: str = "") -> None:
+        if kind == "sync":
+            self._sync_wanted.set()  # requests that pile up while a sync runs collapse into one more
+            return
         if kind == "recording":
             self.jobs.upsert(ref)
         self._q.put((kind, ref))
@@ -113,14 +131,39 @@ class Worker:
         while True:
             kind, ref = self._q.get()
             try:
-                if kind == "sync":
-                    self.sync()
-                elif kind == "recording":
+                if kind == "recording":
                     RecordingPipeline(self.s, self.attendee, self.google, self.jobs).run(ref)
             except Exception:
                 log.exception("job %s %s failed", kind, ref)
             finally:
                 self._q.task_done()
+
+    def _sync_loop(self) -> None:
+        while True:
+            self._sync_wanted.wait()
+            self._sync_wanted.clear()
+            try:
+                self.sync()
+            except Exception:
+                log.exception("calendar sync failed")
+
+    def _watch_loop(self) -> None:
+        """Once a minute: if recorder@'s calendar changed, have Attendee resync now (its webhook then wakes the sync thread), and read Meet invite emails when that watcher is on."""
+        while True:
+            time.sleep(WATCH_INTERVAL_SECONDS)
+            try:
+                if self.s.attendee_calendar_id and self.calendar_watch.check(datetime.now(timezone.utc), lambda: self.attendee.request_calendar_sync(self.s.attendee_calendar_id)):
+                    log.info("calendar changed, Attendee resync requested")
+            except Exception:
+                log.exception("calendar watch failed")
+            if self.gmail_invites:
+                try:
+                    self.gmail_invites.poll()
+                except Exception:
+                    log.exception("gmail invite watch failed")
+
+    def _switched_off_codes(self, now: datetime) -> set[str]:
+        return switched_off_codes(list(self.attendee.calendar_events(self.s.attendee_calendar_id)), self.jobs.overrides(), self.s.no_rec_tag, now)
 
     def sync(self) -> dict[str, int]:
         if not self.s.attendee_calendar_id:
@@ -128,9 +171,14 @@ class Worker:
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
-        live_event_ids = {(b.get("metadata") or {}).get("event_id") for b in self.attendee.active_bots()} - {None, ""}
-        finished_event_ids = self.jobs.recorded_event_ids() | self._left_events
-        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides(), live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
+        with self._timer_lock:
+            left = set(self._left_events)
+        finished_event_ids = self.jobs.recorded_event_ids() | left
+        overrides = self.jobs.overrides()
+        with self.bot_lock:
+            bots = self.attendee.active_bots()
+            live_event_ids = ({(b.get("metadata") or {}).get("event_id") for b in bots} - {None, ""}) | events_already_in_a_call(events, bots, datetime.now(timezone.utc))
+            counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         return counts
@@ -322,7 +370,12 @@ async def record_now(request: Request):
     form = await request.form()
     try:
         req, seed = dashboard.record_now_request(str(form.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
-        bot = worker.attendee.create_bot(req)
+
+        def create() -> dict[str, Any]:
+            with worker.bot_lock:
+                return worker.attendee.create_bot(req)
+
+        bot = await run_in_threadpool(create)  # the lock can be held for a whole calendar sync; waiting on it must not stall the event loop
         worker.jobs.seed(bot["id"], **seed)
         log.info("ad-hoc bot %s for %s requested by %s", bot["id"], req["meeting_url"], user)
         return _back(request, ok=f"Recorder sent to {req['meeting_url']}. It joins within a minute; admit it if it knocks.")

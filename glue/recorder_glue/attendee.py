@@ -33,6 +33,11 @@ class AttendeeClient:
         r.raise_for_status()
         return r.json()
 
+    def request_calendar_sync(self, calendar_id: str) -> None:
+        """Attendee has no sync endpoint, but any PATCH of a calendar enqueues a sync at once (calendars_api_views.py at the pinned commit); an empty body changes nothing else."""
+        r = self._http.patch(f"/calendars/{calendar_id}", json={})
+        r.raise_for_status()
+
     def active_bots(self) -> list[dict[str, Any]]:
         """Bots that are in a call or about to be: anything not finished."""
         out = []

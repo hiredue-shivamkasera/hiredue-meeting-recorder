@@ -39,6 +39,11 @@ class JobStore:
             c.execute("INSERT INTO seen_webhooks VALUES (?, ?)", (idempotency_key, self._now()))
             return False
 
+    def forget_seen(self, idempotency_key: str) -> None:
+        """Undoes seen_before for work that failed, so it is picked up again."""
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM seen_webhooks WHERE idempotency_key = ?", (idempotency_key,))
+
     def set_override(self, event_key: str, record: bool, set_by: str = "") -> None:
         with self._lock, self._conn() as c:
             c.execute("INSERT INTO event_overrides VALUES (?, ?, ?, ?) ON CONFLICT(event_key) DO UPDATE SET record = excluded.record, set_by = excluded.set_by, updated_at = excluded.updated_at", (event_key, int(record), set_by, self._now()))
