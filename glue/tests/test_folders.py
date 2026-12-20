@@ -62,6 +62,15 @@ def test_a_recording_lives_in_at_most_one_folder(fs):
     assert fs.recordings_in(a["id"], {"bot_1"}) == [] and fs.recordings_in(b["id"], {"bot_1"}) == ["bot_1"]
 
 
+def test_assignments_map_each_filed_recording_to_its_one_folder(fs):
+    a, b = fs.create("A", None, by="x"), fs.create("B", None, by="x")
+    fs.assign("bot_1", a["id"])
+    fs.assign("bot_1", b["id"])
+    fs.assign("bot_2", a["id"])
+    fs.assign("bot_2", None)
+    assert fs.assignments() == {"bot_1": b["id"]}
+
+
 def test_folder_lists_only_recordings_the_viewer_can_see(fs):
     a = fs.create("A", None, by="x")
     fs.assign("bot_1", a["id"])

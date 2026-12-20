@@ -96,6 +96,11 @@ class FolderStore:
             row = c.execute("SELECT f.* FROM folders f JOIN recording_folder r ON r.folder_id = f.id WHERE r.bot_id = ?", (bot_id,)).fetchone()
         return dict(row) if row else None
 
+    def assignments(self) -> dict[str, int]:
+        """bot_id to folder id for every filed recording; the library uses it to split rows by folder in one query."""
+        with self._conn() as c:
+            return {r["bot_id"]: r["folder_id"] for r in c.execute("SELECT bot_id, folder_id FROM recording_folder")}
+
     def recordings_in(self, folder_id: int, visible: set[str]) -> list[str]:
         """Bot ids filed directly in this folder that the viewer can see."""
         with self._conn() as c:
