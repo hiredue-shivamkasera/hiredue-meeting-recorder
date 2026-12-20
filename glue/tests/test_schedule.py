@@ -33,10 +33,12 @@ def test_calendar_dialog_fields_build_the_event_in_india_time():
     assert spec["start_iso"] == "2027-01-05T15:00:00+05:30" and spec["end_iso"] == "2027-01-05T15:45:00+05:30"
     assert spec["attendees"] == ["me@hiredue.com", "a@hiredue.com", "guest@example.com"] and spec["record"] is True
     assert dashboard.schedule_request({"title": "x", "start": "2027-01-05T15:00", "guests": ["b@hiredue.com"]}, "me@hiredue.com", "r@hiredue.com")["attendees"] == ["me@hiredue.com", "b@hiredue.com"]
+    pasted = dashboard.schedule_request({"title": "x", "start": "2027-01-05T15:00", "guests": "Asha Rao <Asha.Rao@hiredue.com>, \"Guest\" <g@example.co.in>; junk"}, "me@hiredue.com", "r@hiredue.com")
+    assert pasted["attendees"] == ["me@hiredue.com", "asha.rao@hiredue.com", "g@example.co.in"]
 
 
 @pytest.mark.parametrize("form, message", [
-    ({"title": "x", "start": "2027-01-05T15:00", "guests": "not-an-email"}, "'not-an-email' is not an email address"),
+    ({"title": "x", "start": "2027-01-05T15:00", "guests": "not-an-email"}, "No email address in 'not-an-email'"),
     ({"title": "x", "start": "2027-01-05T15:00", "duration": "half an hour"}, "Duration must be a whole number of minutes"),
     ({"title": "x", "start": "2027-01-05T15:00", "duration": "600"}, "Duration must be between 5 minutes and 8 hours"),
     ({"title": "x", "start": "tomorrow"}, "Pick a date and a start time"),

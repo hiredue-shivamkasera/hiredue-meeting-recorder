@@ -5,7 +5,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
-from .access import EMAIL_RE, can_manage_recording, can_see, can_view_recording
+from .access import can_manage_recording, can_see, can_view_recording
 from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person
 from .pipeline import event_people, pretty_name
 
@@ -361,6 +361,9 @@ def record_now_request(meeting_url: str, user: str, bot_name: str, transcription
     return req, seed
 
 
+GUEST_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
 def schedule_request(form: dict[str, Any], user: str, recorder_email: str, now: datetime | None = None) -> dict[str, Any]:
     """Validates the schedule form (dashboard) or the calendar's New meeting dialog. Takes title; either start ('YYYY-MM-DDTHH:MM', India time, as a datetime-local input sends it) or date + time; duration or minutes (default 30); guests or attendees (comma, space or semicolon separated, or a JSON list); description; record. Returns kwargs for GoogleClients.create_event plus the record flag. Raises ValueError with a sentence for the person when something is wrong; with now given, a start more than five minutes ago is refused."""
     title = str(form.get("title") or "").strip()
@@ -380,15 +383,15 @@ def schedule_request(form: dict[str, Any], user: str, recorder_email: str, now: 
     if not 5 <= minutes <= 480:
         raise ValueError("Duration must be between 5 minutes and 8 hours")
     guests = form.get("guests") if form.get("guests") not in (None, "") else form.get("attendees")
-    raw = guests if isinstance(guests, list) else re.split(r"[,\s;]+", str(guests or ""))
+    text = " ".join(str(g) for g in guests) if isinstance(guests, list) else str(guests or "")
+    # Every address in the text, so "Asha <asha@x.com>, b@y.com" works as well as a bare list.
+    found = GUEST_EMAIL_RE.findall(text)
+    if text.strip() and not found:
+        raise ValueError(f"No email address in '{text.strip()[:80]}'")
     attendees = []
-    for a in [user, *raw]:
-        a = str(a or "").strip().lower()
-        if not a:
-            continue
-        if not EMAIL_RE.match(a):
-            raise ValueError(f"'{a}' is not an email address")
-        if a != recorder_email and a not in attendees:
+    for a in [user, *found]:
+        a = a.strip().lower()
+        if a and a != recorder_email and a not in attendees:
             attendees.append(a)
     rec = form.get("record")
     record = rec if isinstance(rec, bool) else str(rec or "").lower() in ("on", "true", "yes", "1")
