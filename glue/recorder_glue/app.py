@@ -65,6 +65,9 @@ class Worker:
         self.bot_lock = threading.Lock()
         self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
         self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model, switched_off=self._switched_off_codes, bot_lock=self.bot_lock) if settings.gmail_invite_watch else None
+        # On-demand actions get their own thread: a 3 GB YouTube upload plus up to 20 minutes waiting for processing must not hold back the next meeting's notes.
+        self._action_q: queue.Queue[tuple[str, str]] = queue.Queue()
+        self._action_thread = threading.Thread(target=self._action_loop, name="glue-actions", daemon=True)
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -79,10 +82,34 @@ class Worker:
     def start(self) -> None:
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
+        for bot_id, action in self.jobs.pending_actions():
+            self._action_q.put((bot_id, action))
         self._sync_wanted.set()
         self._thread.start()
         self._sync_thread.start()
         self._watch_thread.start()
+        self._action_thread.start()
+
+    def pipeline(self) -> RecordingPipeline:
+        return RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+
+    def request_action(self, bot_id: str, action: str, by: str) -> dict[str, Any]:
+        """Queues an on-demand action unless it is already queued, running or done; returns its state entry. Raises ValueError when the recording is not ready for it."""
+        entry, queued = pipeline_mod.request_action(self.jobs, bot_id, action, by)
+        if queued:
+            log.info("action %s on %s requested by %s", action, bot_id, by)
+            self._action_q.put((bot_id, action))
+        return entry
+
+    def _action_loop(self) -> None:
+        while True:
+            bot_id, action = self._action_q.get()
+            try:
+                self.pipeline().run_action(bot_id, action)
+            except Exception:
+                log.exception("action %s on %s failed", action, bot_id)
+            finally:
+                self._action_q.task_done()
 
     def on_participant_event(self, bot_id: str, event_type: str) -> str:
         """Join cancels a pending leave; leave with nobody left starts the grace timer. Attendee's own alone-timer stays as the fallback if the glue restarts."""
@@ -132,7 +159,7 @@ class Worker:
             kind, ref = self._q.get()
             try:
                 if kind == "recording":
-                    RecordingPipeline(self.s, self.attendee, self.google, self.jobs).run(ref)
+                    self.pipeline().run(ref)
             except Exception:
                 log.exception("job %s %s failed", kind, ref)
             finally:
