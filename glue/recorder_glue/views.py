@@ -102,18 +102,21 @@ def up_next(current: str, series_id: str, folder_id: int | None, rows: list[dict
 
 
 def folder_options(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The tree flattened depth-first for a <select>: each folder with its 'path' ('Sales / Acme'), 'depth' and 'below' (its own id plus every descendant's, so a move picker can leave them out)."""
+    """The tree flattened depth-first for a <select>: each folder with its 'path' ('Sales / Acme'), 'depth', 'below' (its own id plus every descendant's, so a move picker can leave them out), 'count' and 'hidden' (recordings directly inside that the viewer can and cannot open) and 'deep' (what the viewer can open here and in every subfolder, for the tree)."""
     out: list[dict[str, Any]] = []
 
-    def walk(nodes: list[dict[str, Any]], prefix: str, depth: int) -> set[int]:
+    def walk(nodes: list[dict[str, Any]], prefix: str, depth: int) -> tuple[set[int], int]:
         ids: set[int] = set()
+        seen = 0
         for n in nodes:
-            entry = {"id": n["id"], "name": n["name"], "path": prefix + n["name"], "depth": depth, "count": n.get("count", 0), "parent_id": n.get("parent_id"), "children": len(n.get("children") or [])}
+            count = n.get("count", 0)
+            entry = {"id": n["id"], "name": n["name"], "path": prefix + n["name"], "depth": depth, "count": count, "hidden": max(0, n.get("total", count) - count), "parent_id": n.get("parent_id"), "children": len(n.get("children") or [])}
             out.append(entry)
-            below = {n["id"]} | walk(n.get("children") or [], entry["path"] + " / ", depth + 1)
-            entry["below"] = below
-            ids |= below
-        return ids
+            below, inside = walk(n.get("children") or [], entry["path"] + " / ", depth + 1)
+            entry["below"], entry["deep"] = {n["id"]} | below, count + inside
+            ids |= entry["below"]
+            seen += entry["deep"]
+        return ids, seen
 
     walk(tree, "", 0)
     return out

@@ -76,7 +76,7 @@ def test_folder_lists_only_recordings_the_viewer_can_see(fs):
     fs.assign("bot_1", a["id"])
     fs.assign("bot_2", a["id"])
     assert fs.recordings_in(a["id"], {"bot_2"}) == ["bot_2"]
-    assert fs.tree({"bot_2"})[0]["count"] == 1
+    assert fs.tree({"bot_2"})[0]["count"] == 1 and fs.tree({"bot_2"})[0]["total"] == 2  # total says the folder is not empty even when bot_1 is hidden
 
 
 def test_unknown_folder_raises_keyerror(fs):

@@ -485,3 +485,12 @@ def test_a_refused_form_post_always_lands_on_a_page(tmp_path):
     client, worker = seeded(tmp_path)
     r = client.post("/data/folders/999", data={"name": "x"}, headers={**as_user("a@hiredue.com"), **HTML}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/recordings?err=")
+
+
+def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
+    # Otherwise the folder looks empty, Delete is offered, and the server refuses it with no visible reason.
+    client, worker = seeded(tmp_path)
+    folder = client.post("/data/folders", json={"name": "Sales"}, headers=as_user("a@hiredue.com")).json()
+    client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=as_user("a@hiredue.com"))
+    html = client.get("/recordings", headers=as_user("c@hiredue.com")).text
+    assert "1 recording you can&#39;t see" in html or "1 recording you can't see" in html

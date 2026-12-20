@@ -108,14 +108,16 @@ class FolderStore:
             return [r["bot_id"] for r in c.execute("SELECT bot_id FROM recording_folder WHERE folder_id = ? ORDER BY bot_id", (folder_id,)) if r["bot_id"] in visible]
 
     def tree(self, visible: set[str] | None = None) -> list[dict[str, Any]]:
-        """Top-level folders sorted by name, each with 'children' and 'count' (recordings directly inside that the viewer can see; every one when visible is None)."""
+        """Top-level folders sorted by name, each with 'children', 'count' (recordings directly inside that the viewer can see; every one when visible is None) and 'total' (every recording directly inside, seen or not, which is what decides whether it can be deleted)."""
         with self._conn() as c:
             rows = [dict(r) for r in c.execute("SELECT * FROM folders ORDER BY name COLLATE NOCASE")]
             filed = [dict(r) for r in c.execute("SELECT bot_id, folder_id FROM recording_folder")]
-        nodes = {r["id"]: {**r, "children": [], "count": 0} for r in rows}
+        nodes = {r["id"]: {**r, "children": [], "count": 0, "total": 0} for r in rows}
         for f in filed:
-            if f["folder_id"] in nodes and (visible is None or f["bot_id"] in visible):
-                nodes[f["folder_id"]]["count"] += 1
+            if f["folder_id"] in nodes:
+                nodes[f["folder_id"]]["total"] += 1
+                if visible is None or f["bot_id"] in visible:
+                    nodes[f["folder_id"]]["count"] += 1
         top = []
         for r in rows:
             node = nodes[r["id"]]

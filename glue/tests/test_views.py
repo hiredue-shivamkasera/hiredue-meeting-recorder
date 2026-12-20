@@ -53,6 +53,7 @@ def test_folder_options_carry_paths_and_everything_below_each_folder():
     opts = views.folder_options(tree)
     assert [o["path"] for o in opts] == ["Sales", "Sales / Acme", "Sales / Acme / Calls", "Hiring"]
     assert opts[0]["below"] == {1, 2, 3} and opts[3]["below"] == {4}
+    assert [o["deep"] for o in opts] == [4, 4, 1, 0]  # Sales shows what is inside Acme and Calls too
     assert [f["name"] for f in views.folder_trail(opts, 3)] == ["Sales", "Acme", "Calls"]
 
 
