@@ -259,13 +259,15 @@ def _now() -> str:
 
 
 class RecordingPipeline:
-    def __init__(self, settings: Settings, attendee: AttendeeClient, google: Google, jobs: JobStore, notes: NotesGenerator | None = None, download: Any = None):
+    def __init__(self, settings: Settings, attendee: AttendeeClient, google: Google, jobs: JobStore, notes: NotesGenerator | None = None, download: Any = None, blobs: Any = None):
+        """blobs (a RecordingBlobs) lets the run check the MP4's size when it first learns the blob name; without it the thumbnailer's check pass finds an empty file later."""
         self.s = settings
         self.attendee = attendee
         self.google = google
         self.jobs = jobs
         self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines))
         self.download = download or _download
+        self.blobs = blobs
         self.confirm_poll_seconds = 30
         self.confirm_max_seconds = 20 * 60
 
@@ -321,6 +323,7 @@ class RecordingPipeline:
                 updates["meta"] = _with_start(st["meta"], _ms_iso(started_ms))
             if known:
                 updates["blob_name"] = blob_name
+                updates |= self._video_check(bot_id, blob_name)
             else:
                 log.warning("bot %s: Attendee's recording URL is not in container %s; leaving blob_name unset so the website asks again", bot_id, self.s.azure_recording_container)
             st = self.jobs.save_state(bot_id, **updates)
@@ -332,6 +335,23 @@ class RecordingPipeline:
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
         return st
+
+    def _video_check(self, bot_id: str, blob_name: str | None) -> dict[str, Any]:
+        """video_missing when there is no file or the blob is absent or empty, else video_checked_at. Empty when storage cannot be asked; the thumbnailer's pass tries again."""
+        now = _now()
+        if blob_name is None:
+            return {"video_missing": True, "video_checked_at": now}
+        if not (self.blobs and self.blobs.configured):
+            return {}
+        try:
+            size = self.blobs.size(blob_name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("bot %s: could not check the MP4's size: %s", bot_id, e)
+            return {}
+        if not size:
+            log.warning("bot %s: MP4 %s is %s, marking video_missing", bot_id, blob_name, "absent" if size is None else "empty")
+            return {"video_missing": True, "video_checked_at": now}
+        return {"video_checked_at": now}
 
     def backfill_times(self, bot_id: str) -> dict[str, Any]:
         """For recordings processed before v2: fills meta.start_time, duration_s, recording_started_ms and video_shift_s from Attendee once, then marks times_backfilled so the next start does not ask again. Values Attendee cannot give are stored as None. Any Attendee error except a 404 on the recording raises and stores nothing."""

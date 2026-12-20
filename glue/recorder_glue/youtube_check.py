@@ -51,12 +51,12 @@ def check_youtube(jobs: Any, videos_status: VideosStatus, now: datetime | None =
             flagged = st.get("youtube_removed")
             if reason and not flagged:
                 log.warning("bot %s: YouTube video %s removed: %s", bot_id, vid, reason)
-                jobs.save_state(bot_id, youtube_removed={"at": now.isoformat(), "reason": reason, "video_id": vid})
+                jobs.save_state(bot_id, touch=False, youtube_removed={"at": now.isoformat(), "reason": reason, "video_id": vid})
                 # "done" would stop the button from queuing a new upload; an empty status offers it again.
-                jobs.set_action(bot_id, "youtube", status="", error=None, at=now.isoformat())
+                jobs.set_action(bot_id, "youtube", touch=False, status="", error=None, at=now.isoformat())
                 counts["removed"] += 1
             elif not reason and flagged:
                 log.info("bot %s: YouTube video %s is back", bot_id, vid)
-                jobs.save_state(bot_id, youtube_removed=None)
+                jobs.save_state(bot_id, touch=False, youtube_removed=None)
                 counts["restored"] += 1
     return counts

@@ -31,6 +31,7 @@ TILE_W, TILE_H = 160, 90
 STRIP_MIN_INTERVAL_S = 2
 FFMPEG_TIMEOUT_S = 30 * 60
 BUSY_WAIT_S = 60
+BUSY_POLL_S = 30  # how often a running filmstrip checks whether a bot joined a call
 IDLE_WAIT_S = 15 * 60
 PAUSE_S = 5
 
@@ -128,14 +129,14 @@ def probe_command(url: str) -> list[str]:
 
 def thumb_command(url: str, at_s: float, out: str) -> list[str]:
     """-ss before -i seeks in the input, so ffmpeg reads only the bytes around that moment instead of decoding up to it."""
-    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2", "-ss", f"{at_s:.2f}", "-i", url, "-frames:v", "1", "-vf", f"scale={THUMB_WIDTH}:-2", "-q:v", "4", out]
+    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-ss", f"{at_s:.2f}", "-i", url, "-frames:v", "1", "-vf", f"scale={THUMB_WIDTH}:-2", "-q:v", "4", out]
 
 
 def strip_command(url: str, plan: dict[str, int], out: str) -> list[str]:
     """Decodes keyframes only (-skip_frame nokey), which is what makes a whole-recording pass affordable; fps picks one frame per interval and tile lays them out in one JPEG."""
     w, h = plan["tile_w"], plan["tile_h"]
     vf = f"fps=1/{plan['interval_s']},scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,tile={plan['cols']}x{plan['rows']}"
-    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "2", "-skip_frame", "nokey", "-i", url, "-an", "-sn", "-dn", "-vf", vf, "-frames:v", "1", "-q:v", "5", out]
+    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-skip_frame", "nokey", "-i", url, "-an", "-sn", "-dn", "-vf", vf, "-frames:v", "1", "-q:v", "5", out]
 
 
 def thumb_blob(bot_id: str) -> str:
@@ -148,13 +149,53 @@ def strip_blob(bot_id: str) -> str:
 
 Runner = Callable[..., Any]
 
+_SAS_RE = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
+_SIG_RE = re.compile(r"\b(sig|se|st|sp|sv|sr|skoid|sktid)=[^&\s'\"]+")
+
+
+def scrub(text: str) -> str:
+    """ffmpeg names its input in error messages; the input is a signed Blob link, so the query string (the signature) is cut before the text is logged or stored."""
+    return _SIG_RE.sub(r"\1=[redacted]", _SAS_RE.sub(r"\1?[redacted]", text or ""))
+
+
+class Interrupted(Exception):
+    """A bot joined a call while ffmpeg was running, so it was stopped; the recording goes back in the queue without using up a try."""
+
+
+def _tool(cmd: list[str]) -> str:
+    return "ffprobe" if cmd[0] == "ffprobe" else "ffmpeg"
+
 
 def _run(run: Runner, cmd: list[str]) -> str:
-    """Runs one ffmpeg/ffprobe command and returns its stdout; raises RuntimeError with the tail of stderr when it fails."""
+    """Runs one ffmpeg/ffprobe command and returns its stdout; raises RuntimeError with the tail of stderr (signature removed) when it fails."""
     p = run(cmd, capture_output=True, text=True, timeout=FFMPEG_TIMEOUT_S)
     if p.returncode != 0:
-        raise RuntimeError(f"{'ffprobe' if cmd[0] == 'ffprobe' else 'ffmpeg'} exited {p.returncode}: {(p.stderr or '').strip()[-300:]}")
+        raise RuntimeError(f"{_tool(cmd)} exited {p.returncode}: {scrub((p.stderr or '').strip()[-300:])}")
     return p.stdout or ""
+
+
+def _run_interruptible(popen: Runner, cmd: list[str], busy: Callable[[], bool], poll_s: float = BUSY_POLL_S) -> None:
+    """Runs a long ffmpeg command, checking busy() every poll_s seconds; kills it and raises Interrupted as soon as a bot is in a call, RuntimeError on failure or after FFMPEG_TIMEOUT_S."""
+    p = popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    waited = 0.0
+    while True:
+        try:
+            _, err = p.communicate(timeout=poll_s)
+            break
+        except subprocess.TimeoutExpired:
+            waited += poll_s
+            try:
+                stop = busy()
+            except Exception:  # noqa: BLE001
+                stop = True  # cannot tell: assume a call, the safe side for the live recording
+            if stop or waited >= FFMPEG_TIMEOUT_S:
+                p.kill()
+                p.communicate()
+                if stop:
+                    raise Interrupted("a bot joined a call") from None
+                raise RuntimeError(f"ffmpeg ran longer than {FFMPEG_TIMEOUT_S}s") from None
+    if p.returncode != 0:
+        raise RuntimeError(f"{_tool(cmd)} exited {p.returncode}: {scrub((err or '').strip()[-300:])}")
 
 
 def needs_thumbnail(job: dict[str, Any]) -> bool:
@@ -163,12 +204,18 @@ def needs_thumbnail(job: dict[str, Any]) -> bool:
     return job.get("status") == "done" and not st.get("skipped") and bool(st.get("attended")) and not st.get("thumb") and not st.get("video_missing") and int(st.get("thumb_attempts") or 0) < MAX_ATTEMPTS
 
 
+def needs_video_check(job: dict[str, Any]) -> bool:
+    """Any recording, finished or failed, attended or not, whose MP4 has not been looked at yet: a failed bot can still leave an empty blob behind that the player would point at."""
+    st = job.get("state") or {}
+    return job.get("status") not in ("queued", "running") and not st.get("video_missing") and not st.get("video_checked_at") and int(st.get("video_check_attempts") or 0) < MAX_ATTEMPTS
+
+
 def _when(job: dict[str, Any]) -> str:
     return ((job.get("state") or {}).get("meta") or {}).get("start_time") or job.get("created_at") or ""
 
 
 class Thumbnailer:
-    def __init__(self, *, jobs: Any, blobs: Any, attendee: Any, bot_name: str, container: str, work_dir: str, busy: Callable[[], bool], run: Runner = subprocess.run, sleep: Callable[[float], None] = time.sleep):
+    def __init__(self, *, jobs: Any, blobs: Any, attendee: Any, bot_name: str, container: str, work_dir: str, busy: Callable[[], bool], run: Runner = subprocess.run, popen: Runner = subprocess.Popen, sleep: Callable[[float], None] = time.sleep):
         """busy says whether any bot is in a call right now; blobs is a RecordingBlobs."""
         self.jobs = jobs
         self.blobs = blobs
@@ -178,6 +225,7 @@ class Thumbnailer:
         self.work_dir = os.path.join(work_dir, "thumbs")
         self.busy = busy
         self.run = run
+        self.popen = popen
         self.sleep = sleep
         self._wake = threading.Event()
 
@@ -196,18 +244,41 @@ class Thumbnailer:
         known, name = recording_blob(self.attendee.recording(bot_id), self.container)
         if not known:
             raise RuntimeError(f"Attendee's recording URL is outside container {self.container}")
-        self.jobs.save_state(bot_id, blob_name=name)
+        self.jobs.save_state(bot_id, touch=False, blob_name=name)
         return name
+
+    def check_video(self, bot_id: str) -> bool:
+        """Looks at the recording's blob and stores video_missing (absent or 0 bytes) or video_checked_at. Returns True when there is a playable file."""
+        name = self._blob_name(bot_id, self.jobs.state(bot_id))
+        size = self.blobs.size(name) if name else None
+        now = datetime.now(timezone.utc).isoformat()
+        if not size:
+            log.warning("bot %s: no playable MP4 (%s), marking video_missing", bot_id, "no file" if not name else "blob absent" if size is None else "0 bytes")
+            self.jobs.save_state(bot_id, touch=False, video_missing=True, video_checked_at=now)
+            return False
+        self.jobs.save_state(bot_id, touch=False, video_checked_at=now)
+        return True
+
+    def check_videos(self) -> int:
+        """check_video for every recording not yet looked at, whatever its status. Cheap (one HEAD request each), so it does not wait for calls to end. Returns how many it marked missing."""
+        missing = 0
+        for job in self.jobs.listing(5000):
+            if not needs_video_check(job):
+                continue
+            try:
+                missing += not self.check_video(job["bot_id"])
+            except Exception as e:  # noqa: BLE001
+                tries = int(self.jobs.state(job["bot_id"]).get("video_check_attempts") or 0) + 1
+                log.warning("bot %s: could not check the MP4 (%d/%d): %s", job["bot_id"], tries, MAX_ATTEMPTS, scrub(str(e)))
+                self.jobs.save_state(job["bot_id"], touch=False, video_check_attempts=tries)
+        return missing
 
     def process(self, bot_id: str) -> dict[str, Any]:
         """Makes and uploads the thumbnail and filmstrip for one recording, or marks it video_missing. Raises on failure; attempt() records it."""
+        if not self.check_video(bot_id):
+            return self.jobs.state(bot_id)
         st = self.jobs.state(bot_id)
-        name = self._blob_name(bot_id, st)
-        size = self.blobs.size(name) if name else None
-        if not size:
-            log.warning("bot %s: no playable MP4 (%s), marking video_missing", bot_id, "blob absent" if size is None else "0 bytes")
-            return self.jobs.save_state(bot_id, video_missing=True, video_checked_at=datetime.now(timezone.utc).isoformat())
-        url = self.blobs.playback_url(name)
+        url = self.blobs.playback_url(st["blob_name"])
         try:
             duration = float(_run(self.run, probe_command(url)).strip())
         except (RuntimeError, ValueError):
@@ -224,14 +295,16 @@ class Thumbnailer:
             updates: dict[str, Any] = {"thumb": thumb_blob(bot_id), "thumb_at_s": round(at, 2), "thumb_v": int(time.time()), "thumb_error": None}
             plan = strip_plan(duration)
             try:
-                _run(self.run, strip_command(url, plan, strip_path))
+                _run_interruptible(self.popen, strip_command(url, plan, strip_path), self.busy)
                 self.blobs.upload(strip_blob(bot_id), strip_path, "image/jpeg")
                 updates["strip"] = {**plan, "blob": strip_blob(bot_id)}
+            except Interrupted:
+                raise
             except Exception as e:  # noqa: BLE001
                 # A thumbnail without a filmstrip is still worth keeping; the watch page just has no timeline previews.
-                log.warning("bot %s: filmstrip failed: %s", bot_id, e)
-                updates |= {"strip": None, "strip_error": f"{type(e).__name__}: {e}"[:500]}
-            return self.jobs.save_state(bot_id, **updates)
+                log.warning("bot %s: filmstrip failed: %s", bot_id, scrub(str(e)))
+                updates |= {"strip": None, "strip_error": scrub(f"{type(e).__name__}: {e}")[:500]}
+            return self.jobs.save_state(bot_id, touch=False, **updates)
         finally:
             for p in (thumb_path, strip_path):
                 if os.path.exists(p):
@@ -242,10 +315,14 @@ class Thumbnailer:
         try:
             self.process(bot_id)
             return True
+        except Interrupted:
+            log.info("bot %s: thumbnail work stopped because a bot joined a call; it goes again later", bot_id)
+            return False
         except Exception as e:  # noqa: BLE001
             tries = int(self.jobs.state(bot_id).get("thumb_attempts") or 0) + 1
-            log.warning("bot %s: thumbnail attempt %d/%d failed: %s", bot_id, tries, MAX_ATTEMPTS, e)
-            self.jobs.save_state(bot_id, thumb_attempts=tries, thumb_error=f"{type(e).__name__}: {e}"[:500])
+            msg = scrub(f"{type(e).__name__}: {e}")
+            log.warning("bot %s: thumbnail attempt %d/%d failed: %s", bot_id, tries, MAX_ATTEMPTS, msg)
+            self.jobs.save_state(bot_id, touch=False, thumb_attempts=tries, thumb_error=msg[:500])
             return False
 
     def _wait_until_idle(self) -> None:
@@ -275,6 +352,11 @@ class Thumbnailer:
             log.warning("thumbnails off: AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY are not set")
             return
         while True:
+            try:
+                if (gone := self.check_videos()):
+                    log.info("video check: %d recording(s) have no playable MP4", gone)
+            except Exception:
+                log.exception("video check pass stopped")
             try:
                 n = self.run_once()
                 if n:

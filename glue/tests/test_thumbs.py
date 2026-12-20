@@ -122,8 +122,22 @@ def done_job(jobs, bot_id, start, **state):
     jobs.mark(bot_id, "done")
 
 
-def thumbnailer(tmp_path, jobs, blobs, run, busy=lambda: False):
-    return Thumbnailer(jobs=jobs, blobs=blobs, attendee=FakeAttendee(), bot_name=BOT, container="recordings", work_dir=str(tmp_path), busy=busy, run=run, sleep=lambda s: None)
+class PopenShim:
+    """subprocess.Popen over a run-style fake: the command finishes at once."""
+
+    def __init__(self, run, cmd):
+        p = run(cmd)
+        self.returncode, self._err = p.returncode, p.stderr
+
+    def communicate(self, timeout=None):
+        return "", self._err
+
+    def kill(self):
+        pass
+
+
+def thumbnailer(tmp_path, jobs, blobs, run, busy=lambda: False, popen=None):
+    return Thumbnailer(jobs=jobs, blobs=blobs, attendee=FakeAttendee(), bot_name=BOT, container="recordings", work_dir=str(tmp_path), busy=busy, run=run, popen=popen or (lambda cmd, **kw: PopenShim(run, cmd)), sleep=lambda s: None)
 
 
 def test_thumbnail_and_filmstrip_are_made_newest_first_and_stored(tmp_path):
@@ -201,3 +215,83 @@ def test_old_recording_without_blob_name_asks_attendee_once(tmp_path):
     done_job(jobs, "bot_v1", "2026-10-01T10:00:00Z")
     thumbnailer(tmp_path, jobs, FakeBlobs({"bot_v1.mp4": 9}), FakeFfmpeg()).run_once()
     assert jobs.state("bot_v1")["blob_name"] == "bot_v1.mp4" and jobs.state("bot_v1")["thumb"]
+
+
+def test_a_filmstrip_running_when_a_bot_joins_is_killed_and_requeued_without_using_a_try(tmp_path):
+    import subprocess
+
+    jobs = JobStore(str(tmp_path / "j.sqlite3"))
+    done_job(jobs, "bot_1", "2026-12-01T10:00:00Z", blob_name="bot_1.mp4")
+    killed = []
+
+    class Hanging:
+        returncode = -9
+
+        def __init__(self, cmd, **kw):
+            pass
+
+        def communicate(self, timeout=None):
+            if timeout is not None:
+                raise subprocess.TimeoutExpired("ffmpeg", timeout)
+            return "", ""
+
+        def kill(self):
+            killed.append(True)
+
+    calls = iter([False, True])  # idle when the work starts, a call begins while the filmstrip runs
+    t = thumbnailer(tmp_path, jobs, FakeBlobs({"bot_1.mp4": 9}), FakeFfmpeg(), busy=lambda: next(calls), popen=Hanging)
+    assert t.attempt("bot_1") is False and killed == [True]
+    st = jobs.state("bot_1")
+    assert "thumb" not in st and not st.get("thumb_attempts") and t.candidates() == ["bot_1"]
+
+
+def test_signed_links_never_reach_the_log_or_the_state(tmp_path, caplog):
+    url = "https://acct.blob.core.windows.net/recordings/bot_1.mp4?st=2026&se=2026&sp=r&sig=SECRETSIG%3D"
+    assert "SECRETSIG" not in thumbs.scrub(f"{url}: Invalid data found") and "bot_1.mp4?[redacted]" in thumbs.scrub(url)
+    assert thumbs.scrub("sig=SECRETSIG&x=1 first=2") == "sig=[redacted]&x=1 first=2"
+    jobs = JobStore(str(tmp_path / "j.sqlite3"))
+    done_job(jobs, "bot_1", "2026-12-01T10:00:00Z", blob_name="bot_1.mp4")
+
+    class Ff(FakeFfmpeg):
+        def __call__(self, cmd, **kw):
+            if cmd[0] != "ffprobe":
+                return type("P", (), {"returncode": 1, "stdout": "", "stderr": f"{cmd[cmd.index('-i') + 1]}: moov atom not found"})()
+            return super().__call__(cmd, **kw)
+
+    class Blobs(FakeBlobs):
+        def playback_url(self, name):
+            return url
+
+    with caplog.at_level("INFO"):
+        thumbnailer(tmp_path, jobs, Blobs({"bot_1.mp4": 9}), Ff()).attempt("bot_1")
+    assert "moov atom" in jobs.state("bot_1")["thumb_error"] and "SECRETSIG" not in jobs.state("bot_1")["thumb_error"]
+    assert "SECRETSIG" not in caplog.text
+
+
+def test_the_check_pass_marks_failed_and_unattended_bots_with_an_empty_mp4(tmp_path):
+    jobs = JobStore(str(tmp_path / "j.sqlite3"))
+    jobs.seed("bot_failed", meta={"title": "ad-hoc"}, blob_name="bot_failed.mp4")
+    jobs.mark("bot_failed", "failed", error="boom")
+    jobs.seed("bot_ok", meta={"title": "fine"}, attended=["A"], blob_name="bot_ok.mp4")
+    jobs.mark("bot_ok", "done")
+    jobs.seed("bot_v1", meta={"title": "old"})  # no blob_name yet: Attendee is asked
+    jobs.mark("bot_v1", "failed")
+    jobs.seed("bot_live", meta={"title": "now"})  # still being processed: left alone
+    t = thumbnailer(tmp_path, jobs, FakeBlobs({"bot_failed.mp4": 0, "bot_ok.mp4": 9}), FakeFfmpeg())
+    assert t.check_videos() == 2
+    assert jobs.state("bot_failed")["video_missing"] and jobs.state("bot_v1")["video_missing"]
+    assert not jobs.state("bot_ok").get("video_missing") and jobs.state("bot_ok")["video_checked_at"]
+    assert "video_checked_at" not in jobs.state("bot_live")
+    assert t.check_videos() == 0  # each recording is looked at once
+
+
+def test_background_writes_do_not_reorder_recent_jobs(tmp_path):
+    from recorder_glue.youtube_check import check_youtube
+
+    jobs = JobStore(str(tmp_path / "j.sqlite3"))
+    done_job(jobs, "bot_1", "2026-12-01T10:00:00Z", blob_name="bot_1.mp4", video_id="v1")
+    before = jobs.get("bot_1")["updated_at"]
+    thumbnailer(tmp_path, jobs, FakeBlobs({"bot_1.mp4": 9}), FakeFfmpeg()).run_once()
+    check_youtube(jobs, lambda ids: {v: None for v in ids})
+    st = jobs.get("bot_1")
+    assert st["state"]["thumb"] and st["state"]["youtube_removed"] and st["updated_at"] == before
