@@ -22,6 +22,7 @@ from .attendee import AttendeeClient
 from .calendar_sync import Rule, reconcile
 from .calendar_watch import WATCH_INTERVAL_SECONDS, CalendarWatch
 from .config import Settings
+from .gmail_invites import GmailInviteWatcher, events_already_in_a_call
 from .google_clients import GoogleClients
 from .jobs import JobStore
 from . import pipeline as pipeline_mod
@@ -60,6 +61,7 @@ class Worker:
         self._sync_thread = threading.Thread(target=self._sync_loop, name="glue-sync", daemon=True)
         self._watch_thread = threading.Thread(target=self._watch_loop, name="glue-watch", daemon=True)
         self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
+        self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model) if settings.gmail_invite_watch else None
         self._last_sync: datetime | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -142,7 +144,7 @@ class Worker:
                 log.exception("calendar sync failed")
 
     def _watch_loop(self) -> None:
-        """Once a minute: if recorder@'s calendar changed, have Attendee resync now; its webhook then wakes the sync thread."""
+        """Once a minute: if recorder@'s calendar changed, have Attendee resync now (its webhook then wakes the sync thread), and read Meet invite emails when that watcher is on."""
         while True:
             time.sleep(WATCH_INTERVAL_SECONDS)
             try:
@@ -151,6 +153,11 @@ class Worker:
                     log.info("calendar changed, Attendee resync requested")
             except Exception:
                 log.exception("calendar watch failed")
+            if self.gmail_invites:
+                try:
+                    self.gmail_invites.poll()
+                except Exception:
+                    log.exception("gmail invite watch failed")
 
     def sync(self) -> dict[str, int]:
         if not self.s.attendee_calendar_id:
@@ -158,7 +165,8 @@ class Worker:
             return {}
         since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
-        live_event_ids = {(b.get("metadata") or {}).get("event_id") for b in self.attendee.active_bots()} - {None, ""}
+        bots = self.attendee.active_bots()
+        live_event_ids = ({(b.get("metadata") or {}).get("event_id") for b in bots} - {None, ""}) | events_already_in_a_call(events, bots)
         finished_event_ids = self.jobs.recorded_event_ids() | self._left_events
         counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=self.jobs.overrides(), live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
         self._last_sync = datetime.now(timezone.utc)

@@ -109,7 +109,7 @@ class FakeAttendee:
 
 
 def make_worker(tmp_path, **env):
-    os.environ.update({"DB_PATH": str(tmp_path / "w.sqlite3"), "WORK_DIR": str(tmp_path), "ATTENDEE_CALENDAR_ID": "cal_1", **env})
+    os.environ.update({"DB_PATH": str(tmp_path / "w.sqlite3"), "WORK_DIR": str(tmp_path), "ATTENDEE_CALENDAR_ID": "cal_1", "GMAIL_INVITE_WATCH": "false", **env})
     w = app_mod.Worker(Settings.from_env())
     w.attendee = FakeAttendee()
     w._google = object()  # never refresh a real token in tests
@@ -155,6 +155,11 @@ def test_a_calendar_change_makes_attendee_resync_within_one_watch_interval(tmp_p
     w._watch_thread.start()
     assert wait_for(lambda: w.attendee.resyncs)
     assert w.attendee.resyncs[0] == "cal_1"
+
+
+def test_the_gmail_watcher_is_off_unless_switched_on(tmp_path):
+    assert make_worker(tmp_path).gmail_invites is None
+    assert make_worker(tmp_path, GMAIL_INVITE_WATCH="true").gmail_invites is not None
 
 
 def test_the_watch_keeps_going_after_a_google_error(tmp_path, monkeypatch):

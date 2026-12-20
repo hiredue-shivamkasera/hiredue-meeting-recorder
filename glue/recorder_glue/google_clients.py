@@ -21,6 +21,7 @@ ACCOUNT_SCOPES = [
     "https://www.googleapis.com/auth/calendar.events",
     "https://www.googleapis.com/auth/drive",
     "https://www.googleapis.com/auth/gmail.send",
+    "https://www.googleapis.com/auth/gmail.readonly",
 ]
 YOUTUBE_SCOPES = [
     "https://www.googleapis.com/auth/youtube.upload",
@@ -282,6 +283,14 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
+    def gmail_message_ids(self, query: str) -> list[str]:
+        """Ids of recorder@'s messages matching a Gmail search, newest first; first page only, which is plenty for a minute's mail. Needs gmail.readonly on the account token."""
+        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=50).execute()
+        return [m["id"] for m in body.get("messages", [])]
+
+    def gmail_message(self, message_id: str) -> dict[str, Any]:
+        return self._svc("gmail", "v1").users().messages().get(userId="me", id=message_id, format="full").execute()
+
     def send_rich_email(self, sender: str, sender_name: str, to: list[str], subject: str, html: str, text: str, inline_images: dict[str, str] | None = None) -> None:
         """multipart/alternative (text + html) wrapped in multipart/related so images referenced by cid: render inline. inline_images maps a Content-ID to a file path."""
         from email.mime.image import MIMEImage
