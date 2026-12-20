@@ -71,8 +71,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
     return out
 
 
-def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folder: dict[str, Any] | None, series: list[dict[str, Any]]) -> dict[str, Any]:
-    """Everything the watch page shows for one recording. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
+def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folders: list[dict[str, Any]], series: list[dict[str, Any]]) -> dict[str, Any]:
+    """Everything the watch page shows for one recording. folders is FolderStore.folders_of (each with its path from the top level, for one breadcrumb per folder); 'folder' keeps the first of them for pages that show one. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
     st = job.get("state") or {}
     meta = st.get("meta") or {}
     bot_id = job["bot_id"]
@@ -102,7 +102,8 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "has_video_file": has_video_file(st),
         "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
         "access": {"can_manage": can_manage, "viewers": viewers},
-        "folder": {"id": folder["id"], "name": folder["name"]} if folder else None,
+        "folder": {"id": folders[0]["id"], "name": folders[0]["name"]} if folders else None,
+        "folders": folders,
         "series": series,
         "emailed": st.get("emailed_text"),
     }

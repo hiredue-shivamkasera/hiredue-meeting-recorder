@@ -44,8 +44,8 @@ def row(bot, series=""):
 
 def test_up_next_puts_series_then_folder_then_recent_without_repeats():
     rows = [row("a"), row("b", "s1"), row("c"), row("d", "s1"), row("e"), row("me", "s1")]
-    out = views.up_next("me", "s1", 7, rows, {"c": 7, "d": 7}, limit=4)
-    assert [(r["bot_id"], r["reason"]) for r in out] == [("b", "series"), ("d", "series"), ("c", "folder"), ("a", "recent")]
+    out = views.up_next("me", "s1", {7, 9}, rows, {"c": {3, 9}, "d": {7}}, limit=4)
+    assert [(r["bot_id"], r["reason"]) for r in out] == [("b", "series"), ("d", "series"), ("c", "folder"), ("a", "recent")]  # c shares folder 9 with this recording
 
 
 def test_folder_options_carry_paths_and_everything_below_each_folder():

@@ -694,7 +694,7 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     acc = _access(request)
     series_id = job["state"].get("series_id")
     series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
-    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=_folders(request).folder_of(bot_id), series=series)
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
 
 
 async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
@@ -751,20 +751,57 @@ async def remove_viewer(bot_id: str, request: Request):
 
 @app.post("/data/recordings/{bot_id}/folder")
 async def file_recording(bot_id: str, request: Request):
-    """Body {"folder_id": n} files the recording there; {"folder_id": null} or an empty value takes it out of every folder."""
-    _viewable(request, _user(request), bot_id)
+    """v2's Move to folder, kept for the v2 page: body {"folder_id": n} makes n the recording's only folder; {"folder_id": null} or an empty value takes it out of every folder. Multi-folder callers use /data/recordings/{id}/folders."""
+    user = _user(request)
+    _viewable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         raw = body.get("folder_id")
         try:
-            _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
+            _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None, by=user)
         except KeyError as e:
             raise HTTPException(status_code=404, detail="no such folder") from e
         except (TypeError, ValueError) as e:
             raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
-        return {"folder": _folders(request).folder_of(bot_id)}
+        return {"folder": _folders(request).folder_of(bot_id), "folders": _folders(request).folders_of(bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}", "Moved.", work)
+
+
+@app.get("/data/recordings/{bot_id}/folders")
+def recording_folders(bot_id: str, request: Request) -> dict[str, Any]:
+    """Every folder the recording is in, each {id, name, path: [{id, name}, ... from the top level down to itself]}."""
+    _viewable(request, _user(request), bot_id)
+    return {"folders": _folders(request).folders_of(bot_id)}
+
+
+@app.post("/data/recordings/{bot_id}/folders")
+async def add_to_folder(bot_id: str, request: Request):
+    """Body {"folder_id": n} (JSON or form) puts the recording in folder n as well as wherever it already is."""
+    user = _user(request)
+    _viewable(request, user, bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        folder_id = _int_or_none(body.get("folder_id"))
+        if folder_id is None:
+            raise HTTPException(status_code=400, detail="folder_id is required")
+        _folder_call(_folders(request).add, bot_id, folder_id, user)
+        return {"folders": _folders(request).folders_of(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Added to folder.", work)
+
+
+@app.delete("/data/recordings/{bot_id}/folders/{folder_id}")
+@app.post("/data/recordings/{bot_id}/folders/{folder_id}/remove")  # the same, for an HTML form, which cannot send DELETE
+async def remove_from_folder(bot_id: str, folder_id: int, request: Request):
+    """Takes the recording out of one folder and leaves the others. Removing it from a folder it is not in is not an error."""
+    _viewable(request, _user(request), bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        _folders(request).remove(bot_id, folder_id)
+        return {"folders": _folders(request).folders_of(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Removed from folder.", work)
 
 
 def _folder_call(fn, *args):
@@ -851,8 +888,9 @@ def _clock(now: datetime) -> str:
     return now.astimezone(dashboard.IST).strftime("%H:%M IST")
 
 
-def _library_row(r: dict[str, Any], filed: dict[str, int], paths: dict[int, str], series_size: dict[str, int]) -> dict[str, Any]:
-    return {**r, "folder_id": filed.get(r["bot_id"]), "folder_path": paths.get(filed.get(r["bot_id"]), ""), "duration": views.duration_label(r.get("duration_s")), "series_size": series_size.get(r["series_id"], 0) if r["series_id"] else 0}
+def _library_row(r: dict[str, Any], filed: dict[str, set[int]], paths: dict[int, str], series_size: dict[str, int]) -> dict[str, Any]:
+    mine = sorted(filed.get(r["bot_id"], set()), key=lambda i: paths.get(i, "").casefold())
+    return {**r, "folder_id": mine[0] if mine else None, "folder_ids": mine, "folder_path": ", ".join(paths[i] for i in mine if i in paths), "duration": views.duration_label(r.get("duration_s")), "series_size": series_size.get(r["series_id"], 0) if r["series_id"] else 0}
 
 
 @app.get("/recordings")
@@ -862,7 +900,7 @@ def library(request: Request):
     qp = request.query_params
     rows = _visible(request, user)
     fs = _folders(request)
-    filed = fs.assignments()
+    filed = fs.memberships()
     options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
     paths = {o["id"]: o["path"] for o in options}
     series_size: dict[str, int] = {}
@@ -876,7 +914,7 @@ def library(request: Request):
         current = next((o for o in options if str(o["id"]) == selected), None)
         if current is None:
             raise HTTPException(status_code=404, detail="no such folder")
-        shown = [r for r in rows if filed.get(r["bot_id"]) == current["id"]]
+        shown = [r for r in rows if current["id"] in filed.get(r["bot_id"], set())]
         subfolders = [o for o in options if o["parent_id"] == current["id"]]
     else:
         shown = rows
@@ -899,14 +937,15 @@ def watch(bot_id: str, request: Request):
     acc, fs = _access(request), _folders(request)
     rows = _visible(request, user)
     series_id = job["state"].get("series_id") or ""
-    folder = fs.folder_of(bot_id)
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=folder, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    in_folders = fs.folders_of(bot_id)
+    folder = in_folders[0] if in_folders else None
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
     if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
-    nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, folder["id"] if folder else None, rows, fs.assignments())]
+    nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, {f["id"] for f in in_folders}, rows, fs.memberships())]
     return _render(
         request, "watch.html", page="recordings", user=user, health=None, r=detail,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
