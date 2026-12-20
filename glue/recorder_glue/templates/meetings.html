@@ -1,45 +1,55 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
-{% from "_rows.html" import status_badge, actions, upcoming_badge, record_switch, series_tag, series_more %}
+{% from "_rows.html" import upcoming_badge, record_switch, series_tag, series_more %}
+{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
 {% block title %}Meetings{% endblock %}
+{% block width %}max-w-[1600px]{% endblock %}
 {% block body %}
-<div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-  <div><h1 class="text-2xl font-semibold tracking-tight">Meetings</h1><p class="text-sm text-muted-foreground">Every meeting you were part of, upcoming first. {{ total }} in total.</p></div>
+<div class="mb-5 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+  <div><h1 class="text-2xl font-semibold tracking-tight">Meetings</h1><p class="text-sm text-muted-foreground">Recordings you can open, and what the recorder joins next.</p></div>
   <p class="text-xs text-muted-foreground">{{ clock }}</p>
 </div>
-<div class="card">
-  <div class="card-header">
-    <form method="get" action="{{ base }}/meetings" class="grid grid-cols-2 gap-3 lg:grid-cols-12">
-      <div class="relative col-span-2 lg:col-span-5"><span class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground">{{ icon('search') }}</span><input class="input pl-8" type="search" name="q" value="{{ filters.q }}" placeholder="Search title, person or date" aria-label="Search"></div>
-      <select class="select lg:col-span-2" name="status" aria-label="Status">{% for s in statuses %}<option value="{{ s }}" {{ 'selected' if filters.status == s else '' }}>{{ {'all': 'Any status', 'upcoming': 'Upcoming', 'delivered': 'Delivered', 'failed': 'Failed', 'in_progress': 'In progress', 'skipped': 'Skipped'}[s] }}</option>{% endfor %}</select>
-      <select class="select lg:col-span-2" name="days" aria-label="Range">{% for d in ranges %}<option value="{{ d }}" {{ 'selected' if filters.days == d else '' }}>{{ {'7': 'Last and next 7 days', '30': '30 days', '90': '90 days', 'all': 'All time'}[d] }}</option>{% endfor %}</select>
-      <input class="input lg:col-span-2" list="people" name="person" value="{{ filters.person }}" placeholder="Person" aria-label="Person"><datalist id="people">{% for p in people %}<option value="{{ p }}">{% endfor %}</datalist>
-      <div class="flex gap-2 lg:col-span-1"><button class="btn btn-primary btn-sm h-9 w-full" type="submit">Apply</button></div>
-    </form>
-    {% if filters.q or filters.status != 'all' or filters.days != 'all' or filters.person %}<p class="text-xs text-muted-foreground">{{ rows|length }} match. <a class="underline underline-offset-4" href="{{ base }}/meetings">Clear filters</a></p>{% endif %}
-  </div>
-  <div class="card-content px-0 pb-0">
-  {% if rows %}
-  <div class="hidden md:block"><table class="table">
-    <thead><tr><th class="pl-6">When</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Status</th><th class="w-[21rem] pr-6 text-right">Actions</th></tr></thead>
-    <tbody>
-    {% for m in rows %}{% if loop.first or m.kind != loop.previtem.kind %}<tr class="group-row"><td colspan="5" class="pl-6">{{ 'Upcoming' if m.kind == 'upcoming' else 'Recorded' }}</td></tr>{% endif %}<tr class="{{ 'align-top' if m.kind == 'upcoming' else '' }}">
-      <td class="pl-6 whitespace-nowrap text-muted-foreground">{{ m.date_label }}</td>
-      <td>{% if m.kind == 'upcoming' %}<div class="flex flex-wrap items-center gap-2"><span class="font-medium">{% if m.calendar_link %}<a class="hover:underline underline-offset-4" href="{{ m.calendar_link }}" target="_blank" rel="noopener">{{ m.title }}</a>{% else %}{{ m.title }}{% endif %}</span>{{ series_tag(m, icon) }}</div>{% else %}<a class="font-medium hover:underline underline-offset-4" href="{{ base }}/r/{{ m.bot_id }}">{{ m.title }}</a>{% endif %}<div class="text-xs text-muted-foreground lg:hidden">{{ m.attended or m.people }}</div>{% if m.kind == 'upcoming' and m.meeting_url %}<a class="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" href="{{ m.meeting_url }}" target="_blank" rel="noopener">Meet link{{ icon('external', 'h-3 w-3') }}</a>{% endif %}{% if m.kind == 'upcoming' %}{{ series_more(m, base, icon, badge, '90 days') }}{% endif %}</td>
-      <td class="hidden lg:table-cell text-muted-foreground">{{ m.attended or m.people }}</td>
-      <td>{% if m.kind == 'upcoming' %}<div class="flex flex-wrap items-center gap-2">{{ upcoming_badge(m, badge) }}<span class="text-xs text-muted-foreground">{{ m.why }}</span></div>{% else %}<div class="flex flex-col items-start gap-1">{{ status_badge(m, badge) }}{% if m.status == 'failed' %}<span class="max-w-xs text-xs text-muted-foreground">{{ m.error }}</span>{% endif %}</div>{% endif %}</td>
-      <td class="pr-6 whitespace-nowrap"><div class="flex justify-end gap-2">{% if m.kind == 'upcoming' %}{{ record_switch(m, base) }}{% else %}{{ actions(m, base, icon, '/meetings') }}{% endif %}</div></td>
-    </tr>{% endfor %}
-    </tbody>
-  </table></div>
-  <div class="md:hidden divide-y">
-    {% for m in rows %}{% if loop.first or m.kind != loop.previtem.kind %}<div class="bg-muted/60 px-6 py-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{{ 'Upcoming' if m.kind == 'upcoming' else 'Recorded' }}</div>{% endif %}<div class="px-6 py-4">
-      <div class="flex items-start justify-between gap-3"><div class="min-w-0">{% if m.kind == 'upcoming' %}<div class="font-medium">{{ m.title }}</div>{% else %}<a class="font-medium hover:underline underline-offset-4" href="{{ base }}/r/{{ m.bot_id }}">{{ m.title }}</a>{% endif %}<div class="text-xs text-muted-foreground">{{ m.date_label }} · {{ m.attended or m.people }}</div></div>{% if m.kind == 'upcoming' %}{{ upcoming_badge(m, badge) }}{% else %}{{ status_badge(m, badge) }}{% endif %}</div>
-      {% if m.kind == 'upcoming' %}<div class="mt-2 flex items-center justify-between gap-3"><span class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">{{ series_tag(m, icon) }}{{ m.why }}</span>{{ record_switch(m, base) }}</div>{{ series_more(m, base, icon, badge, '90 days') }}
-      {% else %}{% if m.status == 'failed' %}<div class="mt-1 text-xs text-muted-foreground">{{ m.error }}</div>{% endif %}<div class="mt-3 flex flex-wrap gap-2">{{ actions(m, base, icon, '/meetings') }}</div>{% endif %}
-    </div>{% endfor %}
-  </div>
-  {% else %}<p class="px-6 pb-6 text-sm text-muted-foreground">No meetings match. <a class="underline underline-offset-4" href="{{ base }}/meetings">Clear the filters</a> or add recorder@hiredue.com to an invite.</p>{% endif %}
-  </div>
+
+<div class="page-tabs" role="tablist" aria-label="Meetings" data-page-tabs>
+  <a role="tab" id="tab-recorded" href="{{ base }}/meetings{{ '?view=' ~ view if view else '' }}" aria-controls="panel-recorded" aria-selected="{{ 'true' if tab == 'recorded' else 'false' }}" data-tab="recorded">Recorded<span class="count-pill">{{ total }}</span></a>
+  <a role="tab" id="tab-upcoming" href="{{ base }}/meetings?tab=upcoming" aria-controls="panel-upcoming" aria-selected="{{ 'true' if tab == 'upcoming' else 'false' }}" data-tab="upcoming">Upcoming<span class="count-pill">{{ upcoming|length }}</span></a>
 </div>
+
+<section id="panel-recorded" role="tabpanel" aria-labelledby="tab-recorded" {% if tab != 'recorded' %}hidden{% endif %}>
+  <div class="mb-5 flex items-center gap-3">
+    {{ search_box(base, '/meetings', q, '#rec-grid') }}
+    <span class="ml-auto hidden text-sm text-muted-foreground sm:block">{% if q %}{{ cards|length }} of {{ total }}{% else %}{{ total }} recording{{ '' if total == 1 else 's' }}{% endif %}, newest first</span>
+    {{ view_toggle(base, '/meetings', q, view) }}
+  </div>
+  {% if cards %}{{ rec_list(cards, base, view, 'rec-grid') }}
+  {% elif q %}<div class="card empty"><span class="empty-icon">{{ icon('search', 'h-5 w-5') }}</span><p class="font-medium">Nothing matches “{{ q }}”</p><p class="text-sm text-muted-foreground">Search looks at titles, people and dates.</p><a class="btn btn-outline btn-sm mt-4" href="{{ base }}/meetings">Clear search</a></div>
+  {% else %}<div class="card empty"><span class="empty-icon">{{ icon('video', 'h-5 w-5') }}</span><p class="font-medium">No recordings yet</p><p class="max-w-md text-sm text-muted-foreground">Add recorder@hiredue.com to a Google Calendar invite that has a Meet link. After the call, the video, notes and transcript show up here.</p></div>{% endif %}
+</section>
+
+<section id="panel-upcoming" role="tabpanel" aria-labelledby="tab-upcoming" {% if tab != 'upcoming' %}hidden{% endif %}>
+  <div class="card">
+    <div class="card-header"><div class="flex flex-wrap items-start justify-between gap-2"><div><h2 class="card-title">Next 90 days</h2><p class="card-desc mt-1.5">Meetings with recorder@hiredue.com on the invite. A repeating meeting shows once, at its next date. Switch one off to skip it.</p></div><a class="btn btn-outline btn-sm" href="{{ base }}/calendar?all=1">{{ icon('calendar', 'h-3.5 w-3.5') }}Open calendar</a></div></div>
+    <div class="card-content px-0 pb-0">
+    {% if groups %}
+    <div class="hidden md:block"><table class="table">
+      <thead><tr><th class="pl-6">When</th><th>Meeting</th><th class="hidden lg:table-cell">People</th><th>Recording</th><th class="pr-6 text-right">Switch</th></tr></thead>
+      <tbody>
+      {% for m in groups %}<tr class="align-top">
+        <td class="pl-6 whitespace-nowrap"><div class="font-medium">{{ m.when[-5:] }}</div><div class="text-xs text-muted-foreground">{{ m.when[:-7] }}</div></td>
+        <td><div class="flex flex-wrap items-center gap-2"><span class="font-medium">{% if m.calendar_link %}<a class="hover:underline underline-offset-4" href="{{ m.calendar_link }}" target="_blank" rel="noopener">{{ m.title }}</a>{% else %}{{ m.title }}{% endif %}</span>{{ series_tag(m, icon) }}</div><div class="text-xs text-muted-foreground lg:hidden">{{ m.people }}</div>{% if m.meeting_url %}<a class="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground" href="{{ m.meeting_url }}" target="_blank" rel="noopener">Meet link{{ icon('external', 'h-3 w-3') }}</a>{% endif %}{{ series_more(m, base, icon, badge, '90 days') }}</td>
+        <td class="hidden lg:table-cell text-muted-foreground">{{ m.people }}</td>
+        <td><div class="flex flex-wrap items-center gap-2">{{ upcoming_badge(m, badge) }}<span class="text-xs text-muted-foreground">{{ m.why }}</span></div></td>
+        <td class="pr-6 text-right">{{ record_switch(m, base) }}</td>
+      </tr>{% endfor %}
+      </tbody>
+    </table></div>
+    <div class="divide-y md:hidden">
+      {% for m in groups %}<div class="px-6 py-4"><div class="flex items-start justify-between gap-3"><div class="min-w-0"><div class="font-medium">{{ m.title }}</div><div class="text-xs text-muted-foreground">{{ m.when }} · {{ m.people }}</div></div>{{ record_switch(m, base) }}</div><div class="mt-2 flex flex-wrap items-center gap-2">{{ upcoming_badge(m, badge) }}{{ series_tag(m, icon) }}<span class="text-xs text-muted-foreground">{{ m.why }}</span></div>{{ series_more(m, base, icon, badge, '90 days') }}</div>{% endfor %}
+    </div>
+    {% else %}<div class="empty"><span class="empty-icon">{{ icon('calendar', 'h-5 w-5') }}</span><p class="font-medium">Nothing in the next 90 days</p><p class="max-w-md text-sm text-muted-foreground">Add recorder@hiredue.com to a Google Calendar invite with a Meet link, or create a meeting from the calendar.</p><a class="btn btn-outline btn-sm mt-4" href="{{ base }}/calendar#new-meeting">{{ icon('plus', 'h-3.5 w-3.5') }}New meeting</a></div>{% endif %}
+    </div>
+  </div>
+</section>
+
+{{ folder_picker(folders, base, back='/meetings') }}
 {% endblock %}

@@ -225,22 +225,7 @@
     });
   });
 
-  // Library: one Move dialog for every row; the row's menu item fills in which recording and its current folder. Without JavaScript the item opens the recording, whose page has its own Folder control.
-  document.addEventListener("click", function (e) {
-    var item = e.target.closest("[data-move-action]");
-    var dialog = document.getElementById("move-dialog");
-    if (!item || !dialog) return;
-    e.preventDefault();
-    var form = $("[data-move-form]", dialog);
-    form.action = item.dataset.moveAction;
-    form.folder_id.value = item.dataset.moveFolder;
-    $("[data-move-name]", dialog).textContent = item.dataset.moveTitle;
-    var menu = item.closest("details");
-    if (menu) menu.removeAttribute("open");
-    openDialog("move-dialog");
-  });
-
-  // Library: filter the rows on the page as the person types; the form still submits to the server for a full search.
+  // Meetings and Directories: filter the cards on the page as the person types; the form still submits to the server for a full search.
   $$("[data-filter]").forEach(function (input) {
     var scope = $(input.dataset.filter);
     if (!scope) return;
@@ -267,5 +252,304 @@
       var ist = new Date(Date.now() + (330 + new Date().getTimezoneOffset()) * 60000);
       nowLine.style.top = Math.round(((ist.getHours() - Number(nowLine.dataset.first)) * 60 + ist.getMinutes()) * Number(nowLine.dataset.hour) / 60) + "px";
     }, 60000);
+  }
+
+  // Thumbnails that fail to load (not made yet, or the link expired) fall back to the placeholder drawn underneath them.
+  function dropThumb(img) { if (img && img.parentNode) img.parentNode.removeChild(img); }
+  document.addEventListener("error", function (e) { if (e.target.matches && e.target.matches("img[data-thumb]")) dropThumb(e.target); }, true);
+  $$("img[data-thumb]").forEach(function (img) { if (img.complete && img.naturalWidth === 0) dropThumb(img); });
+
+  // Grid or list: one set of cards restyled by CSS. The choice is remembered in the browser and written to the URL so a shared link opens the same way.
+  var root = document.documentElement;
+  function currentView() {
+    var lib = $("[data-lib]");
+    return (lib && lib.dataset.view) || root.getAttribute("data-lib-view") || "grid";
+  }
+  function paintToggles() {
+    var v = currentView();
+    $$("[data-view-toggle] [data-view]").forEach(function (a) { a.setAttribute("aria-pressed", a.dataset.view === v ? "true" : "false"); });
+  }
+  function setView(v) {
+    if (v === "list") root.setAttribute("data-lib-view", "list"); else root.removeAttribute("data-lib-view");
+    $$("[data-lib]").forEach(function (l) { l.removeAttribute("data-view"); });
+    try { localStorage.setItem("lib-view", v); } catch (err) { /* storage blocked */ }
+    var u = new URL(location.href);
+    u.searchParams.set("view", v);
+    history.replaceState(null, "", u.pathname + u.search + u.hash);
+    paintToggles();
+  }
+  if ($("[data-view-toggle]")) {
+    var explicit = new URL(location.href).searchParams.get("view");
+    if (explicit === "grid" || explicit === "list") { try { localStorage.setItem("lib-view", explicit); } catch (err) { /* storage blocked */ } }
+    paintToggles();
+    document.addEventListener("click", function (e) {
+      var a = e.target.closest("[data-view-toggle] [data-view]");
+      if (!a) return;
+      e.preventDefault();
+      setView(a.dataset.view);
+    });
+  }
+
+  // Page tabs (Meetings: Recorded and Upcoming) switch in place; the links still work as plain links.
+  $$("[data-page-tabs]").forEach(function (list) {
+    var tabs = $$("[role=tab]", list);
+    function select(tab, focus) {
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.setAttribute("aria-selected", on ? "true" : "false");
+        t.tabIndex = on ? 0 : -1;
+        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+      });
+      if (focus) tab.focus();
+      var u = new URL(location.href);
+      if (tab.dataset.tab === "upcoming") u.searchParams.set("tab", "upcoming"); else u.searchParams.delete("tab");
+      history.replaceState(null, "", u.pathname + u.search);
+    }
+    tabs.forEach(function (t, i) {
+      t.tabIndex = t.getAttribute("aria-selected") === "true" ? 0 : -1;
+      t.addEventListener("click", function (e) { e.preventDefault(); select(t); });
+      t.addEventListener("keydown", function (e) {
+        if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); select(tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length], true); }
+      });
+    });
+  });
+
+  // Folder picker: a recording can be in several folders. Each tick saves on its own; list pages update the card's folder chips in place, the watch page reloads its breadcrumbs when the picker closes.
+  var picker = $("[data-folder-picker]");
+  if (picker) {
+    var pickerOpener = null, pickerChanged = false;
+    var pickerBase = picker.dataset.base || "";
+    var fpError = $("[data-fp-error]", picker);
+    function pressedIds() { return $$("[data-fp-form]", picker).filter(function (f) { return f.querySelector("button").getAttribute("aria-pressed") === "true"; }).map(function (f) { return f.dataset.folder; }); }
+    function showPressed(ids) {
+      $$("[data-fp-form]", picker).forEach(function (f) { f.querySelector("button").setAttribute("aria-pressed", ids.indexOf(f.dataset.folder) >= 0 ? "true" : "false"); });
+    }
+    function redrawChips(bot) {
+      var card = $('.rec[data-bot="' + bot + '"]');
+      if (!card) return;
+      var chips = $("[data-chips]", card);
+      if (!chips) return;
+      chips.textContent = "";
+      $$("[data-fp-form]", picker).forEach(function (f) {
+        if (f.querySelector("button").getAttribute("aria-pressed") !== "true") return;
+        var a = document.createElement("a");
+        a.className = "chip chip-link";
+        a.href = pickerBase + "/directories/" + f.dataset.folder;
+        a.title = f.dataset.path;
+        var svg = f.querySelectorAll(".fp-row svg")[1];
+        if (svg) { var c = svg.cloneNode(true); c.setAttribute("class", "h-3 w-3"); a.appendChild(c); }
+        a.appendChild(document.createTextNode(f.dataset.name));
+        chips.appendChild(a);
+      });
+    }
+    document.addEventListener("click", function (e) {
+      var item = e.target.closest("[data-folders-for]");
+      if (!item) return;
+      e.preventDefault();
+      pickerOpener = item;
+      picker.dataset.bot = item.dataset.foldersFor;
+      showPressed((item.dataset.folderIds || "").split(",").filter(Boolean));
+      var name = $("[data-fp-name]", picker);
+      if (name) name.textContent = item.dataset.title || "";
+      if (fpError) fpError.classList.add("hidden");
+      var menu = item.closest("details");
+      if (menu) menu.removeAttribute("open");
+      openDialog("folder-picker");
+    });
+    if (picker.hasAttribute("data-reload-on-change")) { var nameEl = $("[data-fp-name]", picker), h1 = $("h1"); if (nameEl && h1) nameEl.textContent = h1.textContent; }
+    document.addEventListener("submit", function (e) {
+      var form = e.target.closest("[data-fp-form]");
+      if (!form || !picker.contains(form)) return;
+      e.preventDefault();
+      var bot = picker.dataset.bot, fid = form.dataset.folder, btn = form.querySelector("button");
+      var on = btn.getAttribute("aria-pressed") === "true";
+      var url = pickerBase + "/data/recordings/" + encodeURIComponent(bot) + "/folders" + (on ? "/" + fid : "");
+      btn.disabled = true;
+      if (fpError) fpError.classList.add("hidden");
+      fetch(url, { method: on ? "DELETE" : "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: on ? undefined : JSON.stringify({ folder_id: Number(fid) }) }).then(function (r) {
+        btn.disabled = false;
+        if (!r.ok) return r.json().catch(function () { return {}; }).then(function (d) { if (fpError) { fpError.textContent = d.detail || "That did not save. Try again."; fpError.classList.remove("hidden"); } });
+        btn.setAttribute("aria-pressed", on ? "false" : "true");
+        pickerChanged = true;
+        var ids = pressedIds();
+        if (pickerOpener) pickerOpener.dataset.folderIds = ids.join(",");
+        redrawChips(bot);
+        var lib = $("[data-lib][data-current-folder]");
+        var card = $('.rec[data-bot="' + bot + '"]');
+        if (lib && card && lib.dataset.currentFolder === fid) card.hidden = on;
+        toast((on ? "Removed from " : "Added to ") + form.dataset.name);
+      }, function () { btn.disabled = false; if (fpError) { fpError.textContent = "Network error. Try again."; fpError.classList.remove("hidden"); } });
+    });
+    picker.addEventListener("close", function () { if (pickerChanged && picker.hasAttribute("data-reload-on-change")) location.reload(); pickerChanged = false; });
+  }
+
+  // New folder from inside a folder starts as its subfolder.
+  document.addEventListener("click", function (e) {
+    var opener = e.target.closest("[data-dialog][data-parent]");
+    var sel = $("[data-new-parent]");
+    if (opener && sel) sel.value = opener.dataset.parent;
+  });
+
+  // Phone folder picker on Directories: jump on change.
+  var jump = $("[data-folder-jump-select]");
+  if (jump) {
+    var go = $("[data-folder-jump-go]");
+    if (go) go.hidden = true;
+    jump.addEventListener("change", function () { location.assign((picker && picker.dataset.base || "") + "/directories" + (jump.value ? "/" + jump.value : "")); });
+  }
+
+  // Directories tree: folders open and close, remembered in the browser; the way down to the open folder always shows. Arrow keys move through the visible folders.
+  var tree = $("[data-tree]");
+  if (tree) {
+    var closed = [];
+    try { closed = JSON.parse(localStorage.getItem("tree-closed") || "[]"); } catch (err) { closed = []; }
+    function setOpen(li, open) {
+      var t = li.querySelector(":scope > .tree-row > button.tree-toggle");
+      if (!t) return;
+      t.setAttribute("aria-expanded", open ? "true" : "false");
+      if (open) li.removeAttribute("data-collapsed"); else li.setAttribute("data-collapsed", "");
+    }
+    function remember() {
+      closed = $$(".tree-item[data-collapsed]", tree).map(function (li) { return li.dataset.folder; });
+      try { localStorage.setItem("tree-closed", JSON.stringify(closed)); } catch (err) { /* storage blocked */ }
+    }
+    $$(".tree-item", tree).forEach(function (li) { if (closed.indexOf(li.dataset.folder) >= 0 && !li.hasAttribute("data-on-path")) setOpen(li, false); });
+    tree.addEventListener("click", function (e) {
+      var t = e.target.closest("button.tree-toggle");
+      if (!t) return;
+      var li = t.closest(".tree-item");
+      setOpen(li, t.getAttribute("aria-expanded") !== "true");
+      remember();
+    });
+    tree.addEventListener("keydown", function (e) {
+      var link = e.target.closest("[data-tree-link]");
+      if (!link) return;
+      var visible = $$("[data-tree-link]", tree).filter(function (a) { return a.offsetParent !== null; });
+      var i = visible.indexOf(link), li = link.closest(".tree-item");
+      var toggle = li.querySelector(":scope > .tree-row > button.tree-toggle");
+      if (e.key === "ArrowDown" && i < visible.length - 1) { e.preventDefault(); visible[i + 1].focus(); }
+      else if (e.key === "ArrowUp" && i > 0) { e.preventDefault(); visible[i - 1].focus(); }
+      else if (e.key === "ArrowRight" && toggle) { e.preventDefault(); if (toggle.getAttribute("aria-expanded") !== "true") { setOpen(li, true); remember(); } else { var child = li.querySelector(".tree-group [data-tree-link]"); if (child) child.focus(); } }
+      else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        if (toggle && toggle.getAttribute("aria-expanded") === "true") { setOpen(li, false); remember(); }
+        else { var parent = li.parentElement.closest(".tree-item"); if (parent) parent.querySelector("[data-tree-link]").focus(); }
+      }
+    });
+  }
+
+  // Filmstrip under the player: the frame being played is outlined and kept in view, unless the person scrolled the strip in the last few seconds.
+  var strip = $("[data-strip]");
+  if (strip && video) {
+    var frames = $$("[data-frame]", strip);
+    var interval = Number(strip.dataset.interval) || 1;
+    var stripTouchedAt = 0, lit = null;
+    ["wheel", "pointerdown", "touchstart"].forEach(function (ev) { strip.addEventListener(ev, function () { stripTouchedAt = Date.now(); }, { passive: true }); });
+    strip.addEventListener("keydown", function (e) {
+      var f = e.target.closest("[data-frame]");
+      if (!f || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
+      var i = frames.indexOf(f) + (e.key === "ArrowRight" ? 1 : -1);
+      if (frames[i]) { e.preventDefault(); frames[i].focus(); }
+    });
+    video.addEventListener("timeupdate", function () {
+      var f = frames[Math.min(frames.length - 1, Math.floor(video.currentTime / interval))] || null;
+      if (f === lit) return;
+      if (lit) { lit.classList.remove("current"); lit.removeAttribute("aria-current"); }
+      lit = f;
+      if (!f) return;
+      f.classList.add("current");
+      f.setAttribute("aria-current", "true");
+      if (Date.now() - stripTouchedAt > 4000) {
+        var left = f.offsetLeft - strip.clientWidth / 2 + f.offsetWidth / 2;
+        strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
+      }
+    });
+  }
+
+  // Calendar: New meeting. The button opens the dialog for today; a click or drag on an empty slot of the week fills in that day, time and length; a click on a day of the month fills in the day.
+  var nm = $("[data-new-meeting-form]");
+  if (nm) {
+    var nmError = $("[data-form-error]", nm);
+    var lengths = [15, 30, 45, 60, 90];
+    var ghost = null;
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+    function openNew(date, minutesFromMidnight, length) {
+      nm.date.value = date;
+      if (minutesFromMidnight != null) nm.time.value = pad(Math.floor(minutesFromMidnight / 60) % 24) + ":" + pad(minutesFromMidnight % 60);
+      if (length) nm.minutes.value = String(lengths.filter(function (l) { return l >= length; })[0] || 90);
+      if (nmError) nmError.classList.add("hidden");
+      openDialog("new-meeting");
+      nm.title.focus();
+    }
+    $("#new-meeting").addEventListener("close", function () { if (ghost) { ghost.remove(); ghost = null; } });
+    var body = $("[data-week-body]");
+    if (body) {
+      var first = Number(body.dataset.first), hour = Number(body.dataset.hour);
+      var drag = null;
+      function slotAt(col, clientY) {
+        var y = Math.max(0, clientY - col.getBoundingClientRect().top);
+        return first * 60 + Math.floor((y / hour) * 4) * 15;
+      }
+      function paintGhost() {
+        var a = Math.min(drag.start, drag.end), b = Math.max(drag.start, drag.end) + 15;
+        ghost.style.top = ((a - first * 60) * hour / 60) + "px";
+        ghost.style.height = Math.max(14, (b - a) * hour / 60 - 2) + "px";
+        ghost.textContent = pad(Math.floor(a / 60)) + ":" + pad(a % 60) + " – " + pad(Math.floor(b / 60) % 24) + ":" + pad(b % 60);
+      }
+      body.addEventListener("pointerdown", function (e) {
+        var col = e.target.closest("[data-slot-day]");
+        if (!col || e.button !== 0 || e.target.closest(".ev, a")) return;
+        e.preventDefault();
+        if (ghost) ghost.remove();
+        var m = slotAt(col, e.clientY);
+        drag = { col: col, start: m, end: m };
+        ghost = document.createElement("div");
+        ghost.className = "slot-ghost";
+        col.appendChild(ghost);
+        paintGhost();
+        col.setPointerCapture(e.pointerId);
+      });
+      body.addEventListener("pointermove", function (e) {
+        if (!drag) return;
+        drag.end = slotAt(drag.col, e.clientY);
+        paintGhost();
+      });
+      body.addEventListener("pointerup", function () {
+        if (!drag) return;
+        var a = Math.min(drag.start, drag.end), b = Math.max(drag.start, drag.end) + 15;
+        var length = b - a > 15 ? b - a : 30;
+        var d = drag.col.dataset.slotDay;
+        drag = null;
+        if (length === 30 && ghost) { ghost.style.height = (30 * hour / 60 - 2) + "px"; ghost.textContent = pad(Math.floor(a / 60)) + ":" + pad(a % 60) + " – " + pad(Math.floor((a + 30) / 60) % 24) + ":" + pad((a + 30) % 60); }
+        openNew(d, a, length);
+      });
+    }
+    document.addEventListener("click", function (e) {
+      var cell = e.target.closest("[data-slot-date]");
+      if (!cell || e.target.closest("a, .ev")) return;
+      openNew(cell.dataset.slotDate, 10 * 60, 30);
+    });
+    nm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      var btn = $("[data-submit]", nm);
+      var fd = new FormData(nm);
+      fd.set("record", nm.record.checked ? "on" : "off");
+      fd.set("start", nm.date.value + "T" + nm.time.value);
+      fd.set("duration", nm.minutes.value);
+      fd.set("guests", nm.attendees.value);
+      btn.disabled = true;
+      function fail(text) { btn.disabled = false; if (nmError) { nmError.textContent = text || "The meeting was not created. Try again."; nmError.classList.remove("hidden"); } }
+      function done(text) {
+        location.assign(nm.dataset.back + "&d=" + encodeURIComponent(nm.date.value) + "&ok=" + encodeURIComponent(text || "Invite sent for " + nm.title.value + ". It shows here once Google Calendar syncs, usually within a minute."));
+      }
+      fetch(nm.action, { method: "POST", body: fd, headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
+        if ((r.headers.get("content-type") || "").indexOf("application/json") >= 0) {
+          return r.json().then(function (d) { if (r.ok) done(); else fail(typeof d.detail === "string" ? d.detail : null); });
+        }
+        // An older server answers with a redirect carrying ?ok= or ?err=; fetch followed it, so read the message off the final URL.
+        var u = new URL(r.url);
+        if (u.searchParams.get("err")) fail(u.searchParams.get("err")); else if (r.ok) done(u.searchParams.get("ok")); else fail(null);
+      }, function () { fail("Network error. Nothing was sent; try again."); });
+    });
   }
 })();

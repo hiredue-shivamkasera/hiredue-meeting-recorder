@@ -1,6 +1,6 @@
 // shadcn/ui zinc theme as Tailwind tokens. Build with tailwind/build.sh; the output is committed at recorder_glue/static/app.css so the server needs no Node.
 module.exports = {
-  content: ["../recorder_glue/templates/**/*.html"],
+  content: ["../recorder_glue/templates/**/*.html", "../recorder_glue/static/*.js"],
   theme: {
     extend: {
       fontFamily: { sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"] },

@@ -352,7 +352,7 @@ def test_watch_page_without_a_video_file_says_so(tmp_path):
     client, worker = seeded(tmp_path)
     worker.jobs.save_state("bot_1", blob_name=None)
     html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
-    assert "No video file for this recording" in html and "<video" not in html and "Copy notes" in html
+    assert "Video not available — transcript only" in html and "<video" not in html and "Copy notes" in html and "/r/bot_1/download" not in html
 
 
 def test_library_lists_only_what_the_viewer_can_open_and_filters_by_folder(tmp_path):

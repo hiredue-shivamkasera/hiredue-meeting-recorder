@@ -81,4 +81,74 @@
     .month-num { @apply inline-flex h-7 w-7 items-center justify-center rounded-full text-sm transition-colors hover:bg-accent; } .month-cell.today .month-num { @apply bg-primary text-primary-foreground; }
     details.series[open] .chev { @apply rotate-90; } details.series .chev { @apply transition-transform; }
     .toast { @apply pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-2 text-sm text-white opacity-0 shadow-md transition-opacity md:bottom-6; } .toast.show { @apply opacity-100; }
+  
+    /* v3: recording cards (one markup, grid or list), Directories tree, folder picker, filmstrip, calendar slot selection. */
+    .page-tabs { @apply mb-6 flex gap-6 border-b; } .page-tabs a { @apply relative -mb-px flex items-center gap-2 border-b-2 border-transparent pb-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .page-tabs a[aria-selected=true] { @apply border-primary text-foreground; }
+    .count-pill { @apply rounded-full bg-muted px-1.5 py-px text-xs font-medium tabular-nums text-muted-foreground; } .page-tabs a[aria-selected=true] .count-pill { @apply bg-primary text-primary-foreground; }
+    .segmented [aria-pressed] { @apply flex h-7 w-8 items-center justify-center px-0 py-0; } .segmented a[aria-pressed=true] { @apply bg-background text-foreground shadow-sm; }
+
+    .lib { @apply grid gap-x-5 gap-y-8; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); }
+    .lib-head { @apply hidden; }
+    .rec { @apply relative flex min-w-0 flex-col gap-3; }
+    .rec-link { @apply block rounded-lg; } .rec-link:focus-visible { outline: 2px solid hsl(240 5.9% 10%); outline-offset: 2px; }
+    .rec-thumb { @apply relative block aspect-video w-full overflow-hidden rounded-lg bg-zinc-100 ring-1 ring-inset ring-zinc-900/5; }
+    .rec-thumb img { @apply absolute inset-0 h-full w-full object-cover; transition: filter .15s ease; } .rec:hover .rec-thumb img { filter: brightness(1.05); }
+    .rec-ph { @apply absolute inset-0 flex flex-col items-center justify-center gap-2 text-zinc-400; background: linear-gradient(135deg, #f4f4f5 0%, #e4e4e7 100%); }
+    .rec-ph-icon { @apply h-7 w-7; stroke-width: 1.5; } .no-video .rec-ph { @apply text-zinc-500; background: repeating-linear-gradient(-45deg, #f4f4f5 0 10px, #efeff1 10px 20px); }
+    .rec-ph-note { @apply text-xs font-medium text-zinc-600; }
+    .rec-flag { @apply absolute left-2 top-2 rounded bg-zinc-900/85 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-white; }
+    .rec-clock { @apply absolute bottom-1.5 right-1.5 rounded bg-black/80 px-1 text-[11px] font-medium leading-4 tabular-nums text-white; }
+    .rec-body { @apply flex min-w-0 items-start gap-1; } .rec-main { @apply min-w-0 flex-1; }
+    .rec-title { @apply line-clamp-2 text-sm font-semibold leading-5; } .rec-title a { @apply rounded-sm hover:underline underline-offset-4; }
+    .rec-meta { @apply mt-1 flex min-w-0 flex-wrap gap-x-1.5 text-sm text-muted-foreground; }
+    .rec-tags { @apply mt-2 flex flex-wrap gap-1; } .rec-tags:empty { @apply hidden; }
+    .rec-folders { @apply hidden; } .rec-col { @apply hidden; }
+    .rec-menu { @apply -mr-2 -mt-1 shrink-0; } .rec-menu .menu-panel { @apply top-full; }
+
+    /* List layout: the same cards as rows inside one bordered panel. Explicit ?view=list wins; otherwise the choice remembered in the browser (html[data-lib-view]). */
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) { @apply block rounded-lg border bg-background shadow-sm; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec ~ .rec { @apply border-t; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head { @apply hidden items-center gap-4 rounded-t-lg border-b bg-muted/40 px-4 py-2 text-xs font-medium text-muted-foreground lg:flex; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head > span:first-child { @apply flex-1 pl-[10.5rem]; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec { @apply flex-row items-center gap-4 px-4 py-3 transition-colors hover:bg-muted/40; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec[hidden] { display: none; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-link { @apply w-28 shrink-0 sm:w-36; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-thumb { @apply rounded-md; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-ph-icon { @apply h-5 w-5; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-ph-note { @apply hidden; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-flag { @apply left-1 top-1 px-1 text-[10px]; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-body { @apply flex-1 items-center gap-4; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-meta { @apply lg:hidden; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-folders { @apply mt-1.5 flex flex-wrap gap-1; } .rec-folders:empty { display: none !important; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-col { @apply lg:block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec-col-people, .lib-head .rec-col:nth-child(4)) { @apply lg:hidden xl:block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .no-video .rec-clock { @apply hidden; }
+    .rec-col { @apply shrink-0 truncate whitespace-nowrap text-sm text-muted-foreground; } .rec-col-date, .lib-head .rec-col:nth-child(2) { @apply w-24; } .rec-col-len, .lib-head .rec-col:nth-child(3) { @apply w-20; } .rec-col-people, .lib-head .rec-col:nth-child(4) { @apply w-44; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-menu { @apply m-0; }
+    .rec[hidden] { display: none; }
+    .lib-head .rec-col { @apply text-xs font-medium; } .rec-folders .chip { @apply gap-1; }
+
+    .dir-side { @apply sticky top-6 max-h-[calc(100vh-3rem)] flex-col rounded-lg border bg-background p-2 shadow-sm; }
+    .dir-side .tree-link { @apply px-2; }
+    .tree-group { @apply relative; }
+    .tree-item[data-collapsed] > .tree-group { display: none; }
+    .tree-row { @apply flex items-center; padding-left: calc(var(--depth, 0) * 0.75rem); } .tree-row .tree-link { @apply min-w-0 flex-1 pl-1 pr-9; }
+    .tree-toggle { @apply flex h-6 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground; } .tree-toggle svg { @apply transition-transform; } .tree-toggle[aria-expanded=true] svg { @apply rotate-90; }
+    .tree-row .tree-edit { @apply right-1; }
+    .crumbs { @apply flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-sm text-muted-foreground; } .crumbs li { @apply flex min-w-0 items-center gap-1; } .crumbs a { @apply truncate rounded-sm hover:text-foreground hover:underline underline-offset-4; } .crumbs [aria-current] { @apply font-medium text-foreground; }
+    .folder-tiles { @apply grid gap-3; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); }
+    .folder-tile { @apply flex items-center gap-3 rounded-lg border bg-background px-3 py-2.5 shadow-sm transition-colors hover:bg-muted/50; } .folder-tile-icon { @apply flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-muted text-zinc-600; }
+
+    .fp-list { @apply -mx-2 max-h-80 overflow-y-auto; }
+    .fp-row { @apply flex w-full items-center gap-2.5 rounded-md py-2 pr-2 text-left text-sm transition-colors hover:bg-accent disabled:opacity-60; padding-left: calc(0.5rem + var(--depth, 0) * 1.25rem); }
+    .fp-box { @apply flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-zinc-300 bg-background text-transparent shadow-sm transition-colors; } .fp-row[aria-pressed=true] .fp-box { @apply border-primary bg-primary text-primary-foreground; }
+
+    .filmstrip { @apply mt-3 overflow-x-auto rounded-lg border bg-background p-2 shadow-sm; scrollbar-width: thin; }
+    .filmstrip-track { @apply flex gap-1.5; }
+    .frame { @apply relative block shrink-0 overflow-hidden rounded-md bg-zinc-200 ring-1 ring-inset ring-zinc-900/10 transition-shadow; width: var(--tile-w); height: var(--tile-h); background-image: var(--strip); background-size: var(--sheet-w) var(--sheet-h); background-repeat: no-repeat; }
+    .frame:hover { @apply ring-2 ring-zinc-400; } .frame.current { @apply ring-2 ring-zinc-900; }
+    .frame-time { @apply absolute bottom-1 left-1 rounded bg-black/75 px-1 text-[10px] font-medium leading-4 tabular-nums text-white; }
+
+    .next-thumb { @apply overflow-hidden; } .next-thumb img { @apply absolute inset-0 h-full w-full object-cover; } .next-flag { @apply absolute bottom-1 left-1 rounded bg-black/80 px-1 text-[10px] font-medium leading-4 text-white; }
+
+    .week-col { cursor: cell; } .week-col .ev { cursor: pointer; }
+    .slot-ghost { @apply pointer-events-none absolute inset-x-1 z-[3] rounded-md border-2 border-zinc-900 bg-zinc-900/10 px-2 py-1 text-xs font-medium text-zinc-900; }
+    .month-cell { cursor: cell; } .month-cell a { cursor: pointer; }
   }

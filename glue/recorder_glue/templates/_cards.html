@@ -1,0 +1,86 @@
+{% from "_icons.html" import icon, badge %}
+{# Recording cards shared by Meetings and Directories. The same markup draws the grid and the list: the container's data-view (or the html element's data-lib-view, set from the person's last choice) switches the layout in CSS, so flipping views needs no second copy of the page. #}
+
+{% macro thumb(c, base, small=false) -%}
+<span class="rec-thumb{{ ' no-video' if not c.has_video else '' }}">
+  <span class="rec-ph" aria-hidden="true">{{ icon('video-off' if not c.has_video else 'film', 'rec-ph-icon') }}{% if not c.has_video %}<span class="rec-ph-note">Video not available</span>{% endif %}</span>
+  {% if c.thumb_url and c.has_video %}<img src="{{ base }}{{ c.thumb_url }}" alt="" loading="lazy" decoding="async" data-thumb>{% endif %}
+  {% if not c.has_video %}<span class="rec-flag">Transcript only</span>{% endif %}
+  {% if c.clock %}<span class="rec-clock">{{ c.clock }}</span>{% endif %}
+</span>
+{%- endmacro %}
+
+{% macro rec_menu(c, base) -%}
+<details class="menu rec-menu">
+  <summary class="btn btn-ghost btn-icon h-8 w-8 text-muted-foreground hover:text-foreground" aria-label="More for {{ c.title }}" title="More">{{ icon('more-vertical', 'h-4 w-4') }}</summary>
+  <div class="menu-panel w-60">
+    <a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}">{{ icon('play', 'h-4 w-4') }}{{ 'Open' if c.has_video else 'Open notes and transcript' }}</a>
+    {% if c.has_video %}<a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}/download">{{ icon('download', 'h-4 w-4') }}Download MP4</a>{% endif %}
+    <a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}#folder-picker" data-folders-for="{{ c.bot_id }}" data-folder-ids="{{ c.folder_ids|join(',') }}" data-title="{{ c.title }}">{{ icon('folder-input', 'h-4 w-4') }}Add to folder…</a>
+    {% if c.video or c.doc %}<div class="menu-sep"></div>{% endif %}
+    {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener">{{ icon('youtube', 'h-4 w-4') }}Open on YouTube</a>{% endif %}
+    {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc</a>{% endif %}
+  </div>
+</details>
+{%- endmacro %}
+
+{% macro rec_card(c, base) -%}
+<article class="rec" data-row data-bot="{{ c.bot_id }}" data-search="{{ (c.title ~ ' ' ~ c.attended ~ ' ' ~ c.people ~ ' ' ~ c.date ~ ' ' ~ c.date_label ~ ' ' ~ (c.folders|map(attribute='path')|join(' ')))|lower }}">
+  <a class="rec-link" href="{{ base }}/r/{{ c.bot_id }}" tabindex="-1" aria-hidden="true">{{ thumb(c, base) }}</a>
+  <div class="rec-body">
+    <div class="rec-main">
+      <h3 class="rec-title"><a href="{{ base }}/r/{{ c.bot_id }}">{{ c.title }}</a></h3>
+      <p class="rec-meta"><span>{{ c.date_short }}</span>{% if c.who.shown %}<span aria-hidden="true">·</span><span title="{{ c.who.all }}">{{ c.who.shown }}{% if c.who.more %} +{{ c.who.more }}{% endif %}</span>{% endif %}</p>
+      <div class="rec-tags">{% if c.series_size > 1 %}<span class="tag" title="{{ c.series_size }} recordings of this repeating meeting">{{ icon('repeat', 'h-3 w-3') }}Series · {{ c.series_size }}</span>{% endif %}{% if c.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% elif c.status not in ('done', '') %}{{ badge('Processing', 'info') }}{% endif %}</div>
+      <div class="rec-folders" data-chips>{% for f in c.folders %}<a class="chip chip-link" href="{{ base }}/directories/{{ f.id }}" title="{{ f.path }}">{{ icon('folder', 'h-3 w-3') }}{{ f.name }}</a>{% endfor %}</div>
+    </div>
+    <span class="rec-col rec-col-date">{{ c.date_short }}</span>
+    <span class="rec-col rec-col-len">{{ c.duration or '—' }}</span>
+    <span class="rec-col rec-col-people" title="{{ c.who.all }}">{% if c.who.shown %}{{ c.who.shown }}{% if c.who.more %} <span class="text-muted-foreground">+{{ c.who.more }}</span>{% endif %}{% else %}<span class="text-muted-foreground">Nobody listed</span>{% endif %}</span>
+    {{ rec_menu(c, base) }}
+  </div>
+</article>
+{%- endmacro %}
+
+{% macro rec_list(cards, base, view, list_id='rec-list', current_folder='') -%}
+<div class="lib" id="{{ list_id }}" data-lib{% if view %} data-view="{{ view }}"{% endif %}{% if current_folder %} data-current-folder="{{ current_folder }}"{% endif %}>
+  <div class="lib-head" aria-hidden="true"><span>Recording</span><span class="rec-col">Date</span><span class="rec-col">Length</span><span class="rec-col">People</span><span class="w-8"></span></div>
+  {% for c in cards %}{{ rec_card(c, base) }}{% endfor %}
+</div>
+<p class="hidden px-6 py-10 text-center text-sm text-muted-foreground" data-filter-empty>No recordings here match that search.</p>
+{%- endmacro %}
+
+{% macro view_toggle(base, path, q, view) -%}
+<div class="segmented shrink-0" role="group" aria-label="Layout" data-view-toggle>
+  <a href="{{ base }}{{ path }}?view=grid{{ '&q=' ~ q|urlencode if q else '' }}" data-view="grid" aria-pressed="{{ 'false' if view == 'list' else 'true' }}" title="Grid" aria-label="Grid">{{ icon('grid', 'h-4 w-4') }}</a>
+  <a href="{{ base }}{{ path }}?view=list{{ '&q=' ~ q|urlencode if q else '' }}" data-view="list" aria-pressed="{{ 'true' if view == 'list' else 'false' }}" title="List" aria-label="List">{{ icon('list', 'h-4 w-4') }}</a>
+</div>
+{%- endmacro %}
+
+{% macro search_box(base, path, q, target, label='Search by title, person or date') -%}
+<form method="get" action="{{ base }}{{ path }}" class="relative min-w-0 flex-1 sm:max-w-sm" role="search">
+  <span class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground">{{ icon('search') }}</span>
+  <input class="input bg-background pl-8" type="search" name="q" value="{{ q }}" placeholder="{{ label }}" aria-label="{{ label }}" data-filter="{{ target }}" autocomplete="off">
+</form>
+{%- endmacro %}
+
+{# One picker per page. On list pages the script points it at the recording whose menu opened it; on the watch page it is already that recording's. Each row is a small form, so ticking works without JavaScript too (the page reloads). #}
+{% macro folder_picker(folders, base, bot_id='', checked=(), back='/') -%}
+<dialog id="folder-picker" class="dialog" aria-labelledby="fp-title" data-folder-picker data-bot="{{ bot_id }}" data-base="{{ base }}"{% if bot_id %} data-reload-on-change{% endif %}>
+  <div class="space-y-4">
+    <div class="flex items-start justify-between gap-4"><div class="min-w-0"><h2 id="fp-title" class="text-lg font-semibold">Folders</h2><p class="mt-1 truncate text-sm text-muted-foreground" data-fp-name></p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <p class="text-sm text-muted-foreground">A recording can sit in several folders. Each tick saves straight away.</p>
+    {% if folders %}<ul class="fp-list" data-fp-list>
+      {% for o in folders %}{% set on = o.id in checked %}<li style="--depth: {{ o.depth }}">
+        <form method="post" action="{{ base }}/data/recordings/{{ bot_id or '_' }}/folders{{ ('/' ~ o.id ~ '/remove') if on else '' }}" data-fp-form data-folder="{{ o.id }}" data-name="{{ o.name }}" data-path="{{ o.path }}">
+          <input type="hidden" name="folder_id" value="{{ o.id }}"><input type="hidden" name="back" value="{{ back }}">
+          <button type="submit" class="fp-row" aria-pressed="{{ 'true' if on else 'false' }}"><span class="fp-box" aria-hidden="true">{{ icon('tick', 'h-3 w-3') }}</span>{{ icon('folder', 'h-4 w-4 shrink-0 text-muted-foreground') }}<span class="truncate">{{ o.name }}</span></button>
+        </form>
+      </li>{% endfor %}
+    </ul>
+    {% else %}<div class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">No folders yet. <a class="font-medium text-foreground underline underline-offset-4" href="{{ base }}/directories#new-folder">Make the first one</a>.</div>{% endif %}
+    <p class="hidden text-xs text-red-700" role="alert" data-fp-error></p>
+    <div class="flex items-center justify-between gap-2 border-t pt-4"><a class="btn btn-ghost btn-sm" href="{{ base }}/directories#new-folder">{{ icon('folder-plus', 'h-3.5 w-3.5') }}New folder</a><a class="btn btn-primary btn-sm" href="#" data-close>Done</a></div>
+  </div>
+</dialog>
+{%- endmacro %}

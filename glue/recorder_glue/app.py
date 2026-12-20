@@ -417,22 +417,37 @@ def status(request: Request):
     return summary
 
 
+VIEWS = ("grid", "list")
+
+
+def _view_choice(request: Request) -> str:
+    """'grid' or 'list' when the URL asks for one; '' lets the page use the person's last choice (kept in the browser) or the grid."""
+    v = request.query_params.get("view", "")
+    return v if v in VIEWS else ""
+
+
+def _matches(r: dict[str, Any], q: str) -> bool:
+    return q.lower() in " ".join((r["title"], r["attended"], r["people"], r["date"], r["date_label"])).lower()
+
+
 @app.get("/meetings")
 def meetings(request: Request):
+    """Two tabs: Recorded (a grid of thumbnails, or a list) and Upcoming (the next 90 days, a repeating meeting folded into one row). ?tab=upcoming, ?view=grid|list, ?q= searches the recorded ones."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
     now = datetime.now(timezone.utc)
     qp = request.query_params
-    filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
+    tab = "upcoming" if qp.get("tab") == "upcoming" else "recorded"
+    q = qp.get("q", "").strip()
+    rows, states = _visible_and_states(request, user)
+    cards = _cards(request, [r for r in rows if not q or _matches(r, q)], rows, states)
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
-    recorded = dashboard.recorded_meetings(worker.jobs.listing(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
-    rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
-    people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
-    # Fold a repeating meeting's later occurrences into its next one; recorded rows stay one per call because each has its own notes.
-    rows = dashboard.group_series([r for r in rows if r["kind"] == "upcoming"]) + [r for r in rows if r["kind"] == "recorded"]
-    return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
+    return _render(
+        request, "meetings.html", page="meetings", user=user, health=_health(request), tab=tab, view=_view_choice(request), q=q,
+        cards=cards, total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=_folder_options(request, rows), clock=_clock(now),
+    )
 
 
 @app.get("/")
@@ -605,13 +620,38 @@ def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
     return job
 
 
-def _visible(request: Request, user: str) -> list[dict[str, Any]]:
-    """recorded_meetings rows for every recording the person can open."""
+def _visible_and_states(request: Request, user: str) -> tuple[list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """recorded_meetings rows for every recording the person can open, plus each job's light state (no transcript) by bot id for the pictures on cards. Every page that lists recordings goes through here, so the access rule lives in one place."""
     s: Settings = request.app.state.settings
     jobs = request.app.state.worker.jobs
-    rows = dashboard.recorded_meetings(jobs.listing(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
+    listing = jobs.listing(5000)
+    rows = dashboard.recorded_meetings(listing, user, s.admin_emails, s.email_domain, jobs.all_viewers())
     # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
-    return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    rows = sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+    seen = {r["bot_id"] for r in rows}
+    return rows, {j["bot_id"]: j.get("state") or {} for j in listing if j["bot_id"] in seen}
+
+
+def _visible(request: Request, user: str) -> list[dict[str, Any]]:
+    """recorded_meetings rows for every recording the person can open."""
+    return _visible_and_states(request, user)[0]
+
+
+def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every folder, flattened for pickers, with counts of what this viewer can open."""
+    return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
+
+
+def _cards(request: Request, shown: list[dict[str, Any]], rows: list[dict[str, Any]], states: dict[str, dict[str, Any]], options: list[dict[str, Any]] | None = None, memberships: dict[str, set[int]] | None = None) -> list[dict[str, Any]]:
+    """shown (a subset of rows) dressed for the grid and list views; rows is everything the viewer can open, used to size each repeating series."""
+    options = options if options is not None else _folder_options(request, rows)
+    memberships = memberships if memberships is not None else views.memberships_from(_folders(request))
+    year = str(datetime.now(dashboard.IST).year)
+    series_size: dict[str, int] = {}
+    for r in rows:
+        if r["series_id"]:
+            series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
+    return [views.card(r, states.get(r["bot_id"], {}), memberships.get(r["bot_id"]), options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0) for r in shown]
 
 
 async def _payload(request: Request) -> dict[str, Any]:
@@ -851,67 +891,78 @@ def _clock(now: datetime) -> str:
     return now.astimezone(dashboard.IST).strftime("%H:%M IST")
 
 
-def _library_row(r: dict[str, Any], filed: dict[str, int], paths: dict[int, str], series_size: dict[str, int]) -> dict[str, Any]:
-    return {**r, "folder_id": filed.get(r["bot_id"]), "folder_path": paths.get(filed.get(r["bot_id"]), ""), "duration": views.duration_label(r.get("duration_s")), "series_size": series_size.get(r["series_id"], 0) if r["series_id"] else 0}
-
-
 @app.get("/recordings")
-def library(request: Request):
-    """Folder tree on the left, the recordings the person can open on the right. ?folder= is a folder id or 'unfiled'; ?q= searches title, people and date."""
+def recordings_moved(request: Request):
+    """The library is now Directories; old links and bookmarks keep working, query and message included."""
+    from urllib.parse import urlencode
+
+    s: Settings = request.app.state.settings
+    params = [(k, v) for k, v in request.query_params.multi_items() if k != "folder"]
+    folder = request.query_params.get("folder", "")
+    path = "/directories" + (f"/{quote(folder, safe='')}" if folder else "")
+    return RedirectResponse(f"{s.public_base_url}{path}" + (f"?{urlencode(params)}" if params else ""), status_code=301)
+
+
+@app.get("/directories")
+@app.get("/directories/{key}")
+def directories(request: Request, key: str = ""):
+    """Folder tree on the left; on the right the open folder's subfolders, then its recordings as cards. key is a folder id or 'unfiled'; none means every recording. ?q= searches title, people and date; ?view=grid|list."""
     user = _user(request)
-    qp = request.query_params
-    rows = _visible(request, user)
-    fs = _folders(request)
-    filed = fs.assignments()
-    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
-    paths = {o["id"]: o["path"] for o in options}
-    series_size: dict[str, int] = {}
-    for r in rows:
-        if r["series_id"]:
-            series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
-    selected, current, subfolders = qp.get("folder", ""), None, []
-    if selected == "unfiled":
+    q = request.query_params.get("q", "").strip()
+    if not key and request.query_params.get("folder"):
+        return recordings_moved(request)  # the phone's folder picker submits ?folder= when JavaScript is off
+    rows, states = _visible_and_states(request, user)
+    visible = {r["bot_id"] for r in rows}
+    options = _folder_options(request, rows)
+    memberships = views.memberships_from(_folders(request))
+    filed = {b for b, ids in memberships.items() if ids}
+    counts = views.deep_counts(options, memberships, visible)
+    current, subfolders = None, []
+    if key == "unfiled":
         shown = [r for r in rows if r["bot_id"] not in filed]
-    elif selected:
-        current = next((o for o in options if str(o["id"]) == selected), None)
+    elif key:
+        current = next((o for o in options if str(o["id"]) == key), None)
         if current is None:
             raise HTTPException(status_code=404, detail="no such folder")
-        shown = [r for r in rows if filed.get(r["bot_id"]) == current["id"]]
-        subfolders = [o for o in options if o["parent_id"] == current["id"]]
+        shown = [r for r in rows if current["id"] in memberships.get(r["bot_id"], set())]
+        subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] == current["id"]]
     else:
         shown = rows
-    q = qp.get("q", "").strip()
+        subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
     if q:
-        shown = [r for r in shown if q.lower() in " ".join((r["title"], r["attended"], r["people"], r["date"], r["date_label"])).lower()]
+        shown = [r for r in shown if _matches(r, q)]
     return _render(
-        request, "library.html", page="recordings", user=user, health=None,
-        rows=[_library_row(r, filed, paths, series_size) for r in shown], folders=options, current=current, selected=selected, subfolders=subfolders,
-        trail=views.folder_trail(options, current["id"]) if current else [], q=q, total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed),
-        clock=_clock(datetime.now(timezone.utc)), clock_year=str(datetime.now(dashboard.IST).year),
+        request, "directories.html", page="directories", user=user, health=None, key=key, q=q, view=_view_choice(request),
+        cards=_cards(request, shown, rows, states, options, memberships), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
+        current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
+        total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
     )
 
 
 @app.get("/r/{bot_id}")
 def watch(bot_id: str, request: Request):
-    """The watch page: player, actions, notes and transcript, and what to watch next."""
+    """The watch page: player and filmstrip, the folders it is in, actions, notes and transcript, and what to watch next."""
     user = _user(request)
     job = _viewable(request, user, bot_id)
-    acc, fs = _access(request), _folders(request)
-    rows = _visible(request, user)
+    acc = _access(request)
+    rows, states = _visible_and_states(request, user)
     series_id = job["state"].get("series_id") or ""
-    folder = fs.folder_of(bot_id)
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=folder, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
-    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
+    options = _folder_options(request, rows)
+    memberships = views.memberships_from(_folders(request))
+    mine = memberships.get(bot_id, set())
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=None, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    look = views.media(job["state"], bot_id)
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
     if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
-    nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, folder["id"] if folder else None, rows, fs.assignments())]
+    nxt = [{**r, **views.media(states.get(r["bot_id"], {}), r["bot_id"]), "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, memberships)]
     return _render(
-        request, "watch.html", page="recordings", user=user, health=None, r=detail,
+        request, "watch.html", page="directories", user=user, health=None, r=detail, look=look,
+        strip=views.filmstrip(look["strip"], f"/r/{bot_id}/strip.jpg", detail["duration_s"]) if look["has_video"] else None,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
-        up_next=nxt, folders=options, trail=views.folder_trail(options, folder["id"] if folder else None),
+        up_next=nxt, folders=options, in_folders=mine, crumbs=views.folder_paths(options, mine),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
     )
 
@@ -925,7 +976,7 @@ def _calendar_events(request: Request) -> list[dict[str, Any]]:
     s: Settings = request.app.state.settings
     worker = request.app.state.worker
     cached = getattr(worker, "events_cache", None)  # on the worker, so a new worker (a restart, or a test) starts empty
-    if cached and time.monotonic() - cached[0] < EVENTS_TTL_S:
+    if cached and time.monotonic() - cached[0] < EVENTS_TTL_S and request.query_params.get("fresh") != "1":  # fresh=1 comes back from New meeting, which just added an event
         return cached[1]
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     worker.events_cache = (time.monotonic(), events)
@@ -979,7 +1030,7 @@ def calendar_page(request: Request):
         week=views.week_grid(items, start, now.astimezone(dashboard.IST)) if view == "week" else None,
         month=views.month_grid(items, anchor, today) if view == "month" else None,
         agenda=agenda, counts={k: sum(1 for i in items if i["kind"] == k) for k in ("recorded", "scheduled", "missed")},
-        clock=_clock(now),
+        clock=_clock(now), new_date=(today if start <= today < end else start if view == "week" else anchor.replace(day=1)).isoformat(),
     )
 
 
