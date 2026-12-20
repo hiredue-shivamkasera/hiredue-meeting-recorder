@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .access import can_manage_recording, can_see, can_view_recording
@@ -112,6 +112,68 @@ def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str
             "why": why,
         })
     return sorted(out, key=lambda m: m["start_sort"])
+
+
+def _cadence(starts: list[datetime]) -> str:
+    """Names the repeat from the gap between the first two occurrences, because Google puts the RRULE only on the series, not on the occurrences Attendee syncs."""
+    if len(starts) < 2:
+        return "repeats"
+    days = round((starts[1] - starts[0]).total_seconds() / 86400)
+    return {1: "daily", 7: "weekly", 14: "every 2 weeks"}.get(days, "monthly" if 28 <= days <= 31 else "repeats")
+
+
+def group_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Upcoming rows (sorted by start) with each recurring series folded into its next occurrence. That row gains 'more' (later occurrences in the list), 'occurrences' (those rows) and 'cadence'; one-off meetings get more=0."""
+    out: list[dict[str, Any]] = []
+    heads: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        sid = r.get("series_id") or ""
+        if sid and sid in heads:
+            heads[sid]["occurrences"].append(r)
+            heads[sid]["more"] += 1
+            continue
+        head = {**r, "more": 0, "occurrences": [], "cadence": ""}
+        if sid:
+            heads[sid] = head
+        out.append(head)
+    for head in heads.values():
+        head["cadence"] = _cadence([datetime.fromisoformat(x["start_sort"]) for x in [head, *head["occurrences"]]])
+    return out
+
+
+def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
+    """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording."""
+    items: list[dict[str, Any]] = []
+    recorded_events: set[str] = set()
+    for j in jobs:
+        st = j.get("state") or {}
+        meta = st.get("meta") or {}
+        if not st.get("attended") or st.get("skipped"):
+            continue
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
+            continue
+        if meta.get("event_id"):
+            recorded_events.add(meta["event_id"])
+        # Jobs from before v2 have no start_time; the job row's created_at is when processing began, right after the call ended.
+        t0 = _ist(meta.get("start_time") or j.get("created_at"))
+        if t0 is None or not (start <= t0.date() < end):
+            continue
+        items.append({"kind": "recorded", "title": meta.get("title") or j["bot_id"], "start": t0.isoformat(), "end": (t0 + timedelta(seconds=st.get("duration_s") or 1800)).isoformat(), "duration_known": bool(st.get("duration_s")), "bot_id": j["bot_id"], "url": f"/r/{j['bot_id']}", "series_id": st.get("series_id") or "", "why": ""})
+    if include_scheduled:
+        for ev in events:
+            t0, t1 = _ist(ev.get("start_time")), _ist(ev.get("end_time"))
+            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or not (start <= t0.date() < end):
+                continue
+            people = event_people(ev, recorder_email)["people"]
+            if not can_see(user, [p["email"] for p in people], admins):
+                continue
+            invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or []) or (((ev.get("raw") or {}).get("organizer") or {}).get("email", "").lower() == recorder_email)
+            if not invited:
+                continue
+            t1 = t1 or t0 + timedelta(minutes=30)
+            over = t1 <= now.astimezone(IST)
+            items.append({"kind": "missed" if over else "scheduled", "title": ev.get("name") or "(untitled)", "start": t0.isoformat(), "end": t1.isoformat(), "duration_known": True, "bot_id": "", "url": "", "event_id": ev.get("id") or "", "meeting_url": ev.get("meeting_url") or "", "series_id": (ev.get("raw") or {}).get("recurringEventId") or "", "why": "no recording" if over else ""})
+    return sorted(items, key=lambda i: i["start"])
 
 
 def relative(iso: str | None, now: datetime) -> str:
