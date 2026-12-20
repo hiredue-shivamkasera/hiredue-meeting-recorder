@@ -5,7 +5,7 @@
 {% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
 {% macro kind_word(k) -%}{{ {'recorded': 'Recorded', 'scheduled': 'Scheduled', 'missed': 'Missed'}[k] }}{%- endmacro %}
 {% macro event_block(b, cls, style='') -%}
-{%- set inner -%}<span class="ev-title">{{ b.title }}</span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}{% if b.kind != 'recorded' and 'ev-chip' not in cls %} · {{ kind_word(b.kind) }}{% endif %}</span>{%- endset -%}
+{%- set inner -%}<span class="ev-line">{% if b.kind != 'recorded' %}<span class="ev-kind">{{ kind_word(b.kind) }}</span>{% endif %}<span class="ev-title">{{ b.title }}</span></span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}</span>{%- endset -%}
 {%- if b.url %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ base }}{{ b.url }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}{% if b.end_time %} to {{ b.end_time }}{% endif %}. Open the recording.">{{ inner }}</a>
 {%- elif b.meeting_url and b.kind == 'scheduled' %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ b.meeting_url }}" target="_blank" rel="noopener" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. Scheduled; opens the Meet link.">{{ inner }}</a>
 {%- else %}<div class="ev ev-{{ b.kind }} {{ cls }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. {{ kind_word(b.kind) }}{% if b.kind == 'missed' %}: the call ended with no recording{% endif %}.">{{ inner }}</div>{% endif -%}
@@ -66,7 +66,7 @@
     {% for day in agenda %}<div class="border-b last:border-0">
       <div class="flex items-center gap-2 bg-muted/60 px-4 py-2 text-xs font-medium text-muted-foreground">{{ day.label }}{% if day.today %}<span class="rounded-md bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">Today</span>{% endif %}</div>
       <ul class="divide-y">{% for b in day.blocks %}<li>{% if b.url %}<a class="flex items-center gap-3 px-4 py-3 hover:bg-muted/50" href="{{ base }}{{ b.url }}">{% else %}<div class="flex items-center gap-3 px-4 py-3">{% endif %}
-        <span class="legend ev-{{ b.kind }} h-8 w-1.5"></span>
+        <span class="bar bar-{{ b.kind }}" aria-hidden="true"></span>
         <span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium">{{ b.title }}</span><span class="block text-xs text-muted-foreground">{{ b.time }} – {{ b.end_time }}</span></span>
         {% if b.kind == 'recorded' %}{{ icon('chevron-right', 'h-4 w-4 text-muted-foreground') }}{% elif b.kind == 'missed' %}{{ badge('Missed', 'warning') }}{% else %}{{ badge('Scheduled', 'outline') }}{% endif %}
       {% if b.url %}</a>{% else %}</div>{% endif %}</li>{% endfor %}</ul>

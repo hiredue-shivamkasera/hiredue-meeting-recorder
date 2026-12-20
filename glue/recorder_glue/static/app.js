@@ -70,12 +70,32 @@
     label.textContent = ok ? "Copied" : "Copy failed";
     setTimeout(function () { label.textContent = was; }, 1800);
   }
+  // The Clipboard API needs a secure context and permission; the old execCommand route still works in most browsers when it is refused.
+  function copyText(text) {
+    function legacy() {
+      var area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      var ok = false;
+      try { ok = document.execCommand("copy"); } catch (err) { ok = false; }
+      area.remove();
+      return ok ? Promise.resolve() : Promise.reject(new Error("copy refused"));
+    }
+    try {
+      if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).catch(legacy);
+    } catch (err) { /* fall through */ }
+    return legacy();
+  }
   document.addEventListener("click", function (e) {
     var btn = e.target.closest("[data-copy-from], [data-copy-text]");
     if (!btn) return;
     var text = btn.dataset.copyText;
     if (text === undefined) text = JSON.parse(document.getElementById(btn.dataset.copyFrom).textContent);
-    navigator.clipboard.writeText(text).then(function () { copied(btn, true); }, function () { copied(btn, false); toast("The browser refused to copy. Select the text and copy it by hand."); });
+    copyText(text).then(function () { copied(btn, true); }, function () { copied(btn, false); toast("The browser refused to copy. Select the text and copy it by hand."); });
   });
 
   // Tabs. Without JavaScript both panels show, one under the other.

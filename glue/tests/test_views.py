@@ -74,6 +74,11 @@ def test_week_grid_places_blocks_and_splits_overlaps_into_lanes():
     assert g["now_top"] == int(3.5 * 48) and g["now_col"] == 1
 
 
+def test_week_grid_reaches_the_current_hour_late_at_night():
+    g = views.week_grid([], date(2026, 12, 14), now=datetime(2026, 12, 20, 22, 40, tzinfo=IST), hour_px=48)
+    assert g["hours"][-1] == 22 and g["now_top"] == (22 - 8) * 48 + 32 and g["now_col"] == 6
+
+
 def test_week_grid_grows_to_fit_an_early_meeting():
     g = views.week_grid([block(datetime(2026, 12, 14, 6, 30, tzinfo=IST), 30)], date(2026, 12, 14), now=datetime(2026, 1, 1, tzinfo=IST))
     assert g["hours"][0] == 6 and g["now_top"] is None

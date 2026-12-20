@@ -165,7 +165,7 @@ def job(bot, title, start, minutes, people, attended, series="", status="done", 
 
 everyone = ["shivam", "sanglap", "trisha", "rishabh"]
 for i, d in enumerate((-14, -7, 0)):
-    job(f"prod{i}", "Weekly product sync", at(d, 11, 30), 52 - i * 3, ["shivam", "sanglap", "trisha"], ["shivam", "trisha", "sanglap", "rishabh"] if i == 2 else ["shivam", "trisha", "sanglap"], series="s_prod", notes=PROD_NOTES if i == 2 else None, transcript=PROD_TRANSCRIPT if i == 2 else None)
+    job(f"prod{i}", "Weekly product sync", at(d, 11, 30), 52 - i * 3, ["shivam", "sanglap", "trisha"], ["shivam", "trisha", "sanglap", "rishabh"] if i == 2 else ["shivam", "trisha", "sanglap"], series="s_prod", notes=PROD_NOTES if i == 2 else None, transcript=PROD_TRANSCRIPT if i == 2 else None, video_shift_s=38.0)
 for d in range(0, 5):
     if TODAY >= (MONDAY + timedelta(days=d)):
         job(f"gtm{d}", "GTM standup", at(d, 10), 14 + d, ["sanglap", "shivam", "rishabh"], ["sanglap", "shivam", "rishabh"], series="s_gtm")
@@ -202,7 +202,7 @@ health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, N
 
 OUT = ".impeccable/review"
 os.makedirs(OUT, exist_ok=True)
-for name in ("app.css", "app.js"):
+for name in ("app.css", "app.js", "boot.js"):
     shutil.copy(f"glue/recorder_glue/static/{name}", f"{OUT}/{name}")
 # The real player streams from Blob behind Cloudflare Access; the preview shows a still frame shaped like Meet's speaker view instead.
 with open(f"{OUT}/poster.svg", "w") as f:

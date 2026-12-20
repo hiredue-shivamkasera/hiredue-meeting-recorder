@@ -168,6 +168,8 @@ def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px:
     """Seven day columns from monday with each block's pixel 'top' and 'height' on an hour grid. The grid spans 08:00 to 20:00 and grows to fit earlier or later blocks. 'now_top' is set when today is in the week."""
     days = [monday + timedelta(days=i) for i in range(7)]
     first, last = 8, 20
+    if now.date() in days:
+        first, last = min(first, now.hour), max(last, now.hour + 1)  # the now-line must land on the grid, late at night too
     for it in items:
         s, e = _parse(it["start"]), _parse(it["end"])
         first = min(first, s.hour)
@@ -185,7 +187,7 @@ def week_grid(items: list[dict[str, Any]], monday: date, now: datetime, hour_px:
             blocks.append({**it, "top": round(minutes * hour_px / 60), "height": round(length * hour_px / 60) - 2, "time": s.strftime("%H:%M"), "end_time": e.strftime("%H:%M")})
         _lanes(blocks)
         cols.append({"date": d, "iso": d.isoformat(), "dow": d.strftime("%a"), "day": d.day, "today": d == now.date(), "blocks": blocks})
-    today_in = now.date() in days and first <= now.hour < last
+    today_in = now.date() in days
     return {"days": cols, "hours": list(range(first, last)), "first": first, "hour_px": hour_px, "height": (last - first) * hour_px, "now_top": round(((now.hour - first) * 60 + now.minute) * hour_px / 60) if today_in else None, "now_col": days.index(now.date()) if now.date() in days else None}
 
 

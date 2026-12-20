@@ -343,7 +343,7 @@ Three radii. Cards, alerts and the "Record this meeting" row inside the form are
 - **Action bar:** one card under the title. Download is the only filled button. Running actions are disabled outline buttons with a spinner (motion-safe only); failed actions turn into a destructive-outline "Try again" button with the error in a red-50 line below.
 - **Transcript:** a two-column list (60px timestamp, text). The speaker name prints once per turn in 12px semibold. The line being spoken gets the muted fill.
 - **Up next:** 128 by 72px zinc-900 thumbnails with the length in an 11px badge, YouTube-style, grouped under 12px muted labels ("Earlier in this series", "In <folder>", "Recent").
-- **Calendar blocks:** recorded is ink (zinc-900 on white text) because it is the clickable thing; scheduled is a dashed zinc-400 outline; missed is amber-50 with amber-900 text, the "a person should look" tone. The week grid's now-line is red-500, Google Calendar's convention; it is a clock, not a status, and is the one red element that does not mean "failed".
+- **Calendar blocks:** recorded is ink (zinc-900 on white text) because it is the clickable thing; scheduled is a dashed zinc-400 outline; missed is amber-100 with amber-950 text and an amber-300 border, the "a person should look" tone, and starts with the word "Missed" (scheduled blocks with "Scheduled") so the state survives truncation. The grid always reaches the current hour so the now-line is never off the bottom. The week grid's now-line is red-500, Google Calendar's convention; it is a clock, not a status, and is the one red element that does not mean "failed".
 - **Micro text:** 11px is used only for tab-bar labels, chips, the hour gutter and thumbnail length badges.
 
 ## Do's and Don'ts

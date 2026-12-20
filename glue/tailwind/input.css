@@ -64,11 +64,12 @@
     .next-card { @apply flex gap-3 rounded-lg p-2 transition-colors hover:bg-accent; }
     .next-thumb { @apply relative flex h-[4.5rem] w-32 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-zinc-400; } .next-clock { @apply absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[11px] font-medium leading-4 text-white; }
     .segmented { @apply inline-flex rounded-md bg-muted p-0.5; } .segmented a { @apply rounded-sm px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .segmented a.active { @apply bg-background text-foreground shadow-sm; }
-    .legend { @apply inline-block h-3 w-3 shrink-0 rounded-sm; }
-    .ev { @apply block overflow-hidden rounded-md px-2 py-1 text-xs leading-4 transition-colors; } .ev-title { @apply block truncate font-medium; } .ev-time { @apply block truncate opacity-80; }
-    .ev-recorded { @apply bg-zinc-900 text-white hover:bg-zinc-700; } .ev-scheduled { @apply border border-dashed border-zinc-400 bg-background text-zinc-700 hover:bg-zinc-50; } .ev-missed { @apply border border-amber-200 bg-amber-50 text-amber-900; }
-    .ev-abs { @apply absolute z-[1]; } .ev-short { @apply flex items-center gap-1 py-0; } .ev-short .ev-time { @apply hidden; }
-    .ev-chip { @apply flex flex-row-reverse justify-end gap-1 px-1.5 py-0.5; } .ev-chip .ev-time { @apply shrink-0; } .ev-chip .ev-title { @apply min-w-0; }
+    .legend { @apply inline-block h-3 w-3 shrink-0 rounded-sm; } .legend.ev-missed { @apply border-amber-500 bg-amber-200; } .legend.ev-scheduled { @apply border-zinc-500; }
+    .bar { @apply h-8 w-1.5 shrink-0 rounded-full; } .bar-recorded { @apply bg-zinc-900; } .bar-scheduled { @apply border border-dashed border-zinc-500; } .bar-missed { @apply bg-amber-500; }
+    .ev { @apply block overflow-hidden rounded-md px-2 py-1 text-xs leading-4 transition-colors; } .ev-line { @apply flex min-w-0 items-baseline gap-1; } .ev-kind { @apply shrink-0 font-semibold; } .ev-title { @apply block min-w-0 truncate font-medium; } .ev-time { @apply block truncate opacity-80; }
+    .ev-recorded { @apply bg-zinc-900 text-white hover:bg-zinc-700; } .ev-scheduled { @apply border border-dashed border-zinc-400 bg-background text-zinc-700 hover:bg-zinc-50; } .ev-missed { @apply border border-amber-300 bg-amber-100 text-amber-950 hover:bg-amber-200; }
+    .ev-abs { @apply absolute z-[1]; } .ev-short { @apply flex items-center gap-1 py-0; } .ev-short .ev-time { @apply hidden; } .ev-short .ev-line { @apply w-full; }
+    .ev-chip { @apply flex flex-row-reverse justify-end gap-1 px-1.5 py-0.5; } .ev-chip .ev-time { @apply shrink-0; } .ev-chip .ev-line { @apply min-w-0; }
     .week-head, .week-body { @apply grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))]; } .week-head { @apply border-b; }
     .week-day { @apply flex flex-col items-center gap-0.5 py-2; } .week-num { @apply flex h-8 w-8 items-center justify-center rounded-full text-base font-semibold; } .week-day.today .week-num { @apply bg-primary text-primary-foreground; }
     .week-scroll { @apply max-h-[40rem] overflow-y-auto pt-2; } .week-body { @apply relative; }
