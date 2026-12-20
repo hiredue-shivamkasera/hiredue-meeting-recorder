@@ -1,10 +1,14 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
+{% from "_cards.html" import folder_picker %}
 {% block title %}{{ r.meta.title }}{% endblock %}
 {% block width %}max-w-[1400px]{% endblock %}
-{% set playable = r.has_video_file and not r.skipped %}
+{% set playable = look.has_video and not r.skipped %}
 {% set here = "/r/" ~ r.bot_id %}
-{% set yt, doc, drive = r.actions.youtube, r.actions.doc, r.actions.drive_share %}
+{% set doc, drive = r.actions.doc, r.actions.drive_share %}
+{# YouTube took the video down: stop linking to it and offer the upload again, unless one is already queued or running. #}
+{% set yt = {'status': ''} if look.youtube_removed and r.actions.youtube.status not in ('queued', 'running') else r.actions.youtube %}
+{% set yt_link = '' if look.youtube_removed else r.links.youtube %}
 {% macro initials(name) -%}{{ (name.split(' ')[0][:1] ~ (name.split(' ')[1][:1] if ' ' in name else name[1:2]))|upper }}{%- endmacro %}
 {% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label) -%}
 {%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}</a>
@@ -15,11 +19,7 @@
 {%- endmacro %}
 
 {% block body %}
-<nav class="mb-4 flex min-w-0 items-center gap-1 text-sm text-muted-foreground" aria-label="Breadcrumb">
-  <a class="hover:text-foreground" href="{{ base }}/recordings">Recordings</a>
-  {% for f in trail %}{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<a class="truncate hover:text-foreground" href="{{ base }}/recordings?folder={{ f.id }}">{{ f.name }}</a>{% endfor %}
-  {{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<span class="truncate text-foreground" aria-current="page">{{ r.meta.title }}</span>
-</nav>
+
 
 <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
   <div class="min-w-0">
@@ -28,9 +28,12 @@
       <video id="player" controls preload="metadata" playsinline src="{{ base }}{{ r.links.stream }}" data-player></video>
       <div class="player-empty hidden" data-player-error>{{ icon('video-off', 'h-8 w-8') }}<p class="font-medium text-zinc-100">The video would not load</p><p class="max-w-sm text-sm text-zinc-400">The file may still be moving into storage, or the link expired. Reload the page; if it keeps happening, check Health.</p></div>
       {% else %}
-      <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% else %}<p class="font-medium text-zinc-100">No video file for this recording</p><p class="max-w-sm text-sm text-zinc-400">Attendee has no MP4 for this call. The notes and transcript below still work.</p>{% endif %}</div>
+      <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% else %}<p class="font-medium text-zinc-100">Video not available — transcript only</p><p class="max-w-sm text-sm text-zinc-400">The video file for this call is missing or empty, so there is nothing to play or download. The notes and transcript below are complete.</p>{% endif %}</div>
       {% endif %}
     </div>
+    {% if strip and playable %}<div class="filmstrip" data-strip data-interval="{{ strip.interval }}" style="--strip: url('{{ base }}{{ strip.src }}'); --sheet-w: {{ strip.sheet_w }}px; --sheet-h: {{ strip.sheet_h }}px; --tile-w: {{ strip.w }}px; --tile-h: {{ strip.h }}px" role="group" aria-label="Timeline: click a frame to jump there">
+      <ol class="filmstrip-track">{% for f in strip.frames %}<li><button type="button" class="frame" data-seek="{{ f.t }}" data-frame="{{ f.i }}" style="background-position: -{{ f.x }}px -{{ f.y }}px" aria-label="Jump to {{ f.stamp }}"><span class="frame-time">{{ f.stamp }}</span></button></li>{% endfor %}</ol>
+    </div>{% endif %}
 
     <div class="mt-4 flex flex-col gap-3">
       <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">{{ r.meta.title }}</h1>
@@ -38,33 +41,33 @@
         <span class="inline-flex items-center gap-1.5">{{ icon('calendar', 'h-4 w-4') }}{{ r.meta.date_label }}{% if start_label %}, {{ start_label }} IST{% endif %}</span>
         {% if duration %}<span class="inline-flex items-center gap-1.5">{{ icon('clock', 'h-4 w-4') }}{{ duration }}</span>{% endif %}
         {% if r.series_id %}<span class="tag">{{ icon('repeat', 'h-3 w-3') }}Repeating meeting{% if r.series %} · {{ r.series|length + 1 }} recorded{% endif %}</span>{% endif %}
+        {% if not playable and not r.skipped %}<span class="tag">{{ icon('subtitles', 'h-3 w-3') }}Transcript only</span>{% endif %}
+        {% if look.youtube_removed %}<span class="tag border-amber-200 bg-amber-50 text-amber-800" title="YouTube took this video down. The copy here is unaffected.">{{ icon('youtube', 'h-3 w-3') }}Removed from YouTube</span>{% endif %}
         {% if r.status == 'failed' %}{{ badge('Processing failed', 'destructive') }}{% elif r.status not in ('done', '') and not r.skipped %}{{ badge('Still processing', 'info') }}{% endif %}
       </div>
       {% if r.attended %}<div class="flex flex-wrap items-center gap-2" aria-label="Attended">
         <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-zinc-50" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
         <span class="text-sm text-muted-foreground">{{ r.attended[:3]|join(', ') }}{% if r.attended|length > 3 %} and {{ r.attended|length - 3 }} more{% endif %} attended</span>
       </div>{% endif %}
+      <div class="flex flex-col gap-1" data-crumbs>
+        {% for t in crumbs %}<nav aria-label="In folder {{ t|map(attribute='name')|join(' / ') }}"><ol class="crumbs">
+          <li>{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories">Directories</a></li>
+          {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
+        </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a><span aria-hidden="true">·</span><a class="font-medium text-foreground" href="#folder-picker" data-dialog>Add to a folder</a></p>{% endfor %}
+      </div>
     </div>
 
     <div id="actions" class="mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
       <div class="flex flex-wrap items-center gap-2">
         {% if playable %}<a class="btn btn-primary btn-sm" href="{{ base }}{{ r.links.download }}">{{ icon('download', 'h-3.5 w-3.5') }}Download</a>{% endif %}
         {% if not r.skipped %}
-        {{ action('youtube', yt, r.links.youtube, 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube') }}
-        {{ action('drive_share', drive, '', 'Share outside HireDue', 'share', '', '', 'Uploading to Drive') if not r.links.drive }}
+        {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube') if playable or yt_link }}
+        {{ action('drive_share', drive, '', 'Share outside HireDue', 'share', '', '', 'Uploading to Drive') if not r.links.drive and playable }}
         {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc') }}
         {% if r.notes_md %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
         {% endif %}
         <span class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true"></span>
-        <details class="menu menu-left">
-          <summary class="btn btn-outline btn-sm">{{ icon('folder-input', 'h-3.5 w-3.5') }}{% if r.folder %}<span class="text-muted-foreground">Folder</span>{{ r.folder.name }}{% else %}Move to folder{% endif %}</summary>
-          <form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/folder" class="menu-panel w-72 space-y-2 p-3">
-            <input type="hidden" name="back" value="{{ here }}">
-            <label class="label" for="move-folder">Folder</label>
-            <select class="select" name="folder_id" id="move-folder"><option value="">Unfiled</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if r.folder and r.folder.id == o.id else '' }}>{{ o.path }}</option>{% endfor %}</select>
-            <div class="flex items-center justify-between gap-2 pt-1"><a class="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href="{{ base }}/recordings#new-folder">New folder</a><button class="btn btn-primary btn-sm" type="submit">Move</button></div>
-          </form>
-        </details>
+        <a class="btn btn-outline btn-sm" href="#folder-picker" data-dialog>{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="text-muted-foreground">{{ in_folders|length }}</span>{% endif %}</a>
         <a class="btn btn-outline btn-sm" href="#access" data-dialog>{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="text-muted-foreground">{{ r.access.viewers|length }}</span></a>
       </div>
       {% if r.links.drive %}<div class="mt-3 flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
@@ -111,9 +114,9 @@
     <h2 id="up-next-title" class="mb-3 text-sm font-semibold">Up next</h2>
     {% if up_next %}
     <div class="flex flex-col gap-1">
-      {% for n in up_next %}{% if loop.first or n.reason != loop.previtem.reason %}<p class="{{ '' if loop.first else 'mt-3' }} px-2 pb-1 text-xs font-medium text-muted-foreground">{{ {'series': 'Earlier in this series', 'folder': 'In ' ~ (r.folder.name if r.folder else 'this folder'), 'recent': 'Recent'}[n.reason] }}</p>{% endif %}
+      {% for n in up_next %}{% if loop.first or n.reason != loop.previtem.reason %}<p class="{{ '' if loop.first else 'mt-3' }} px-2 pb-1 text-xs font-medium text-muted-foreground">{{ {'series': 'Earlier in this series', 'folder': 'In ' ~ (crumbs[0][-1].name if crumbs|length == 1 else 'the same folders'), 'recent': 'Recent'}[n.reason] }}</p>{% endif %}
       <a class="next-card" href="{{ base }}/r/{{ n.bot_id }}">
-        <span class="next-thumb">{{ icon('play', 'h-4 w-4') }}{% if n.clock %}<span class="next-clock">{{ n.clock }}</span>{% endif %}</span>
+        <span class="next-thumb">{% if not n.has_video %}{{ icon('video-off', 'h-4 w-4') }}{% else %}{{ icon('film', 'h-4 w-4') }}{% endif %}{% if n.thumb_url and n.has_video %}<img src="{{ base }}{{ n.thumb_url }}" alt="" loading="lazy" decoding="async" data-thumb>{% endif %}{% if not n.has_video %}<span class="next-flag">Transcript only</span>{% elif n.clock %}<span class="next-clock">{{ n.clock }}</span>{% endif %}</span>
         <span class="min-w-0"><span class="line-clamp-2 text-sm font-medium leading-snug">{{ n.title }}</span><span class="mt-1 block text-xs text-muted-foreground">{{ n.date_label }}{% if n.duration %} · {{ n.duration }}{% endif %}</span><span class="block truncate text-xs text-muted-foreground">{{ n.attended or n.people }}</span></span>
       </a>{% endfor %}
     </div>
@@ -141,4 +144,5 @@
     {% if not r.access.can_manage %}<p class="border-t p-6 text-xs text-muted-foreground">Only founders and the people on the invite can change who has access.</p>{% endif %}
   </div>
 </dialog>
+{{ folder_picker(folders, base, r.bot_id, in_folders, here) }}
 {% endblock %}

@@ -13,8 +13,8 @@
 
 {% block body %}
 <div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-  <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.</p></div>
-  <p class="text-xs text-muted-foreground">{{ clock }}</p>
+  <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.<span class="hidden md:inline"> Click or drag on an empty slot to create a meeting.</span></p></div>
+  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p><a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a></div>
 </div>
 
 <div class="card">
@@ -41,9 +41,9 @@
       {% for d in week.days %}<div class="week-day {{ 'today' if d.today else '' }}"><span class="text-xs font-medium text-muted-foreground">{{ d.dow }}</span><span class="week-num">{{ d.day }}</span></div>{% endfor %}
     </div>
     <div class="week-scroll" data-week-scroll>
-      <div class="week-body" style="height: {{ week.height }}px; --hour: {{ week.hour_px }}px">
+      <div class="week-body" style="height: {{ week.height }}px; --hour: {{ week.hour_px }}px" data-week-body data-first="{{ week.first }}" data-hour="{{ week.hour_px }}">
         <div class="week-gutter">{% for h in week.hours %}<span style="top: {{ loop.index0 * week.hour_px }}px">{{ '%02d:00'|format(h) }}</span>{% endfor %}</div>
-        {% for d in week.days %}<div class="week-col {{ 'today' if d.today else '' }}" aria-label="{{ d.dow }} {{ d.day }}">
+        {% for d in week.days %}<div class="week-col {{ 'today' if d.today else '' }}" aria-label="{{ d.dow }} {{ d.day }}" data-slot-day="{{ d.iso }}">
           {% for b in d.blocks %}{{ event_block(b, 'ev-abs' ~ (' ev-short' if b.height < 40 else ''), 'top: ' ~ b.top ~ 'px; height: ' ~ b.height ~ 'px; left: calc(' ~ (100 * b.lane / b.lanes)|round(3) ~ '% + 2px); width: calc(' ~ (100 / b.lanes)|round(3) ~ '% - 4px);') }}{% endfor %}
           {% if week.now_col == loop.index0 and week.now_top is not none %}<div class="now-line" style="top: {{ week.now_top }}px" data-now-line data-first="{{ week.first }}" data-hour="{{ week.hour_px }}"><span></span></div>{% endif %}
         </div>{% endfor %}
@@ -54,7 +54,7 @@
   <div class="hidden md:block">
     <div class="grid grid-cols-7 border-b text-xs font-medium text-muted-foreground">{% for d in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun') %}<div class="px-3 py-2">{{ d }}</div>{% endfor %}</div>
     <div class="month">
-      {% for w in month %}{% for c in w %}<div class="month-cell {{ '' if c.in_month else 'out' }} {{ 'today' if c.today else '' }}">
+      {% for w in month %}{% for c in w %}<div class="month-cell {{ '' if c.in_month else 'out' }} {{ 'today' if c.today else '' }}" data-slot-date="{{ c.iso }}">
         <a class="month-num" href="{{ href(c.iso, 'week') }}" aria-label="Week of {{ c.date.strftime('%-d %B') }}">{{ c.day }}</a>
         <div class="mt-1 flex flex-col gap-1">{% for b in c.blocks %}{{ event_block(b, 'ev-chip') }}{% endfor %}{% if c.more %}<a class="px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground" href="{{ href(c.iso, 'week') }}">+{{ c.more }} more</a>{% endif %}</div>
       </div>{% endfor %}{% endfor %}
@@ -74,4 +74,21 @@
   </div>
   {% if not agenda %}<p class="hidden border-t px-4 py-3 text-center text-xs text-muted-foreground md:block">Nothing {{ 'on the calendar' if show_all else 'recorded' }} this {{ view }}.{% if not show_all %} Switch on “Show scheduled and missed” to see meetings the recorder did not attend.{% endif %}</p>{% endif %}
 </div>
+
+<dialog id="new-meeting" class="dialog" aria-labelledby="nm-title">
+  <form method="post" action="{{ base }}/schedule" class="space-y-4" data-new-meeting-form data-back="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
+    <input type="hidden" name="back" value="/calendar?view={{ view }}&amp;all=1&amp;fresh=1">
+    <div class="flex items-start justify-between gap-4"><div><h2 id="nm-title" class="text-lg font-semibold">New meeting</h2><p class="mt-1 text-sm text-muted-foreground">Sends a Google Calendar invite with a Meet link from recorder@hiredue.com. You are added automatically.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <div class="space-y-2"><label class="label" for="nm-title-input">Title</label><input class="input" type="text" id="nm-title-input" name="title" required maxlength="120" placeholder="Weekly product sync"></div>
+    <div class="grid grid-cols-2 gap-3 sm:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]">
+      <div class="col-span-2 space-y-2 sm:col-span-1"><label class="label" for="nm-date">Date</label><input class="input" type="date" id="nm-date" name="date" value="{{ new_date }}" required></div>
+      <div class="space-y-2"><label class="label" for="nm-time">Start (IST)</label><input class="input" type="time" id="nm-time" name="time" value="10:00" step="900" required></div>
+      <div class="space-y-2"><label class="label" for="nm-minutes">Length</label><select class="select" id="nm-minutes" name="minutes">{% for m in (15, 30, 45, 60, 90, 120, 180) %}<option value="{{ m }}" {{ 'selected' if m == 30 else '' }}>{{ m }} min</option>{% endfor %}</select></div>
+    </div>
+    <div class="space-y-2"><label class="label" for="nm-guests">Guests</label><input class="input" type="text" id="nm-guests" name="attendees" placeholder="sanglap.kundu@hiredue.com, guest@example.com" autocomplete="off" aria-describedby="nm-guests-help"><p id="nm-guests-help" class="text-xs text-muted-foreground">Emails, separated by commas. People outside HireDue get the invite too.</p></div>
+    <div class="flex items-center justify-between gap-3 rounded-lg border p-3"><div><div class="text-sm font-medium" id="nm-rec-label">Record this meeting</div><div class="text-xs text-muted-foreground">Off sends the invite without the recorder.</div></div><label class="switch" data-state="checked"><input type="checkbox" name="record" checked class="sr-only" data-switch-input aria-labelledby="nm-rec-label"><span class="switch-thumb"></span></label></div>
+    <p class="hidden rounded-md bg-red-50 px-3 py-2 text-sm text-red-700" role="alert" data-form-error></p>
+    <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-primary" type="submit" data-submit>{{ icon('calendar') }}Send invite</button></div>
+  </form>
+</dialog>
 {% endblock %}

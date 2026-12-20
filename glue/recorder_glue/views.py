@@ -138,6 +138,80 @@ def folder_trail(options: list[dict[str, Any]], folder_id: int | None) -> list[d
     return trail
 
 
+def folder_paths(options: list[dict[str, Any]], folder_ids: Any) -> list[list[dict[str, Any]]]:
+    """One breadcrumb per folder a recording is in, each a list of {id, name} from the top level down, sorted by path. Folders that no longer exist are left out."""
+    known = {o["id"] for o in options}
+    trails = [[{"id": f["id"], "name": f["name"]} for f in folder_trail(options, fid)] for fid in _as_set(folder_ids) if fid in known]
+    return sorted(trails, key=lambda t: [c["name"].lower() for c in t])
+
+
+def deep_counts(options: list[dict[str, Any]], memberships: dict[str, set[int]], visible: set[str]) -> dict[int, int]:
+    """For each folder, how many recordings the viewer can open in it or any folder below it. A recording filed in two subfolders counts once for their parent."""
+    inside: dict[int, set[str]] = {o["id"]: set() for o in options}
+    for bot, ids in memberships.items():
+        if bot in visible:
+            for fid in ids:
+                if fid in inside:
+                    inside[fid].add(bot)
+    return {o["id"]: len(set().union(*(inside[i] for i in o["below"] if i in inside))) for o in options}
+
+
+def folder_nav(options: list[dict[str, Any]], counts: dict[int, int], current: int | None) -> list[dict[str, Any]]:
+    """The folder tree for the Directories sidebar: nested nodes with 'children', 'count' (deep_counts) and 'open' (true on the way down to the current folder; the page's script remembers what the person opened or closed)."""
+    trail = {f["id"] for f in folder_trail(options, current)} if current is not None else set()
+    nodes = {o["id"]: {**o, "count": counts.get(o["id"], 0), "kids": [], "open": o["id"] in trail, "current": o["id"] == current} for o in options}
+    top: list[dict[str, Any]] = []
+    for o in options:
+        parent = nodes.get(o["parent_id"]) if o["parent_id"] is not None else None
+        (parent["kids"] if parent else top).append(nodes[o["id"]])
+    return top
+
+
+def short_people(raw: str) -> dict[str, Any]:
+    """'Shivam Kasera, Trisha Mukherjee, Sanglap Kundu' as first names for a card: {'shown': 'Shivam, Trisha', 'more': 1, 'all': the full list}."""
+    names = [n.strip() for n in (raw or "").split(",") if n.strip() and n.strip() != "—"]
+    return {"shown": ", ".join(n.split(" ")[0] for n in names[:2]), "more": max(0, len(names) - 2), "all": ", ".join(names)}
+
+
+def card(row: dict[str, Any], folder_ids: Any, options: list[dict[str, Any]], this_year: str, series_size: int = 0) -> dict[str, Any]:
+    """A dashboard.recorded_meetings row (which already carries thumb_url, has_video_file and youtube_removed) dressed for the grid and list views: length, short people line, folder chips and a date without the current year."""
+    label = row.get("date_label") or ""
+    paths = folder_paths(options, folder_ids)
+    return {
+        **row, "has_video": bool(row.get("has_video_file")),
+        "duration": duration_label(row.get("duration_s")), "clock": clock_label(row.get("duration_s")),
+        "date_short": label[: -len(this_year) - 1] if this_year and label.endswith(" " + this_year) else label,
+        "who": short_people(row.get("attended") or row.get("people") or ""),
+        "folders": [{"id": t[-1]["id"], "name": t[-1]["name"], "path": " / ".join(c["name"] for c in t)} for t in paths],
+        "folder_ids": sorted(_as_set(folder_ids)),
+        "series_size": series_size,
+    }
+
+
+def filmstrip(strip: dict[str, Any] | None, duration_s: Any = None, tile_px: int = 128) -> dict[str, Any] | None:
+    """Frames of the sprite sheet (dashboard.strip_info: its layout plus 'url') for the scrollable timeline, each with its video time and the background offsets that show it at tile_px wide. None when the recording has no strip."""
+    if not strip:
+        return None
+    try:
+        interval, cols, count = float(strip["interval_s"]), int(strip["cols"]), int(strip["count"])
+        tw, th = int(strip.get("tile_w") or 160), int(strip.get("tile_h") or 90)
+    except (KeyError, TypeError, ValueError):
+        return None
+    if interval <= 0 or cols <= 0 or count <= 0:
+        return None
+    rows = int(strip.get("rows") or -(-count // cols))
+    scale = tile_px / tw
+    h = round(th * scale)
+    end = float(duration_s) if duration_s else None
+    frames = []
+    for i in range(count):
+        t = int(i * interval)
+        if end is not None and t >= end:
+            break
+        frames.append({"i": i, "t": t, "stamp": _stamp(t), "x": round((i % cols) * tw * scale), "y": round((i // cols) * th * scale)})
+    return {"src": strip.get("url", ""), "frames": frames, "w": tile_px, "h": h, "sheet_w": round(cols * tw * scale), "sheet_h": round(rows * th * scale), "interval": interval}
+
+
 def _parse(iso: str) -> datetime:
     return datetime.fromisoformat(iso)
 

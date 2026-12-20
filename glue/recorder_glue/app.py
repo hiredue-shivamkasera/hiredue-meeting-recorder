@@ -440,22 +440,34 @@ def status(request: Request):
     return summary
 
 
+VIEWS = ("grid", "list")
+
+
+def _view_choice(request: Request) -> str:
+    """'grid' or 'list' when the URL asks for one; '' lets the page use the person's last choice (kept in the browser) or the grid."""
+    v = request.query_params.get("view", "")
+    return v if v in VIEWS else ""
+
+
 @app.get("/meetings")
 def meetings(request: Request):
+    """Two tabs: Recorded (a grid of thumbnails, or a list) and Upcoming (the next 90 days, a repeating meeting folded into one row). ?tab=upcoming, ?view=grid|list, ?q= searches the recorded ones."""
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
     now = datetime.now(timezone.utc)
     qp = request.query_params
-    filters = {"q": qp.get("q", ""), "status": qp.get("status", "all") if qp.get("status", "all") in dashboard.STATUS_FILTERS else "all", "days": qp.get("days", "all") if qp.get("days", "all") in dashboard.RANGE_FILTERS else "all", "person": qp.get("person", "")}
+    tab = "upcoming" if qp.get("tab") == "upcoming" else "recorded"
+    q = qp.get("q", "").strip()
+    rows = _visible(request, user)
+    options = _folder_options(request, rows)
+    cards = _cards(rows, _folders(request).memberships(), options, q=q)
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
-    recorded = dashboard.recorded_meetings(worker.jobs.listing(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
-    rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
-    people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
-    # Fold a repeating meeting's later occurrences into its next one; recorded rows stay one per call because each has its own notes.
-    rows = dashboard.group_series([r for r in rows if r["kind"] == "upcoming"]) + [r for r in rows if r["kind"] == "recorded"]
-    return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
+    return _render(
+        request, "meetings.html", page="meetings", user=user, health=_health(request), tab=tab, view=_view_choice(request), q=q,
+        cards=cards, total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
+    )
 
 
 @app.get("/")
@@ -639,12 +651,32 @@ def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
 
 
 def _visible(request: Request, user: str) -> list[dict[str, Any]]:
-    """recorded_meetings rows for every recording the person can open."""
+    """recorded_meetings rows for every recording the person can open. Every page, count and folder that lists recordings goes through here, so the access rule lives in one place."""
     s: Settings = request.app.state.settings
     jobs = request.app.state.worker.jobs
     rows = dashboard.recorded_meetings(jobs.listing(5000), user, s.admin_emails, s.email_domain, jobs.all_viewers())
     # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
     return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+
+
+def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every folder, flattened for pickers, with counts of what this viewer can open."""
+    return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
+
+
+def _cards(rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "") -> list[dict[str, Any]]:
+    """The cards for Meetings and Directories. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw. Each repeating series is sized over all of rows."""
+    by_id = {r["bot_id"]: r for r in rows}
+    year = str(datetime.now(dashboard.IST).year)
+    series_size: dict[str, int] = {}
+    for r in rows:
+        if r["series_id"]:
+            series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
+    out = []
+    for item in library_mod.library_items(rows, memberships, folder=folder, q=q):
+        r = by_id[item["bot_id"]]
+        out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0))
+    return out
 
 
 def visible_ids(request: Request, user: str) -> set[str]:
@@ -796,7 +828,7 @@ async def _form_or_json(request: Request, default_back: str, ok: str, work) -> A
         work(body)
     except HTTPException as e:
         # A form post always lands back on a page; a missing folder sends people to the library rather than to that folder's own 404.
-        return _back(request, err=str(e.detail), path="/recordings" if e.status_code == 404 else back)
+        return _back(request, err=str(e.detail), path="/directories" if e.status_code == 404 else back)
     return _back(request, ok=ok, path=back)
 
 
@@ -930,10 +962,10 @@ async def create_folder(request: Request):
         made.update(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user))
         return JSONResponse(made, status_code=201)
 
-    answer = await _form_or_json(request, "/recordings", "Folder created.", work)
+    answer = await _form_or_json(request, "/directories", "Folder created.", work)
     # A form post lands in the new folder, so the next thing the person sees is where they will file recordings.
     if made and _from_form(request) and isinstance(answer, RedirectResponse):
-        return _back(request, ok=f"Created {made['name']}.", path=f"/recordings?folder={made['id']}")
+        return _back(request, ok=f"Created {made['name']}.", path=f"/directories/{made['id']}")
     return answer
 
 
@@ -951,7 +983,7 @@ async def update_folder(folder_id: int, request: Request):
             _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
         return _folder_call(fs.get, folder_id)
 
-    return await _form_or_json(request, f"/recordings?folder={folder_id}", "Folder saved.", work)
+    return await _form_or_json(request, f"/directories/{folder_id}", "Folder saved.", work)
 
 
 @app.delete("/data/folders/{folder_id}")
@@ -963,7 +995,7 @@ async def delete_folder(folder_id: int, request: Request):
         _folder_call(_folders(request).delete, folder_id)
         return {"deleted": folder_id}
 
-    return await _form_or_json(request, "/recordings", "Folder deleted.", work)
+    return await _form_or_json(request, "/directories", "Folder deleted.", work)
 
 
 @app.get("/data/folders/{folder_id}/recordings")
@@ -980,69 +1012,77 @@ def _clock(now: datetime) -> str:
     return now.astimezone(dashboard.IST).strftime("%H:%M IST")
 
 
-def _library_row(r: dict[str, Any], filed: dict[str, set[int]], paths: dict[int, str], series_size: dict[str, int]) -> dict[str, Any]:
-    mine = sorted(filed.get(r["bot_id"], set()), key=lambda i: paths.get(i, "").casefold())
-    return {**r, "folder_id": mine[0] if mine else None, "folder_ids": mine, "folder_path": ", ".join(paths[i] for i in mine if i in paths), "duration": views.duration_label(r.get("duration_s")), "series_size": series_size.get(r["series_id"], 0) if r["series_id"] else 0}
-
-
 @app.get("/recordings")
-def library(request: Request):
-    """Folder tree on the left, the recordings the person can open on the right. ?folder= is a folder id or 'unfiled'; ?q= searches title, people and date."""
+def recordings_moved(request: Request):
+    """The library is now Directories; old links and bookmarks keep working, query and message included."""
+    from urllib.parse import urlencode
+
+    s: Settings = request.app.state.settings
+    params = [(k, v) for k, v in request.query_params.multi_items() if k != "folder"]
+    folder = request.query_params.get("folder", "")
+    path = "/directories" + (f"/{quote(folder, safe='')}" if folder else "")
+    return RedirectResponse(f"{s.public_base_url}{path}" + (f"?{urlencode(params)}" if params else ""), status_code=301)
+
+
+@app.get("/directories")
+@app.get("/directories/{key}")
+def directories(request: Request, key: str = ""):
+    """Folder tree on the left; on the right the open folder's subfolders, then its recordings as cards. key is a folder id or 'unfiled'; none means every recording. ?q= searches title, people and date; ?view=grid|list."""
     user = _user(request)
-    qp = request.query_params
+    q = request.query_params.get("q", "").strip()
+    if not key and request.query_params.get("folder"):
+        return recordings_moved(request)  # the phone's folder picker submits ?folder= when JavaScript is off
     rows = _visible(request, user)
-    fs = _folders(request)
-    filed = fs.memberships()
-    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
-    paths = {o["id"]: o["path"] for o in options}
-    series_size: dict[str, int] = {}
-    for r in rows:
-        if r["series_id"]:
-            series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
-    selected, current, subfolders = qp.get("folder", ""), None, []
-    if selected == "unfiled":
-        shown = [r for r in rows if r["bot_id"] not in filed]
-    elif selected:
-        current = next((o for o in options if str(o["id"]) == selected), None)
+    visible = {r["bot_id"] for r in rows}
+    options = _folder_options(request, rows)
+    memberships = _folders(request).memberships()
+    filed = {b for b, ids in memberships.items() if ids}
+    counts = views.deep_counts(options, memberships, visible)
+    current, subfolders = None, []
+    folder: str | int = library_mod.FOLDER_ALL
+    if key == "unfiled":
+        folder = library_mod.FOLDER_UNFILED
+    elif key:
+        current = next((o for o in options if str(o["id"]) == key), None)
         if current is None:
             raise HTTPException(status_code=404, detail="no such folder")
-        shown = [r for r in rows if current["id"] in filed.get(r["bot_id"], set())]
-        subfolders = [o for o in options if o["parent_id"] == current["id"]]
+        folder = current["id"]
+        subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] == current["id"]]
     else:
-        shown = rows
-    q = qp.get("q", "").strip()
-    if q:
-        shown = [r for r in shown if q.lower() in " ".join((r["title"], r["attended"], r["people"], r["date"], r["date_label"])).lower()]
+        subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
     return _render(
-        request, "library.html", page="recordings", user=user, health=None,
-        rows=[_library_row(r, filed, paths, series_size) for r in shown], folders=options, current=current, selected=selected, subfolders=subfolders,
-        trail=views.folder_trail(options, current["id"]) if current else [], q=q, total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed),
-        clock=_clock(datetime.now(timezone.utc)), clock_year=str(datetime.now(dashboard.IST).year),
+        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=None, key=key, q=q, view=_view_choice(request),
+        cards=_cards(rows, memberships, options, folder=folder, q=q), folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
+        current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
+        total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
     )
 
 
 @app.get("/r/{bot_id}")
 def watch(bot_id: str, request: Request):
-    """The watch page: player, actions, notes and transcript, and what to watch next."""
+    """The watch page: player and filmstrip, the folders it is in, actions, notes and transcript, and what to watch next."""
     user = _user(request)
     job = _viewable(request, user, bot_id)
-    acc, fs = _access(request), _folders(request)
+    acc = _access(request)
     rows = _visible(request, user)
     series_id = job["state"].get("series_id") or ""
+    fs = _folders(request)
+    options = _folder_options(request, rows)
     in_folders = fs.folders_of(bot_id)
-    folder = in_folders[0] if in_folders else None
+    mine = {f["id"] for f in in_folders}
     detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
-    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
+    look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
     if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
-    nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, {f["id"] for f in in_folders}, rows, fs.memberships())]
+    nxt = [{**r, "has_video": r["has_video_file"], "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, fs.memberships())]
     return _render(
-        request, "watch.html", page="recordings", user=user, health=None, r=detail,
+        request, "watch.html", page="directories", user=user, health=None, r=detail, look=look,
+        strip=views.filmstrip(detail["strip"], detail["duration_s"]) if look["has_video"] else None,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
-        up_next=nxt, folders=options, trail=views.folder_trail(options, folder["id"] if folder else None),
+        up_next=nxt, folders=options, in_folders=mine, crumbs=sorted((f["path"] for f in in_folders), key=lambda t: [c["name"].casefold() for c in t]),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
     )
 
@@ -1056,7 +1096,7 @@ def _calendar_events(request: Request) -> list[dict[str, Any]]:
     s: Settings = request.app.state.settings
     worker = request.app.state.worker
     cached = getattr(worker, "events_cache", None)  # on the worker, so a new worker (a restart, or a test) starts empty
-    if cached and time.monotonic() - cached[0] < EVENTS_TTL_S:
+    if cached and time.monotonic() - cached[0] < EVENTS_TTL_S and request.query_params.get("fresh") != "1":  # fresh=1 comes back from New meeting, which just added an event
         return cached[1]
     events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
     worker.events_cache = (time.monotonic(), events)
@@ -1110,7 +1150,7 @@ def calendar_page(request: Request):
         week=views.week_grid(items, start, now.astimezone(dashboard.IST)) if view == "week" else None,
         month=views.month_grid(items, anchor, today) if view == "month" else None,
         agenda=agenda, counts={k: sum(1 for i in items if i["kind"] == k) for k in ("recorded", "scheduled", "missed")},
-        clock=_clock(now),
+        clock=_clock(now), new_date=(today if start <= today < end else start if view == "week" else anchor.replace(day=1)).isoformat(),
     )
 
 

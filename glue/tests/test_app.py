@@ -352,7 +352,7 @@ def test_watch_page_without_a_video_file_says_so(tmp_path):
     client, worker = seeded(tmp_path)
     worker.jobs.save_state("bot_1", blob_name=None)
     html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
-    assert "No video file for this recording" in html and "<video" not in html and "Copy notes" in html
+    assert "Video not available — transcript only" in html and "<video" not in html and "Copy notes" in html and "/r/bot_1/download" not in html
 
 
 def test_library_lists_only_what_the_viewer_can_open_and_filters_by_folder(tmp_path):
@@ -383,13 +383,13 @@ def test_plain_html_forms_get_redirects_with_a_message(tmp_path):
     client, worker = seeded(tmp_path)
     me = {**as_user("a@hiredue.com"), **HTML}
     r = client.post("/data/folders", data={"name": "Hiring"}, headers=me, follow_redirects=False)
-    assert r.status_code == 303 and "/recordings?folder=" in r.headers["location"]
-    fid = r.headers["location"].split("folder=")[1].split("&")[0]
-    r = client.post(f"/data/folders/{fid}", data={"name": "Hiring 2027", "back": f"/recordings?folder={fid}"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and "/directories/" in r.headers["location"]
+    fid = r.headers["location"].split("/directories/")[1].split("?")[0]
+    r = client.post(f"/data/folders/{fid}", data={"name": "Hiring 2027", "back": f"/directories/{fid}"}, headers=me, follow_redirects=False)
     assert r.status_code == 303 and "ok=" in r.headers["location"]
     r = client.post("/data/recordings/bot_1/folder", data={"folder_id": fid, "back": "//evil.example/x"}, headers=me, follow_redirects=False)
     assert r.headers["location"].startswith("https://meetings.hiredue.com/r/bot_1?ok=")  # an off-site back value falls back to the recording
-    r = client.post(f"/data/folders/{fid}/delete", data={"back": "/recordings"}, headers=me, follow_redirects=False)
+    r = client.post(f"/data/folders/{fid}/delete", data={"back": "/directories"}, headers=me, follow_redirects=False)
     assert r.status_code == 303 and "err=" in r.headers["location"]  # not empty: the recording is filed there
     r = client.post("/data/recordings/bot_1/access", data={"email": "not-an-email", "back": "/r/bot_1#access"}, headers=me, follow_redirects=False)
     assert r.status_code == 303 and "err=" in r.headers["location"] and r.headers["location"].endswith("#access")
@@ -484,7 +484,7 @@ def test_calendar_with_scheduled_meetings_asks_attendee_once_a_minute(tmp_path):
 def test_a_refused_form_post_always_lands_on_a_page(tmp_path):
     client, worker = seeded(tmp_path)
     r = client.post("/data/folders/999", data={"name": "x"}, headers={**as_user("a@hiredue.com"), **HTML}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/recordings?err=")
+    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/directories?err=")
 
 
 def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
@@ -493,4 +493,5 @@ def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=as_user("a@hiredue.com")).json()
     client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=as_user("a@hiredue.com"))
     html = client.get("/recordings", headers=as_user("c@hiredue.com")).text
-    assert "1 recording you can&#39;t see" in html or "1 recording you can't see" in html
+    assert "It holds recordings you can&#39;t see" in html or "It holds recordings you can't see" in html
+    assert "1 recording you can" not in html  # someone without access learns that the folder is not empty, not how much it holds

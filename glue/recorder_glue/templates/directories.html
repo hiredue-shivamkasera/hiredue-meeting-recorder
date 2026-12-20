@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon, badge %}
+{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
+{% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Directories') }}{% endblock %}
+{% block width %}max-w-[1600px]{% endblock %}
+{% set here = "/directories" ~ ("/" ~ key if key else "") %}
+{% set heading = current.name if current else ('Unfiled' if key == 'unfiled' else 'All recordings') %}
+
+{% block body %}
+<div class="grid gap-6 lg:grid-cols-[16rem_minmax(0,1fr)] lg:items-start lg:gap-8">
+  <aside class="dir-side hidden lg:flex" aria-label="Directories">
+    <div class="flex items-center justify-between px-2 pb-2 pt-1"><span class="text-sm font-semibold">Directories</span><a class="btn btn-ghost btn-icon h-7 w-7" href="#new-folder" data-dialog title="New folder" aria-label="New folder">{{ icon('folder-plus', 'h-4 w-4') }}</a></div>
+    <nav class="flex min-h-0 flex-1 flex-col" aria-label="Folders">
+      <a class="tree-link {{ 'active' if not key else '' }}" href="{{ base }}/directories"{% if not key %} aria-current="page"{% endif %}>{{ icon('layers', 'h-4 w-4 shrink-0') }}<span class="truncate">All recordings</span><span class="count">{{ total }}</span></a>
+      <a class="tree-link {{ 'active' if key == 'unfiled' else '' }}" href="{{ base }}/directories/unfiled"{% if key == 'unfiled' %} aria-current="page"{% endif %}>{{ icon('inbox', 'h-4 w-4 shrink-0') }}<span class="truncate">Unfiled</span><span class="count">{{ unfiled }}</span></a>
+      <div class="mx-2 my-2 h-px bg-border"></div>
+      {% if nav %}<ul class="tree min-h-0 overflow-y-auto" data-tree>
+        {% for n in nav recursive %}<li class="tree-item" data-folder="{{ n.id }}"{% if n.open %} data-on-path{% endif %}>
+          <div class="tree-row {{ 'active' if n.current else '' }}" style="--depth: {{ n.depth }}">
+            {% if n.kids %}<button type="button" class="tree-toggle" aria-expanded="true" aria-controls="tree-kids-{{ n.id }}" aria-label="Folders in {{ n.name }}">{{ icon('chevron-right', 'h-3.5 w-3.5') }}</button>{% else %}<span class="tree-toggle" aria-hidden="true"></span>{% endif %}
+            <a class="tree-link" href="{{ base }}/directories/{{ n.id }}" data-tree-link{% if n.current %} aria-current="page"{% endif %}>{{ icon('folder-open' if n.current else 'folder', 'h-4 w-4 shrink-0') }}<span class="truncate">{{ n.name }}</span><span class="count">{{ n.count or '' }}</span></a>
+            <a class="tree-edit" href="#folder-{{ n.id }}" data-dialog title="Rename, move, add a subfolder or delete" aria-label="Edit folder {{ n.name }}">{{ icon('more', 'h-4 w-4') }}</a>
+          </div>
+          {% if n.kids %}<ul class="tree-group" id="tree-kids-{{ n.id }}">{{ loop(n.kids) }}</ul>{% endif %}
+        </li>{% endfor %}
+      </ul>
+      {% else %}<p class="px-3 py-2 text-xs leading-5 text-muted-foreground">No folders yet. Make one per team, client or hiring role, then add recordings to it from their menu.</p>{% endif %}
+    </nav>
+  </aside>
+
+  <div class="min-w-0">
+    <form method="get" action="{{ base }}/directories" class="mb-4 flex gap-2 lg:hidden" data-folder-jump>
+      <label class="sr-only" for="folder-jump">Folder</label>
+      <select class="select bg-background" id="folder-jump" name="folder" data-folder-jump-select><option value="" {{ 'selected' if not key else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if key == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{% for _ in range(o.depth) %}&nbsp;&nbsp;&nbsp;{% endfor %}{{ o.name }}</option>{% endfor %}</select>
+      <button class="btn btn-outline" type="submit" data-folder-jump-go>Open</button>
+      <a class="btn btn-outline btn-icon" href="#new-folder" data-dialog title="New folder" aria-label="New folder">{{ icon('folder-plus') }}</a>
+    </form>
+
+    <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div class="min-w-0">
+        <nav aria-label="Breadcrumb"><ol class="crumbs mb-1.5">
+          <li><a href="{{ base }}/directories">Directories</a></li>
+          {% for f in trail[:-1] %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/{{ f.id }}">{{ f.name }}</a></li>{% endfor %}
+          {% if key %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<span aria-current="page">{{ heading }}</span></li>{% endif %}
+        </ol></nav>
+        <h1 class="truncate text-2xl font-semibold tracking-tight">{{ heading }}</h1>
+        <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ cards|length }} recording{{ '' if cards|length == 1 else 's' }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
+      </div>
+      <div class="flex shrink-0 gap-2">
+        {% if current %}<a class="btn btn-outline btn-sm" href="#folder-{{ current.id }}" data-dialog>{{ icon('pencil', 'h-3.5 w-3.5') }}Edit folder</a>{% endif %}
+        {% if key != 'unfiled' %}<a class="btn btn-outline btn-sm" href="#new-folder" data-dialog{% if current %} data-parent="{{ current.id }}"{% endif %}>{{ icon('folder-plus', 'h-3.5 w-3.5') }}{{ 'New subfolder' if current else 'New folder' }}</a>{% endif %}
+      </div>
+    </div>
+
+    {% if subfolders and not q %}<section class="mb-8" aria-labelledby="sub-title">
+      <h2 id="sub-title" class="mb-3 text-sm font-semibold">Folders</h2>
+      <div class="folder-tiles">{% for f in subfolders %}<a class="folder-tile" href="{{ base }}/directories/{{ f.id }}"><span class="folder-tile-icon">{{ icon('folder', 'h-5 w-5') }}</span><span class="min-w-0"><span class="block truncate text-sm font-medium">{{ f.name }}</span><span class="block text-xs text-muted-foreground">{{ f.deep }} recording{{ '' if f.deep == 1 else 's' }}{% if f.children %} · {{ f.children }} folder{{ '' if f.children == 1 else 's' }}{% endif %}</span></span></a>{% endfor %}</div>
+    </section>{% endif %}
+
+    <section aria-labelledby="rec-title">
+      <div class="mb-4 flex items-center gap-3">
+        <h2 id="rec-title" class="{{ 'text-sm font-semibold' if subfolders and not q else 'sr-only' }}">Recordings</h2>
+        {{ search_box(base, here, q, '#rec-dir', 'Search in ' ~ heading) }}
+        {{ view_toggle(base, here, q, view) }}
+      </div>
+      {% if cards %}{{ rec_list(cards, base, view, 'rec-dir', current.id if current else '') }}
+      {% elif q %}<div class="card empty"><span class="empty-icon">{{ icon('search', 'h-5 w-5') }}</span><p class="font-medium">Nothing matches “{{ q }}”</p><p class="text-sm text-muted-foreground">Search looks at titles, people and dates{% if key %} in this folder only{% endif %}.</p><div class="mt-4 flex gap-2"><a class="btn btn-outline btn-sm" href="{{ base }}{{ here }}">Clear search</a>{% if key %}<a class="btn btn-outline btn-sm" href="{{ base }}/directories?q={{ q|urlencode }}">Search everything</a>{% endif %}</div></div>
+      {% elif current %}<div class="card empty"><span class="empty-icon">{{ icon('folder', 'h-5 w-5') }}</span><p class="font-medium">No recordings in {{ current.name }}{% if subfolders %} itself{% endif %}</p><p class="max-w-sm text-sm text-muted-foreground">{% if subfolders %}They may be in the folders above. {% endif %}Open any recording's menu and choose Add to folder.</p>{% if current.hidden %}<p class="mt-2 max-w-sm text-xs text-muted-foreground">It also holds recordings you can't open.</p>{% endif %}</div>
+      {% elif key == 'unfiled' %}<div class="card empty"><span class="empty-icon">{{ icon('check', 'h-5 w-5') }}</span><p class="font-medium">Every recording is in a folder</p><p class="text-sm text-muted-foreground">New recordings land here until someone files them.</p></div>
+      {% else %}<div class="card empty"><span class="empty-icon">{{ icon('video', 'h-5 w-5') }}</span><p class="font-medium">No recordings yet</p><p class="max-w-md text-sm text-muted-foreground">Add recorder@hiredue.com to a Google Calendar invite that has a Meet link. After the call, the video, notes and transcript show up here.</p></div>{% endif %}
+    </section>
+  </div>
+</div>
+
+<dialog id="new-folder" class="dialog" aria-labelledby="new-folder-title">
+  <form method="post" action="{{ base }}/data/folders" class="space-y-4">
+    <div class="flex items-start justify-between gap-4"><div><h2 id="new-folder-title" class="text-lg font-semibold">New folder</h2><p class="mt-1 text-sm text-muted-foreground">Everyone at HireDue sees folder names. Inside, each person sees only the recordings they can open.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <div class="space-y-2"><label class="label" for="nf-name">Name</label><input class="input" id="nf-name" name="name" required maxlength="100" placeholder="Candidate interviews"></div>
+    <div class="space-y-2"><label class="label" for="nf-parent">Inside</label><select class="select" name="parent_id" id="nf-parent" data-new-parent><option value="">Top level</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{{ o.path }}</option>{% endfor %}</select></div>
+    <div class="flex justify-end gap-2 pt-2"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-primary" type="submit">Create folder</button></div>
+  </form>
+</dialog>
+
+{% for o in folders %}<dialog id="folder-{{ o.id }}" class="dialog" aria-labelledby="folder-{{ o.id }}-title">
+  <div class="space-y-5">
+    <div class="flex items-start justify-between gap-4"><div class="min-w-0"><h2 id="folder-{{ o.id }}-title" class="text-lg font-semibold">Edit folder</h2><p class="mt-1 truncate text-sm text-muted-foreground">{{ o.path }}</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <form method="post" action="{{ base }}/data/folders/{{ o.id }}" class="space-y-2">
+      <input type="hidden" name="back" value="/directories/{{ o.id }}">
+      <label class="label" for="rn-{{ o.id }}">Name</label>
+      <div class="flex gap-2"><input class="input" id="rn-{{ o.id }}" name="name" value="{{ o.name }}" required maxlength="100"><button class="btn btn-outline" type="submit">Rename</button></div>
+    </form>
+    <form method="post" action="{{ base }}/data/folders" class="space-y-2">
+      <input type="hidden" name="parent_id" value="{{ o.id }}">
+      <label class="label" for="sub-{{ o.id }}">New subfolder</label>
+      <div class="flex gap-2"><input class="input" id="sub-{{ o.id }}" name="name" required maxlength="100" placeholder="Name"><button class="btn btn-outline" type="submit">{{ icon('plus', 'h-3.5 w-3.5') }}Add</button></div>
+    </form>
+    <form method="post" action="{{ base }}/data/folders/{{ o.id }}" class="space-y-2">
+      <input type="hidden" name="back" value="/directories/{{ o.id }}">
+      <label class="label" for="mv-{{ o.id }}">Inside</label>
+      <div class="flex gap-2"><select class="select" name="parent_id" id="mv-{{ o.id }}"><option value="">Top level</option>{% for p in folders %}{% if p.id not in o.below %}<option value="{{ p.id }}" {{ 'selected' if o.parent_id == p.id else '' }}>{{ p.path }}</option>{% endif %}{% endfor %}</select><button class="btn btn-outline" type="submit">Move</button></div>
+      <p class="text-xs text-muted-foreground">A folder cannot go inside itself or one of its subfolders, so those are not listed.</p>
+    </form>
+    <div class="flex items-center justify-between gap-4 rounded-lg border border-red-200 p-3">
+      <div><div class="text-sm font-medium">Delete folder</div><div class="text-xs text-muted-foreground">{% if o.children %}Move or delete its {{ o.children }} subfolder{{ '' if o.children == 1 else 's' }} first.{% elif o.count %}Take its {{ o.count }} recording{{ '' if o.count == 1 else 's' }} out first.{% elif o.hidden %}{% if founder %}It has {{ o.hidden }} recording{{ '' if o.hidden == 1 else 's' }} you can't see here. Take {{ 'it' if o.hidden == 1 else 'them' }} out first.{% else %}It holds recordings you can't see. Ask a founder to take them out.{% endif %}{% else %}It is empty, so it can go. Recordings are never deleted with a folder.{% endif %}</div></div>
+      <form method="post" action="{{ base }}/data/folders/{{ o.id }}/delete"><input type="hidden" name="back" value="/directories{{ '/' ~ o.parent_id if o.parent_id else '' }}"><button class="btn btn-destructive-outline btn-sm" type="submit" {{ 'disabled' if o.children or o.count or o.hidden else '' }}>{{ icon('trash', 'h-3.5 w-3.5') }}Delete</button></form>
+    </div>
+  </div>
+</dialog>{% endfor %}
+
+{{ folder_picker(folders, base, back=here) }}
+{% endblock %}

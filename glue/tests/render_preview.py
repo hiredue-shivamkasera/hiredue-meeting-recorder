@@ -1,5 +1,6 @@
 """Renders every page with realistic fake data into .impeccable/review/*.html so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
+import re
 import shutil
 import sqlite3
 import sys
@@ -178,6 +179,15 @@ job("camp", "Campus ambassador onboarding", at(4, 18), 65, ["rishabh", "shivam"]
 job("inv", "Investor update: Sailboard", at(-3, 17), 38, ["shivam", "sanglap", "partner@sailboard.vc"], ["shivam", "sanglap", "Neha Kapoor"], blob_name=None)
 job("hpr", "Hiring pipeline review", at(4, 12), 31, everyone, ["shivam", "rishabh", "trisha"], status="failed", notes="", transcript=[])
 job("dsr", "Design review: onboarding flow", at(5, 14), 47, ["trisha", "shivam"], ["trisha", "shivam"], status="transcribing", notes="", transcript=[])
+job("adhoc", "Ad-hoc recording 02 Nov 16:10", at(-12, 16, 10), 23, ["sanglap"], ["sanglap", "shivam"], video_missing=True)
+for d in range(-11, -4):
+    job(f"gtmold{d}", "GTM standup", at(d, 10), 12 + (d % 5), ["sanglap", "shivam", "rishabh"], ["sanglap", "shivam", "rishabh"], series="s_gtm")
+# Thumbnails and the filmstrip: every recording with a playable video has one, except the newest call, still waiting for its frame.
+for bot in ("prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(f"gtm{d}" for d in range(5)), *(f"gtmold{d}" for d in range(-11, -4))):
+    if w.jobs.get(bot):
+        w.jobs.save_state(bot, thumb=f"thumbs/{bot}.jpg")
+w.jobs.save_state("prod2", strip={"interval_s": 30, "cols": 10, "rows": 11, "count": 104, "tile_w": 160, "tile_h": 90})
+w.jobs.save_state("prod1", video_id="Rm0vdYt7", video_confirmed="succeeded", youtube_removed={"at": NOW.isoformat(), "reason": "rejected: terms of use"}, actions={"youtube": {"status": "done"}})
 w.jobs.add_viewer("acme", TEAM["mazhar"], TEAM["shivam"])
 
 hiring = fs.create("Hiring", None, TEAM["rishabh"])
@@ -190,6 +200,8 @@ product = fs.create("Product", None, TEAM["shivam"])
 roadmap = fs.create("Roadmap 2027", product["id"], TEAM["shivam"])
 for bot, folder in (("int1", finals), ("int0", backend), ("camp", campus), ("acme", acme), ("prod0", product), ("prod1", product), ("prod2", product)):
     fs.assign(bot, folder["id"])
+fs.add("prod2", roadmap["id"])
+fs.add("int1", hiring["id"])
 
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
@@ -218,19 +230,39 @@ def _preview_render(request, name, **ctx):
 
 
 app_mod._render = _preview_render
-folder_of = {"backend": backend["id"], "empty": roadmap["id"]}
+folder_of = {"backend": backend["id"], "empty": sales["id"], "hiring": hiring["id"]}
+# Frames shaped like Meet's speaker view, one tint per recording, standing in for the JPEGs the glue cuts from each video.
+TINTS = ["#3c4043", "#2d3a4a", "#3a3340", "#2f403a", "#40382d"]
+os.makedirs(f"{OUT}/thumbs", exist_ok=True)
+
+
+def frame_svg(seed, initials, x=0, y=0, w=1280, h=720):
+    tint = TINTS[seed % len(TINTS)]
+    return (f'<g transform="translate({x},{y}) scale({w / 1280},{h / 720})"><rect width="1280" height="720" fill="#202124"/><rect x="40" y="40" width="960" height="640" rx="12" fill="{tint}"/><circle cx="520" cy="330" r="96" fill="#5f6368"/><text x="520" y="362" font-family="Inter,Arial" font-size="88" font-weight="500" fill="#e8eaed" text-anchor="middle">{initials[0]}</text>'
+            + "".join(f'<rect x="1020" y="{40 + i * 216}" width="220" height="200" rx="10" fill="{TINTS[(seed + i + 1) % len(TINTS)]}"/><circle cx="1130" cy="{125 + i * 216}" r="40" fill="#5f6368"/><text x="1130" y="{139 + i * 216}" font-family="Inter,Arial" font-size="36" fill="#e8eaed" text-anchor="middle">{n}</text>' for i, n in enumerate(initials[1:4]))
+            + "</g>")
+
+
+PEOPLE = [["TM", "SK", "SG", "RB"], ["SG", "SK", "RB"], ["RB", "PN"], ["SK", "SG", "RV"], ["RB", "AD", "RS", "MP"]]
+for i, bot in enumerate(r["bot_id"] for r in w.jobs.listing()):
+    with open(f"{OUT}/thumbs/{bot}.svg", "w") as f:
+        f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">' + frame_svg(i, PEOPLE[i % len(PEOPLE)]) + "</svg>")
+with open(f"{OUT}/strip.svg", "w") as f:
+    f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 990" width="1600" height="990">' + "".join(frame_svg(i // 7, PEOPLE[(i // 9) % len(PEOPLE)], (i % 10) * 160, (i // 10) * 90, 160, 90) for i in range(110)) + "</svg>")
 pages = {
     "dashboard": ("/", health_ok), "dashboard-notready": ("/", health_bad), "status": ("/status", health_ok), "status-notready": ("/status", health_bad),
     "meetings": ("/meetings", health_ok), "meetings-filtered": ("/meetings?status=failed&days=30", health_ok),
-    "recordings": ("/recordings", None), "recordings-folder": (f"/recordings?folder={folder_of['backend']}", None), "recordings-empty": (f"/recordings?folder={folder_of['empty']}", None),
-    "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/inv", None), "watch-failed": ("/r/hpr", None),
+    "meetings-list": ("/meetings?view=list", health_ok), "meetings-upcoming": ("/meetings?tab=upcoming", health_ok),
+    "directories": ("/directories", None), "directories-folder": (f"/directories/{folder_of['hiring']}", None), "directories-subfolder": (f"/directories/{folder_of['backend']}?view=list", None), "directories-empty": (f"/directories/{folder_of['empty']}", None), "directories-unfiled": ("/directories/unfiled", None),
+    "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/adhoc", None), "watch-removed": ("/r/prod1", None), "watch-failed": ("/r/hpr", None),
     "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
 }
 for name, (path, h) in pages.items():
     app_mod._health = lambda request, h=h or health_ok: h
     r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"], "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
-    html = r.text.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
+    html = re.sub(r'https://meetings\.hiredue\.com/r/([A-Za-z0-9_-]+)/thumb\.jpg(\?v=\d+)?', r'./thumbs/\1.svg', r.text).replace("https://meetings.hiredue.com/r/prod2/strip.jpg?v=0", "./strip.svg")
+    html = html.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/prod1/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
     # Full-page screenshots repeat a sticky header mid-page as the capture scrolls; pin it static for the preview only.
     open(f"{OUT}/{name}.html", "w").write(html.replace("</head>", "<style>header{position:static!important}body>div.flex{position:relative}aside.sidebar{position:absolute!important;top:0;bottom:0;height:auto!important}.content{position:relative}.tabbar{position:absolute!important}</style></head>", 1))
     print("wrote", f"{OUT}/{name}.html", len(r.text), "bytes")
