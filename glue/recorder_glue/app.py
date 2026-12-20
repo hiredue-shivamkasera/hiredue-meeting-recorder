@@ -9,7 +9,7 @@ import threading
 import time
 from urllib.parse import quote, urlsplit
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -698,9 +698,8 @@ async def _form_or_json(request: Request, default_back: str, ok: str, work) -> A
     try:
         work(body)
     except HTTPException as e:
-        if e.status_code != 400:
-            raise
-        return _back(request, err=str(e.detail), path=back)
+        # A form post always lands back on a page; a missing folder sends people to the library rather than to that folder's own 404.
+        return _back(request, err=str(e.detail), path="/recordings" if e.status_code == 404 else back)
     return _back(request, ok=ok, path=back)
 
 
@@ -909,6 +908,27 @@ def watch(bot_id: str, request: Request):
     )
 
 
+CALENDAR_FIRST, CALENDAR_LAST = date(2020, 1, 1), date(2100, 12, 31)
+EVENTS_TTL_S = 60  # the calendar page asks Attendee for every event; flipping weeks should not repeat that each click
+
+
+def _calendar_events(request: Request) -> list[dict[str, Any]]:
+    """Attendee's events for recorder@'s calendar, reused for EVENTS_TTL_S."""
+    s: Settings = request.app.state.settings
+    worker = request.app.state.worker
+    cached = getattr(worker, "events_cache", None)  # on the worker, so a new worker (a restart, or a test) starts empty
+    if cached and time.monotonic() - cached[0] < EVENTS_TTL_S:
+        return cached[1]
+    events = list(worker.attendee.calendar_events(s.attendee_calendar_id))
+    worker.events_cache = (time.monotonic(), events)
+    return events
+
+
+def _in_range(event: dict[str, Any], start: date, end: date) -> bool:
+    t = dashboard._ist(event.get("start_time"))
+    return t is not None and start <= t.date() < end
+
+
 @app.get("/calendar")
 def calendar_page(request: Request):
     """Week (default) or month of meetings the recorder attended, in IST. ?all=1 adds scheduled and missed meetings; ?d=YYYY-MM-DD picks the week or month."""
@@ -924,6 +944,8 @@ def calendar_page(request: Request):
         anchor = datetime.strptime(qp.get("d", ""), "%Y-%m-%d").date()
     except ValueError:
         anchor = today
+    if not CALENDAR_FIRST <= anchor <= CALENDAR_LAST:
+        anchor = today  # the week after 9999-12-31 does not exist, and nobody needs year 1
     if view == "week":
         start = anchor - timedelta(days=anchor.weekday())
         end, prev, nxt = start + timedelta(days=7), start - timedelta(days=7), start + timedelta(days=7)
@@ -935,7 +957,7 @@ def calendar_page(request: Request):
         end = nxt + timedelta(days=(7 - nxt.weekday()) % 7)
         prev = (first - timedelta(days=1)).replace(day=1)
         label = first.strftime("%B %Y")
-    events = list(worker.attendee.calendar_events(s.attendee_calendar_id)) if show_all else []
+    events = [e for e in _calendar_events(request) if _in_range(e, start, end)] if show_all else []
     items = dashboard.calendar_items(worker.jobs.listing(5000), events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=worker.jobs.all_viewers())
     agenda: list[dict[str, Any]] = []
     for it in items:

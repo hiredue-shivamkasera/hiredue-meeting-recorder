@@ -458,3 +458,30 @@ def test_library_orders_by_when_the_meeting_happened(tmp_path):
     worker.jobs.seed("bot_old", meta={"title": "Oldest call", "date": "2026-11-01", "start_time": "2026-11-01T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
     html = client.get("/recordings", headers=as_user("a@hiredue.com")).text
     assert html.index("Newest call") < html.index("Weekly sync") < html.index("Oldest call")
+
+
+def test_calendar_survives_dates_at_the_edge_of_time(tmp_path):
+    client, worker = seeded(tmp_path)
+    for q in ("d=9999-12-31", "d=9999-12-31&view=month", "d=0001-01-01&view=month", "d=nonsense"):
+        assert client.get(f"/calendar?{q}", headers=as_user("a@hiredue.com")).status_code == 200, q
+
+
+def test_calendar_with_scheduled_meetings_asks_attendee_once_a_minute(tmp_path):
+    client, worker = seeded(tmp_path)
+    calls = []
+
+    def events(cal, since=None):
+        calls.append(1)
+        return [{"id": "e1", "name": "Planning", "start_time": "2026-12-16T05:00:00Z", "end_time": "2026-12-16T06:00:00Z", "attendees": [{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com"}], "raw": {"organizer": {"email": "a@hiredue.com"}}}]
+
+    worker.attendee.calendar_events = events
+    for d in ("2026-12-16", "2026-12-23"):
+        html = client.get(f"/calendar?all=1&d={d}", headers=as_user("a@hiredue.com")).text
+    assert len(calls) == 1 and "Planning" not in html  # the second week does not show the first week's meeting
+    assert "Planning" in client.get("/calendar?all=1&d=2026-12-16", headers=as_user("a@hiredue.com")).text
+
+
+def test_a_refused_form_post_always_lands_on_a_page(tmp_path):
+    client, worker = seeded(tmp_path)
+    r = client.post("/data/folders/999", data={"name": "x"}, headers={**as_user("a@hiredue.com"), **HTML}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/recordings?err=")
