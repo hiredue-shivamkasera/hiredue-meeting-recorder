@@ -23,6 +23,7 @@ from starlette.concurrency import run_in_threadpool
 from . import signature
 from .attendee import AttendeeClient
 from .calendar_sync import Rule, reconcile
+from .calendar_sync import active_bots as calendar_active_bots
 from .calendar_watch import WATCH_INTERVAL_SECONDS, CalendarWatch
 from .config import Settings
 from .gmail_invites import GmailInviteWatcher, events_already_in_a_call, switched_off_codes
@@ -78,9 +79,10 @@ class Worker:
         self.calendar_watch = CalendarWatch(lambda since: self.google.calendar_changes(since))
         self.gmail_invites = GmailInviteWatcher(google=lambda: self.google, attendee=self.attendee, jobs=self.jobs, email_domain=settings.email_domain, bot_name=settings.bot_name, transcription_model=settings.transcription_model, switched_off=self._switched_off_codes, bot_lock=self.bot_lock) if settings.gmail_invite_watch else None
         # On-demand actions run off the recording thread, and YouTube has a thread of its own: a 3 GB upload plus up to 20 minutes waiting for processing must hold back neither the next meeting's notes nor someone's "Create Google Doc".
-        self._action_qs: dict[str, queue.Queue[tuple[str, str]]] = {"youtube": queue.Queue(), "doc": queue.Queue()}
+        self._action_qs: dict[str, queue.Queue[tuple[str, str]]] = {"youtube": queue.Queue(), "doc": queue.Queue(), "notes": queue.Queue()}
         self._action_threads = [threading.Thread(target=self._action_loop, args=(q,), name=f"glue-actions-{lane}", daemon=True) for lane, q in self._action_qs.items()]
         self._last_sync: datetime | None = None
+        self._full_sync = False
         self.events_cache: tuple[float, list[dict[str, Any]]] | None = None
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
@@ -134,8 +136,8 @@ class Worker:
             log.exception("time backfill stopped")
 
     def _action_queue(self, action: str) -> queue.Queue[tuple[str, str]]:
-        """youtube has its own lane; doc and drive_share share the other."""
-        return self._action_qs["youtube" if action == "youtube" else "doc"]
+        """youtube has its own lane, and so does notes (Regenerate notes is a minute of model time and must not wait behind a Drive upload of a 3 GB MP4); doc and drive_share share the third."""
+        return self._action_qs[action if action in ("youtube", "notes") else "doc"]
 
     def pipeline(self) -> RecordingPipeline:
         p = RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
@@ -196,7 +198,9 @@ class Worker:
             log.exception("bot %s: leave check failed", bot_id)
 
     def enqueue(self, kind: str, ref: str = "") -> None:
-        if kind == "sync":
+        if kind in ("sync", "sync_full"):
+            if kind == "sync_full":
+                self._full_sync = True  # the next sync asks Attendee for every event, not only those changed since the last one
             self._sync_wanted.set()  # requests that pile up while a sync runs collapse into one more
             return
         if kind == "recording":
@@ -244,11 +248,21 @@ class Worker:
     def _switched_off_codes(self, now: datetime) -> set[str]:
         return switched_off_codes(list(self.attendee.calendar_events(self.s.attendee_calendar_id)), self.jobs.overrides(), self.s.no_rec_tag, now)
 
+    def _since(self) -> datetime | None:
+        """updated_after for the next calendar fetch: None (every event) on the first sync after start, after a Vocabulary save (sync_full: every scheduled bot may need remaking) and while any meeting waits for a recorder whose create failed (needs_bot), else ten minutes before the last sync."""
+        full = self._full_sync or not self._last_sync or bool(self.jobs.needs_bot())
+        self._full_sync = False  # cleared before the fetch, so a save during this sync asks for one more full sync
+        return None if full else self._last_sync - timedelta(minutes=10)
+
+    def _live_event_ids(self, events: list[dict[str, Any]]) -> set[str]:
+        bots = self.attendee.active_bots()
+        return ({(b.get("metadata") or {}).get("event_id") for b in bots} - {None, ""}) | events_already_in_a_call(events, bots, datetime.now(timezone.utc))
+
     def sync(self) -> dict[str, int]:
         if not self.s.attendee_calendar_id:
             log.warning("ATTENDEE_CALENDAR_ID not set, skipping sync")
             return {}
-        since = (self._last_sync - timedelta(minutes=10)) if self._last_sync else None
+        since = self._since()
         epoch = events_epoch(self)
         events = list(self.attendee.calendar_events(self.s.attendee_calendar_id, since))
         with self._timer_lock:
@@ -256,13 +270,35 @@ class Worker:
         finished_event_ids = self.jobs.recorded_event_ids() | left
         overrides = self.jobs.overrides()
         with self.bot_lock:
-            bots = self.attendee.active_bots()
-            live_event_ids = ({(b.get("metadata") or {}).get("event_id") for b in bots} - {None, ""}) | events_already_in_a_call(events, bots, datetime.now(timezone.utc))
-            counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids, transcription_prompt=glossary_mod.transcription_prompt(glossary_mod.load(self.jobs)))
+            live_event_ids = self._live_event_ids(events)
+        report: dict[str, Any] = {}
+        # bot_lock is taken per bot inside reconcile (guard), so Record now and the Gmail watcher wait for one create, not a whole pass of remakes. A meeting that has already started is checked again under the lock before a bot is sent in.
+        counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids, transcription_prompt=glossary_mod.transcription_prompt(glossary_mod.load(self.jobs)), guard=lambda: self.bot_lock, still_free=lambda ev: ev["id"] not in self._live_event_ids([ev]), report=report)
+        self._settle_needs_bot(events, report, overrides, finished_event_ids | live_event_ids, full=since is None)
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         self.refresh_events(events, full=since is None, epoch=epoch)
         return counts
+
+    def _settle_needs_bot(self, events: list[dict[str, Any]], report: dict[str, Any], overrides: dict[str, bool], done_ids: set[str], *, full: bool) -> None:
+        """Records meetings this sync left without the bot they want (needs_bot, shown on Health) and clears those that got one, no longer want one (over, switched off, no-rec, deleted) or already have one. A meeting missing from a full fetch no longer exists."""
+        for eid, (title, reason) in (report.get("failed") or {}).items():
+            self.jobs.mark_needs_bot(eid, title, reason)
+        pending = set(self.jobs.needs_bot()) - set(report.get("failed") or {})
+        if not pending:
+            return
+        by_id = {e.get("id"): e for e in events}
+        now = datetime.now(timezone.utc)
+        settled = set()
+        for eid in pending:
+            ev = by_id.get(eid)
+            if ev is None:
+                if full:
+                    settled.add(eid)
+                continue
+            if eid in (report.get("created_ids") or set()) or eid in done_ids or calendar_active_bots(ev) or not self.rule.wants_bot(ev, now, overrides):
+                settled.add(eid)
+        self.jobs.clear_needs_bot(settled)
 
     def refresh_events(self, fetched: list[dict[str, Any]], *, full: bool, epoch: int) -> None:
         """Refills the events cache from what sync() just fetched, so the next Meetings or Calendar view does not wait on Attendee. A full fetch replaces the cache; an incremental one (events changed since the last sync) is merged into it by id; with nothing to merge into, the full list is asked for once. Nothing is stored if the cache was invalidated after the fetch began (store_events)."""
@@ -554,6 +590,7 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "recent_jobs": lambda: status_mod.check_recent_jobs(worker.jobs.recent(5)),
         "recording_now": recording_now,
         "gmail_invites": lambda: status_mod.check_gmail_watch(getattr(worker, "gmail_invites", None)),
+        "needs_bot": lambda: status_mod.check_needs_bot(worker.jobs.needs_bot()),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
 
@@ -575,19 +612,21 @@ def status(request: Request):
 
 @app.get("/vocabulary")
 def vocabulary(request: Request):
-    """The Vocabulary page: HireDue's own words, which transcription and notes should spell right (glossary.py). Everyone signed in can read it; HireDue people and founders can edit it."""
+    """The Vocabulary page: HireDue's own words, which transcription and notes should spell right (glossary.py). HireDue people and founders read and edit it; someone given access to a single recording gets a 403, since the list names clients and colleagues."""
     s: Settings = request.app.state.settings
     user = _user(request)
+    if not _staff(s, user):
+        raise HTTPException(status_code=403, detail="The vocabulary is for HireDue people.")
     stored = request.app.state.worker.jobs.glossary()
     g = glossary_mod.parse(stored["text"])
     prompt = glossary_mod.transcription_prompt(g)
-    in_prompt = prompt.count(", ") + 1 if prompt else 0
+    in_prompt = len(glossary_mod.prompt_terms(g.terms))
     return _render(request, "vocabulary.html", page="vocabulary", user=user, health=_cached_health(request), stored=stored, g=g, prompt=prompt, in_prompt=in_prompt, prompt_limit=glossary_mod.PROMPT_CHARS, max_chars=glossary_mod.MAX_CHARS, can_edit=_staff(s, user))
 
 
 @app.post("/vocabulary")
 async def save_vocabulary(request: Request):
-    """Saves the word list. A form post goes back to the page with a message; fetch() gets {"text", "terms", "fixes"} or 400/403 {detail}. Saving asks for a calendar sync, which remakes scheduled recorders with the new transcription prompt."""
+    """Saves the word list. A form post goes back to the page with a message; fetch() gets {"text", "terms", "fixes"} or 400/403 {detail}. Saving asks for a full calendar sync (every event, not only recently changed ones), which remakes every scheduled recorder with the new transcription prompt."""
     s: Settings = request.app.state.settings
     worker = request.app.state.worker
     user = _user(request)
@@ -596,11 +635,14 @@ async def save_vocabulary(request: Request):
     if not _staff(s, user):
         return _back(request, err="Only HireDue people can change the vocabulary.", path="/vocabulary") if form else JSONResponse({"detail": "Only HireDue people can change the vocabulary."}, status_code=403)
     try:
-        text = glossary_mod.validate(str(body.get("text", "")))
+        raw = body.get("text", "")
+        if not isinstance(raw, str):
+            raise ValueError("text must be a string: the list, one entry per line.")
+        text = glossary_mod.validate(raw)
     except ValueError as e:
         return _back(request, err=str(e), path="/vocabulary") if form else JSONResponse({"detail": str(e)}, status_code=400)
     worker.jobs.save_glossary(text, user)
-    worker.enqueue("sync")
+    worker.enqueue("sync_full")
     g = glossary_mod.parse(text)
     log.info("vocabulary saved by %s: %d terms, %d fixes", user, len(g.terms), len(g.fixes))
     if form:
@@ -1222,14 +1264,23 @@ async def update_folder(folder_id: int, request: Request):
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         fs = _folders(request)
+        # Every field is checked before any is written, so a bad parent cannot leave a half-saved rename or colour behind.
+        _folder_call(fs.get, folder_id)
         if "color" in body:
             if not _staff(request.app.state.settings, user):
                 raise HTTPException(status_code=403, detail="Only HireDue people can colour folders.")
-            _folder_call(fs.set_color, folder_id, str(body["color"] or ""))
+            color = _folder_call(fs.check_color, str(body["color"] or ""))
         if "name" in body:
-            _folder_call(fs.rename, folder_id, str(body["name"]))
+            name = _folder_call(fs.check_name, str(body["name"]))
         if "parent_id" in body:
-            _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
+            parent = _int_or_none(body["parent_id"])
+            _folder_call(fs.check_move, folder_id, parent)
+        if "color" in body:
+            _folder_call(fs.set_color, folder_id, color)
+        if "name" in body:
+            _folder_call(fs.rename, folder_id, name)
+        if "parent_id" in body:
+            _folder_call(fs.move, folder_id, parent)
         return _folder_call(fs.get, folder_id)
 
     return await _form_or_json(request, f"/directories/{folder_id}", "Folder saved.", work)
@@ -1415,7 +1466,7 @@ def calendar_page(request: Request):
         grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
     items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants)
     with timed(request, "colors"):
-        _paint(request, items, listing)
+        _paint(request, items, user)
     agenda: list[dict[str, Any]] = []
     for it in items:
         day = datetime.fromisoformat(it["start"]).date()
@@ -1432,14 +1483,14 @@ def calendar_page(request: Request):
     )
 
 
-def _paint(request: Request, items: list[dict[str, Any]], listing: list[dict[str, Any]]) -> None:
-    """Sets each calendar block's 'color': a recording's own folder colour (views.FolderColors), and for a scheduled meeting the colour of its series' newest coloured recording. Missed blocks keep their warning look. Three small queries for the whole page."""
+def _paint(request: Request, items: list[dict[str, Any]], user: str) -> None:
+    """Sets each calendar block's 'color': a recording's own folder colour (views.FolderColors), and for a scheduled meeting the colour of its series' newest coloured recording among those the viewer can open (_visible, as on Meetings), so a series colour never comes from a recording the viewer cannot see. Missed blocks keep their warning look. Three small queries for the whole page."""
     fs = _folders(request)
     colors = views.FolderColors(views.folder_options(fs.tree()), fs.color_picks())
     if not colors.color:
         return
     by_bot = colors.by_bot(fs.memberships())
-    by_series = views.series_colors([(j["bot_id"], (j.get("state") or {}).get("series_id") or "") for j in listing], by_bot)
+    by_series = views.series_colors([(r["bot_id"], r["series_id"]) for r in _visible(request, user)], by_bot)
     for it in items:
         it["color"] = by_bot.get(it["bot_id"], "") if it["kind"] == "recorded" else by_series.get(it.get("series_id") or "", "") if it["kind"] == "scheduled" else ""
 

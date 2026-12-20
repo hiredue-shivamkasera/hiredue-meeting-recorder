@@ -79,11 +79,34 @@ class FolderStore:
             self._require(c, folder_id)
             c.execute("UPDATE folders SET name = ? WHERE id = ?", (name, folder_id))
 
-    def set_color(self, folder_id: int, color: str | None) -> None:
-        """Gives a folder one of COLORS, or none with None or ''. Raises FolderError for any other value."""
+    @staticmethod
+    def check_color(color: str | None) -> str | None:
+        """The colour as stored: one of COLORS, or None for '' and None. Raises FolderError for any other value."""
         color = (color or "").strip().lower() or None
         if color is not None and color not in COLORS:
             raise FolderError(f"Pick one of: {', '.join(COLORS)}")
+        return color
+
+    def check_name(self, name: str) -> str:
+        return self._name(name)
+
+    def check_move(self, folder_id: int, new_parent_id: int | None) -> None:
+        """Raises what move() would (KeyError for a missing folder, FolderError for a cycle) without changing anything."""
+        with self._conn() as c:
+            self._check_move(c, folder_id, new_parent_id)
+
+    def _check_move(self, c: sqlite3.Connection, folder_id: int, new_parent_id: int | None) -> None:
+        self._require(c, folder_id)
+        self._require(c, new_parent_id)
+        cursor = new_parent_id
+        while cursor is not None:
+            if cursor == folder_id:
+                raise FolderError("A folder cannot go inside itself or one of its own subfolders")
+            cursor = c.execute("SELECT parent_id FROM folders WHERE id = ?", (cursor,)).fetchone()["parent_id"]
+
+    def set_color(self, folder_id: int, color: str | None) -> None:
+        """Gives a folder one of COLORS, or none with None or ''. Raises FolderError for any other value."""
+        color = self.check_color(color)
         with self._lock, self._conn() as c:
             self._require(c, folder_id)
             c.execute("UPDATE folders SET color = ? WHERE id = ?", (color, folder_id))
@@ -111,13 +134,7 @@ class FolderStore:
     def move(self, folder_id: int, new_parent_id: int | None) -> None:
         """Reparents a folder; None moves it to the top level. Refuses to put a folder inside itself or any folder below it."""
         with self._lock, self._conn() as c:
-            self._require(c, folder_id)
-            self._require(c, new_parent_id)
-            cursor = new_parent_id
-            while cursor is not None:
-                if cursor == folder_id:
-                    raise FolderError("A folder cannot go inside itself or one of its own subfolders")
-                cursor = c.execute("SELECT parent_id FROM folders WHERE id = ?", (cursor,)).fetchone()["parent_id"]
+            self._check_move(c, folder_id, new_parent_id)
             c.execute("UPDATE folders SET parent_id = ? WHERE id = ?", (new_parent_id, folder_id))
 
     def delete(self, folder_id: int) -> None:

@@ -121,6 +121,13 @@ def check_gmail_watch(watcher: Any) -> dict[str, Any]:
     return ok(f"reading recorder@'s inbox every minute, last read {last.astimezone(IST).strftime('%H:%M IST')}" if last else "on, first read within a minute of start-up")
 
 
+def check_needs_bot(pending: dict[str, dict[str, str]]) -> dict[str, Any]:
+    """Meetings whose recorder could not be created (JobStore.needs_bot); every calendar sync retries them, so this clears itself once Attendee accepts the bot."""
+    if not pending:
+        return ok("every meeting that wants a recorder has one")
+    return fail(f"{len(pending)} meeting(s) waiting for a recorder; every calendar sync retries them", rows=[f"{v['title'] or eid}: {v['reason']}" for eid, v in pending.items()])
+
+
 def run_checks(deps: dict[str, CheckFn], timeout: float = 25.0) -> dict[str, dict[str, Any]]:
     """Runs every check in parallel; a check that raises or hangs becomes a failure with the reason."""
     out: dict[str, dict[str, Any]] = {}
@@ -147,6 +154,7 @@ LABELS = {
     "recent_jobs": "Recent recordings",
     "recording_now": "Recording right now",
     "gmail_invites": "Meet email invites (Add people)",
+    "needs_bot": "Recorders waiting to be re-sent",
 }
 
 
@@ -157,6 +165,7 @@ RECOVERY = {
     "attendee_api": "On the VM: `docker compose logs attendee-app` and `docker compose up -d attendee-app`.",
     "attendee_containers": "On the VM: `cd /opt/meeting-recorder/hiredue-meeting-recorder && docker compose up -d`, then reload this page.",
     "calendar": "Reconnect recorder@'s calendar: run `scripts/connect_calendar.py` from hiredue-dev, then redeploy the glue.",
+    "needs_bot": "Usually clears at the next calendar sync. If it stays, check the Attendee API row and `docker compose logs attendee-app`, then switch the meeting off and on again on the Upcoming tab to force a fresh sync.",
     "google": "Mint the account token again: `scripts/google_oauth_bootstrap.py` signed in as recorder@, then `scripts/render-env.sh` and redeploy the glue.",
     "ai_models": "Check ai.hiredue.com and the `meeting-recorder` key in LiteLLM; the models must be on that key.",
     "disk": "On the VM: `docker image prune` and delete MP4s older than three days from the glue's work directory.",

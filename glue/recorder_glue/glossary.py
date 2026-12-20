@@ -11,6 +11,9 @@ from typing import Any
 
 MAX_CHARS = 20_000  # what the Vocabulary page accepts; a list this long is already far past what either prompt can carry
 MAX_LINES = 500
+MAX_TERM = 100  # characters in one term or one wrong spelling; longer is a pasted sentence, not a word
+# Characters that continue a word beyond \w: combining accents, Devanagari and the other Indic scripts (their vowel signs and viramas are combining marks, which \w does not match), and zero-width joiners. Without them 'कम' would match inside 'कमी'.
+_WORDISH = r"\w\u0300-\u036F\u0900-\u0963\u0966-\u0DFF\u200C\u200D"  # U+0964 and U+0965 (। and ॥, the Devanagari full stops) end a word
 # OpenAI's transcription models read only the last 224 tokens of a prompt (their speech-to-text guide). Terms are short proper nouns that split into 3 or 4 characters a token, so about 700 characters keeps the whole prompt inside that window.
 PROMPT_CHARS = 700
 PROMPT_LEAD = "HireDue team meeting. Names and terms: "
@@ -71,21 +74,32 @@ def validate(text: str) -> str:
         raise ValueError(f"The list stops at {MAX_CHARS:,} characters; this one has {len(text):,}.")
     if text.count("\n") + 1 > MAX_LINES:
         raise ValueError(f"The list stops at {MAX_LINES} lines.")
+    for n, raw in enumerate(text.split("\n"), 1):
+        line = " ".join(raw.split())
+        if not line or line.startswith("#"):
+            continue
+        for part in re.split(r"\s*(?:→|->|=>)\s*|,", line):
+            if len(part.strip()) > MAX_TERM:
+                raise ValueError(f"Line {n}: “{part.strip()[:40]}…” is longer than {MAX_TERM} characters. Put one term or one spelling per entry.")
     return text
 
 
-def _prompt(terms: list[str] | tuple[str, ...], limit: int = PROMPT_CHARS) -> str:
-    if not terms:
-        return ""
-    out = PROMPT_LEAD
-    used = 0
+def prompt_terms(terms: list[str] | tuple[str, ...], limit: int = PROMPT_CHARS) -> list[str]:
+    """The terms, in the order written, that fit after the lead in limit characters. A term too long for the room left is skipped and the shorter ones after it still go in."""
+    used: list[str] = []
+    size = len(PROMPT_LEAD) + 1  # +1 for the closing full stop
     for t in terms:
-        piece = (", " if used else "") + t
-        if len(out) + len(piece) + 1 > limit:  # +1 for the closing full stop
-            break
-        out += piece
-        used += 1
-    return out + "." if used else ""
+        piece = len(t) + (2 if used else 0)
+        if size + piece > limit:
+            continue
+        used.append(t)
+        size += piece
+    return used
+
+
+def _prompt(terms: list[str] | tuple[str, ...], limit: int = PROMPT_CHARS) -> str:
+    used = prompt_terms(terms, limit)
+    return PROMPT_LEAD + ", ".join(used) + "." if used else ""
 
 
 def transcription_prompt(g: Glossary, limit: int = PROMPT_CHARS) -> str:
@@ -125,7 +139,7 @@ def _compile(fixes: list[tuple[str, str]] | tuple[tuple[str, str], ...]) -> Any:
         return None
     wrongs = sorted((w for w, _ in fixes), key=lambda w: (-len(w), w.casefold()))
     alts = "|".join(r"\s+".join(re.escape(part) for part in w.split()) for w in wrongs)
-    return re.compile(rf"(?<!\w)(?:{alts})(?!\w)", re.IGNORECASE)
+    return re.compile(rf"(?<![{_WORDISH}])(?:{alts})(?![{_WORDISH}])", re.IGNORECASE)
 
 
 def fix_text(text: str, g: Glossary) -> str:

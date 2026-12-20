@@ -269,7 +269,9 @@ class RecordingPipeline:
         self.attendee = attendee
         self.google = google
         self.jobs = jobs
-        self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines, glossary=self.glossary()))
+        # The default generator puts the list _write_notes read into the prompt, so the transcript fixes and the prompt always come from the same version of it.
+        self._notes_glossary: glossary_mod.Glossary | None = None
+        self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines, glossary=self._notes_glossary if self._notes_glossary is not None else self.glossary()))
         self.download = download or _download
         self.blobs = blobs
         self.confirm_poll_seconds = 30
@@ -344,7 +346,7 @@ class RecordingPipeline:
         """The Vocabulary list as it stands now; read at each use, so an edit applies to the next notes without a restart."""
         return glossary_mod.load(self.jobs)
 
-    def _fix_transcript(self, bot_id: str, st: dict[str, Any], g: glossary_mod.Glossary) -> dict[str, Any]:
+    def _fix_transcript(self, bot_id: str, st: dict[str, Any], g: glossary_mod.Glossary, touch: bool = True) -> dict[str, Any]:
         """Applies the list's wrong -> right fixes to the stored transcript. The first time a fix changes anything, the transcript as Attendee gave it is kept in transcript_raw, and every later run starts from that copy, so removing a fix from the list undoes it."""
         raw = st.get("transcript_raw") or st.get("transcript_lines") or []
         fixed = glossary_mod.fix_lines(raw, g)
@@ -353,20 +355,23 @@ class RecordingPipeline:
         updates: dict[str, Any] = {"transcript_lines": fixed}
         if "transcript_raw" not in st:
             updates["transcript_raw"] = raw
-        return self.jobs.save_state(bot_id, **updates)
+        return self.jobs.save_state(bot_id, touch=touch, **updates)
 
-    def _write_notes(self, bot_id: str, st: dict[str, Any]) -> dict[str, Any]:
-        """Fixes the transcript with the Vocabulary list, then writes notes from it with the list in the prompt."""
+    def _write_notes(self, bot_id: str, st: dict[str, Any], **extra: Any) -> dict[str, Any]:
+        """Reads the Vocabulary list once, fixes the transcript with it, then writes notes from that transcript with the same list in the prompt. extra is stored with the notes in the same write. Only that last write moves updated_at."""
         g = self.glossary()
-        st = self._fix_transcript(bot_id, st, g)
-        notes_md = self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"])
+        st = self._fix_transcript(bot_id, st, g, touch=False)
+        self._notes_glossary = g
+        try:
+            notes_md = self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"])
+        finally:
+            self._notes_glossary = None
         # blurb: the summary as plain text, kept beside the notes so list pages can show it without loading notes_md (JobStore.listing strips it)
-        return self.jobs.save_state(bot_id, notes_md=notes_md, blurb=notes_mod.blurb(notes_md), notes_version=notes_mod.NOTES_VERSION, glossary_version=g.version)
+        return self.jobs.save_state(bot_id, notes_md=notes_md, blurb=notes_mod.blurb(notes_md), notes_version=notes_mod.NOTES_VERSION, glossary_version=g.version, **extra)
 
     def _regenerate_notes(self, bot_id: str) -> None:
         """Regenerate notes: the fixes and the notes again with the current list. Nothing leaves the site: no upload, and an existing Google Doc keeps the text it was made with."""
-        self._write_notes(bot_id, self.jobs.state(bot_id))
-        self.jobs.save_state(bot_id, notes_regenerated_at=_now())
+        self._write_notes(bot_id, self.jobs.state(bot_id), notes_regenerated_at=_now())
 
     def _video_check(self, bot_id: str, blob_name: str | None) -> dict[str, Any]:
         """video_missing when there is no file or the blob is absent or empty, else video_checked_at. Empty when storage cannot be asked; the thumbnailer's pass tries again."""
@@ -422,19 +427,20 @@ class RecordingPipeline:
     def run_action(self, bot_id: str, action: str) -> dict[str, Any]:
         """Runs one on-demand action to the end, recording running/done/failed with the error in state['actions'][action]. Re-raises so the worker logs the failure."""
         reason = action_blocker(self.jobs.state(bot_id), action)
+        touch = action not in AGAIN  # Regenerate notes moves updated_at once, when the new notes are written, not on every status change
         if reason:
-            self.jobs.set_action(bot_id, action, status="failed", error=reason, at=_now())
+            self.jobs.set_action(bot_id, action, status="failed", error=reason, at=_now(), touch=touch)
             raise ValueError(reason)
-        self.jobs.set_action(bot_id, action, status="running", error=None, at=_now())
+        self.jobs.set_action(bot_id, action, status="running", error=None, at=_now(), touch=touch)
         try:
             if action != "notes":
                 self._purge_old_mp4s()
             {"youtube": self._youtube, "doc": self._doc, "drive_share": self._drive_share, "notes": self._regenerate_notes}[action](bot_id)
-            self.jobs.set_action(bot_id, action, status="done", error=None, at=_now())
+            self.jobs.set_action(bot_id, action, status="done", error=None, at=_now(), touch=touch)
             return self.jobs.state(bot_id)
         except Exception as e:
             log.exception("action %s failed for bot %s", action, bot_id)
-            self.jobs.set_action(bot_id, action, status="failed", error=f"{type(e).__name__}: {e}"[:2000], at=_now())
+            self.jobs.set_action(bot_id, action, status="failed", error=f"{type(e).__name__}: {e}"[:2000], at=_now(), touch=touch)
             raise
 
     def _names(self, st: dict[str, Any]) -> tuple[str, str, str, str]:
