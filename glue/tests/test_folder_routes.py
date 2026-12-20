@@ -54,14 +54,30 @@ def test_plain_forms_add_and_remove_and_land_back_on_the_watch_page(tmp_path):
     assert r.status_code == 303 and client.get("/data/recordings/bot_1/folders", headers=me).json() == {"folders": []}
 
 
-def test_the_v2_move_route_replaces_every_folder(tmp_path):
+def test_the_v2_move_route_adds_and_null_unfiles(tmp_path):
+    # Replacing would silently drop folders someone filed the recording in from the v3 page.
     client, worker = seeded(tmp_path)
     me = as_user("a@hiredue.com")
     f = folders(client, me, ("A", None), ("B", None), ("C", None))
     for name in ("A", "B"):
         client.post("/data/recordings/bot_1/folders", json={"folder_id": f[name]["id"]}, headers=me)
     r = client.post("/data/recordings/bot_1/folder", json={"folder_id": f["C"]["id"]}, headers=me).json()
-    assert r["folder"]["id"] == f["C"]["id"] and [x["name"] for x in r["folders"]] == ["C"]
+    assert [x["name"] for x in r["folders"]] == ["A", "B", "C"]
+    assert client.post("/data/recordings/bot_1/folder", json={"folder_id": None}, headers=me).json()["folders"] == []
+
+
+def test_people_added_on_the_access_panel_cannot_file_the_recording(tmp_path):
+    client, worker = seeded(tmp_path)
+    me = as_user("a@hiredue.com")
+    f = folders(client, me, ("A", None))
+    client.post("/data/recordings/bot_1/access", json={"email": "c@hiredue.com"}, headers=me)
+    watcher = as_user("c@hiredue.com")
+    assert client.get("/data/recordings/bot_1/folders", headers=watcher).status_code == 200
+    assert client.post("/data/recordings/bot_1/folders", json={"folder_id": f["A"]["id"]}, headers=watcher).status_code == 403
+    assert client.post("/data/recordings/bot_1/folder", json={"folder_id": f["A"]["id"]}, headers=watcher).status_code == 403
+    client.post("/data/recordings/bot_1/folders", json={"folder_id": f["A"]["id"]}, headers=me)
+    assert client.delete(f"/data/recordings/bot_1/folders/{f['A']['id']}", headers=watcher).status_code == 403
+    assert client.post(f"/data/recordings/bot_1/folders/{f['A']['id']}/remove", headers=watcher).status_code == 403
 
 
 def test_one_recording_in_two_folders_shows_in_both(tmp_path):

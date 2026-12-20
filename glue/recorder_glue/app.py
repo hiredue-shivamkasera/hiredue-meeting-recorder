@@ -127,7 +127,9 @@ class Worker:
         return self._action_qs["youtube" if action == "youtube" else "doc"]
 
     def pipeline(self) -> RecordingPipeline:
-        return RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+        p = RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
+        p.blobs = self.blobs  # lets the run check the MP4's size when it first stores the blob name
+        return p
 
     def request_action(self, bot_id: str, action: str, by: str) -> dict[str, Any]:
         """Queues an on-demand action unless it is already queued, running or done; returns its state entry. Raises ValueError when the recording is not ready for it."""
@@ -719,8 +721,13 @@ IMAGE_CACHE_S = 600  # the browser reuses a thumbnail redirect this long; blob.I
 
 
 def _image_redirect(request: Request, bot_id: str, which: str) -> RedirectResponse:
-    job = _viewable(request, _user(request), bot_id)
-    st = job["state"]
+    """A grid page asks for dozens of these at once, so the access check reads the state without transcript and notes, once."""
+    s: Settings = request.app.state.settings
+    user = _user(request)
+    jobs = request.app.state.worker.jobs
+    st = jobs.light_state(bot_id)
+    if st is None or not access.can_view_recording(user, st, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
+        raise HTTPException(status_code=404, detail="no such recording")
     name = st.get("thumb") if which == "thumb" else (st.get("strip") or {}).get("blob")
     if not name:
         raise HTTPException(status_code=404, detail=f"no {which} for this recording yet")
@@ -833,14 +840,17 @@ async def remove_viewer(bot_id: str, request: Request):
 
 @app.post("/data/recordings/{bot_id}/folder")
 async def file_recording(bot_id: str, request: Request):
-    """v2's Move to folder, kept for the v2 page: body {"folder_id": n} makes n the recording's only folder; {"folder_id": null} or an empty value takes it out of every folder. Multi-folder callers use /data/recordings/{id}/folders."""
+    """v2's Move to folder, kept for old pages: body {"folder_id": n} adds folder n to the ones the recording is already in; {"folder_id": null} or an empty value takes it out of every folder. New callers use /data/recordings/{id}/folders."""
     user = _user(request)
-    _viewable(request, user, bot_id)
+    _manageable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         raw = body.get("folder_id")
         try:
-            _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None, by=user)
+            if raw in (None, ""):
+                _folders(request).assign(bot_id, None, by=user)
+            else:
+                _folders(request).add(bot_id, int(raw), user)
         except KeyError as e:
             raise HTTPException(status_code=404, detail="no such folder") from e
         except (TypeError, ValueError) as e:
@@ -859,9 +869,9 @@ def recording_folders(bot_id: str, request: Request) -> dict[str, Any]:
 
 @app.post("/data/recordings/{bot_id}/folders")
 async def add_to_folder(bot_id: str, request: Request):
-    """Body {"folder_id": n} (JSON or form) puts the recording in folder n as well as wherever it already is."""
+    """Body {"folder_id": n} (JSON or form) puts the recording in folder n as well as wherever it already is. Founders and invitees only: people added on the Access panel watch, they do not file."""
     user = _user(request)
-    _viewable(request, user, bot_id)
+    _manageable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         folder_id = _int_or_none(body.get("folder_id"))
@@ -876,8 +886,8 @@ async def add_to_folder(bot_id: str, request: Request):
 @app.delete("/data/recordings/{bot_id}/folders/{folder_id}")
 @app.post("/data/recordings/{bot_id}/folders/{folder_id}/remove")  # the same, for an HTML form, which cannot send DELETE
 async def remove_from_folder(bot_id: str, folder_id: int, request: Request):
-    """Takes the recording out of one folder and leaves the others. Removing it from a folder it is not in is not an error."""
-    _viewable(request, _user(request), bot_id)
+    """Takes the recording out of one folder and leaves the others. Removing it from a folder it is not in is not an error. Founders and invitees only."""
+    _manageable(request, _user(request), bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         _folders(request).remove(bot_id, folder_id)
