@@ -190,10 +190,10 @@ class JobStore:
         """recent() without each recording's transcript and notes text, for pages that list recordings: a 400-recording library would otherwise parse tens of megabytes of transcript per page view. state['notes_md'] is 'y' or '' so "has notes" still reads true or false."""
         light = "json_set(json_remove(state, '$.transcript_lines', '$.notes_md'), '$.notes_md', CASE WHEN coalesce(json_extract(state, '$.notes_md'), '') <> '' THEN 'y' ELSE '' END)"
         with self._conn() as c:
-            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {light} AS state FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {light} AS state FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
 
     def recent(self, limit: int = 50) -> list[dict[str, Any]]:
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM jobs ORDER BY updated_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
