@@ -81,7 +81,7 @@
     .ev-chip { @apply flex flex-row-reverse justify-end gap-1 px-1.5 py-0.5; } .ev-chip .ev-time { @apply shrink-0; } .ev-chip .ev-line { @apply min-w-0; }
     .week-head, .week-body { @apply grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))]; } .week-head { @apply border-b; }
     .week-day { @apply flex flex-col items-center gap-0.5 py-2; } .week-num { @apply flex h-8 w-8 items-center justify-center rounded-full text-base font-semibold; } .week-day.today .week-num { @apply bg-primary text-primary-foreground; }
-    .week-scroll { @apply max-h-[40rem] overflow-y-auto pt-2; } .week-body { @apply relative; }
+    .week-scroll { @apply max-h-[40rem] overflow-y-auto; } .week-body { @apply relative mt-2; }
     .week-gutter { @apply relative; } .week-gutter span { @apply absolute right-2 -translate-y-1/2 text-[11px] tabular-nums text-muted-foreground; }
     .week-col { @apply relative border-l border-border; background-image: repeating-linear-gradient(to bottom, hsl(var(--border) / 0.8) 0 1px, transparent 1px var(--hour)); } .week-col.today { @apply bg-muted/40; }
     /* Google Calendar's red now-line, kept because everyone reads it at a glance; it is a clock, not a status. */
@@ -114,7 +114,10 @@
     .rec-title a::after { content: ""; @apply absolute inset-0 rounded-lg; } .rec-title a:focus-visible { outline: none; } .rec-title a:focus-visible::after { outline: 2px solid hsl(var(--ring)); outline-offset: 2px; }
     .rec-foot :is(a, button) { @apply relative z-[1]; } .rec-foot button:disabled { pointer-events: auto; cursor: not-allowed; } .rec-tags .tag, .rec-meta [title], .rec-col-people { @apply relative z-[1]; } .rec-menu { @apply z-[1]; } .rec-menu[open] { @apply z-30; }
     .rec-meta { @apply mt-1 flex min-w-0 flex-wrap gap-x-1.5 text-sm text-muted-foreground; }
-    .rec-blurb { @apply hidden; }
+    /* v6: one quiet line under the meta line, in the grid and the list alike: the folder chips (list only) and the summary, cut with an ellipsis. Smaller than the meta, never lighter than muted-foreground, so it stays AA in both themes. */
+    .rec-desc { @apply mt-1 flex min-w-0 items-center gap-1.5; } .rec-desc:empty { @apply hidden; } .rec-folders { @apply hidden; }
+    .rec-blurb { @apply min-w-0 flex-1 truncate text-xs leading-5 text-muted-foreground; }
+    @container lib (max-width: 36rem) { .rec-desc { @apply flex-wrap gap-y-1; } .rec-blurb { flex-basis: 100%; } }  /* phones: chips on their line, the summary on the next, so neither is squeezed to a word */
     .rec-tags { @apply mt-2 flex flex-wrap gap-1; } .rec-tags:empty { @apply hidden; }
     .rec-foot { @apply hidden; } .rec-col { @apply hidden; }
     .rec-menu { @apply -mr-2 -mt-1 shrink-0; } .rec-menu .menu-panel { @apply top-full; }
@@ -133,10 +136,9 @@
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-flag { @apply left-1 top-1 px-1 text-[10px]; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-body { display: contents; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-main { @apply col-start-2 row-start-1; }
-        :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-blurb { @apply mt-1 line-clamp-2 text-sm leading-5 text-muted-foreground; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-tags { @apply mt-1.5; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-foot { @apply col-start-2 col-end-[-2] row-start-2 flex flex-wrap items-center gap-1.5; }
-    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-folders { @apply flex flex-wrap gap-1; } .rec-folders:empty { display: none !important; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-foot { @apply col-start-2 col-end-[-2] row-start-2 hidden flex-wrap items-center gap-1.5 sm:flex; }
+    :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-folders { @apply flex max-w-[60%] shrink-0 gap-1 overflow-hidden; } .rec-folders:empty { display: none !important; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .no-video .rec-clock { @apply hidden; }
     /* Date and Length get columns once the list is 48rem wide, People at 58rem (until then the line under the title still names the people); narrower lists (phones, Directories beside its tree) keep them in the line under the title, so the title never gets squeezed. Sized by the list, not the window. */
     @container lib (min-width: 48rem) { :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec, .lib-head) { grid-template-columns: 9rem minmax(0,1fr) 6rem 5rem 2rem; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .lib-head { display: grid; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-col { display: block; } :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) :is(.rec-col-people, .lib-head .rec-col:nth-child(4)) { display: none; } }
@@ -144,7 +146,7 @@
     .rec-col { @apply truncate whitespace-nowrap text-sm leading-5 text-muted-foreground; }
     :is(html[data-lib-view=list] .lib:not([data-view=grid]), .lib[data-view=list]) .rec-menu { @apply col-start-[-2] row-start-1 m-0 -mt-1.5; }
     .rec[hidden] { display: none; }
-    .lib-head .rec-col { @apply text-xs font-medium; } .rec-folders .chip { @apply gap-1; }
+    .lib-head .rec-col { @apply text-xs font-medium; } .rec-folders .chip { @apply min-w-0 max-w-[10rem] gap-1; }
 
     .dir-side { @apply sticky top-6 max-h-[calc(100vh-3rem)] flex-col rounded-lg border bg-background p-2 shadow-sm; }
     .dir-side .tree-link { @apply px-2; }
@@ -198,4 +200,50 @@
     .week-col { cursor: cell; touch-action: pan-y; } .week-col .ev { cursor: pointer; }
     .slot-ghost { @apply pointer-events-none absolute inset-x-1 z-[3] rounded-md border-2 border-primary bg-primary/10 px-2 py-1 text-xs font-medium text-foreground; }
     .month-cell { cursor: cell; } .month-cell a { cursor: pointer; }
+  
+    .cdot { @apply inline-block h-2 w-2 shrink-0 self-center rounded-full; background-color: hsl(var(--fc-dot, var(--faint))); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / 0.12); } .cdot[hidden] { display: none; }
+    .chip.fc { @apply border-transparent; background-color: hsl(var(--fc)); color: hsl(var(--fc-ink)); } .chip-link.fc:hover { color: hsl(var(--fc-ink)); filter: brightness(0.97); }
+    .ev-recorded.fc, .dark .ev-recorded.fc { background-color: hsl(var(--fc)); color: hsl(var(--fc-ink)); box-shadow: inset 3px 0 0 hsl(var(--fc-dot)); } .ev-recorded.fc:hover, .dark .ev-recorded.fc:hover { background-color: hsl(var(--fc)); filter: brightness(0.96); } .dark .ev-recorded.fc:hover { filter: brightness(1.15); }
+    .ev-scheduled.fc { border-color: hsl(var(--fc-dot)); background-color: hsl(var(--fc) / 0.45); color: hsl(var(--fc-ink)); }
+    .bar-recorded.fc, .dark .bar-recorded.fc { background-color: hsl(var(--fc-dot)); } .bar-scheduled.fc { border-color: hsl(var(--fc-dot)); }
+    .folder-tile-icon.fc { background-color: hsl(var(--fc)); color: hsl(var(--fc-ink)); }
+    .swatches { @apply flex flex-wrap items-center gap-2; }
+    .swatch { @apply relative flex h-7 w-7 items-center justify-center rounded-full border transition-shadow; background-color: hsl(var(--fc, var(--background))); color: hsl(var(--fc-ink, var(--muted-foreground))); }
+    .swatch:hover { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--border)); } .swatch[aria-pressed=true] { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 4px hsl(var(--ring)); } .swatch svg { @apply hidden; } .swatch[aria-pressed=true] svg { @apply block; }
+    .dark .swatch:not(.swatch-none) { background-color: hsl(var(--fc-dot)); color: hsl(var(--primary-foreground)); }
+    .swatch-none { background-image: linear-gradient(135deg, transparent 45%, hsl(var(--faint)) 45% 55%, transparent 55%); }
+    /* Folder picker: the colour button beside a coloured folder picks which colour the recording shows when it sits in several; it only counts for folders the recording is in, so it is dimmed and inert on the others. */
+    .fp-item { @apply flex items-center gap-1; } .fp-item > form:first-child { @apply min-w-0 flex-1; }
+    .fp-color { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent; } .fp-color .cdot { @apply h-3 w-3; } .fp-color[aria-pressed=true] .cdot { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 3.5px hsl(var(--fc-dot)); }
+    .fp-item:has(.fp-row[aria-pressed=false]) .fp-color { @apply pointer-events-none opacity-40; }
+
+    /* v6: watch page. The four ways to get the recording out sit on one line that never wraps: labels drop to icons (title and aria-label keep the words) when the bar is narrow. Email notes, Folders and Access sit under it as a quieter row of ghost buttons. */
+    .act-bar { container: acts / inline-size; }
+    .act-row { @apply flex flex-nowrap items-center gap-2; } .act-row > form { @apply inline-flex shrink-0; } .act-row > :is(a, button) { @apply shrink-0; }
+    .act-label { @apply hidden; } @container acts (min-width: 33rem) { .act-label { display: inline; } }
+    @container acts (max-width: 44rem) { .act-row { @apply gap-1.5; } .act-row .btn { @apply gap-1.5 px-2.5; } }
+    .act-row.act-snug .act-dl .act-label, .act-row.act-tight .act-label { display: none; }
+    .act-sub { @apply -mb-1 -ml-2 mt-1.5 flex flex-wrap items-center gap-0.5 text-muted-foreground; } .act-sub .btn { @apply font-normal; } .act-count { @apply tabular-nums text-muted-foreground; }
+    .scroll-box { @apply max-h-[36rem] overflow-y-auto; }
+
+    /* v6: Calendar like Google's. From md up the week view fills the window under the page header and only the hour grid scrolls; the day header sticks to its top. Phones get the agenda list and scroll the page as usual. */
+    .week-head { @apply sticky top-0 z-[4] bg-background; }
+    .week-scroll { overscroll-behavior: contain; }
+    @media (min-width: 768px) {
+      .cal-fill .content { height: 100dvh; } .cal-fill main { @apply flex min-h-0 flex-col; } .cal-fill main > div { @apply flex min-h-0 w-full flex-1 flex-col; } .cal-fill .content > footer { @apply hidden; }
+      .cal-fill .cal-card { @apply flex min-h-[26rem] flex-1 flex-col; } .cal-fill .cal-week { @apply flex min-h-0 flex-1 flex-col; } .cal-fill .week-scroll { @apply min-h-0 flex-1; max-height: none; }
+    }
+    .side-sub { @apply py-1.5; }
   }
+
+/* Outside @layer on purpose: templates build these class names from the stored colour (fc-{{ color }}), so Tailwind's content scan never sees them and would drop them from a layer. */
+/* v6: Folder colours (DESIGN.md). Eight soft pastels, each a tile background (--fc), the words on it (--fc-ink, AA on the tile and on the card in both themes) and a mid tone for dots and edges (--fc-dot). The .fc class turns a chip, a calendar block, an agenda bar or a folder tile into its colour. */
+.fc-yellow { --fc: 48 92% 88%; --fc-ink: 30 75% 24%; --fc-dot: 45 90% 55%; } .dark .fc-yellow { --fc: 45 30% 20%; --fc-ink: 46 80% 82%; --fc-dot: 45 70% 58%; }
+.fc-peach { --fc: 25 95% 89%; --fc-ink: 18 70% 28%; --fc-dot: 24 90% 62%; } .dark .fc-peach { --fc: 22 32% 21%; --fc-ink: 24 85% 84%; --fc-dot: 24 75% 62%; }
+.fc-rose { --fc: 350 85% 92%; --fc-ink: 345 55% 32%; --fc-dot: 350 75% 66%; } .dark .fc-rose { --fc: 345 28% 22%; --fc-ink: 350 80% 86%; --fc-dot: 350 65% 66%; }
+.fc-lavender { --fc: 260 75% 93%; --fc-ink: 262 40% 36%; --fc-dot: 260 60% 70%; } .dark .fc-lavender { --fc: 262 25% 23%; --fc-ink: 260 75% 87%; --fc-dot: 260 55% 70%; }
+.fc-sky { --fc: 204 85% 90%; --fc-ink: 205 65% 27%; --fc-dot: 204 75% 58%; } .dark .fc-sky { --fc: 205 35% 20%; --fc-ink: 204 80% 84%; --fc-dot: 204 65% 60%; }
+.fc-mint { --fc: 152 55% 88%; --fc-ink: 160 60% 22%; --fc-dot: 155 50% 48%; } .dark .fc-mint { --fc: 158 30% 18%; --fc-ink: 152 55% 80%; --fc-dot: 155 45% 52%; }
+.fc-sage { --fc: 95 22% 86%; --fc-ink: 100 22% 26%; --fc-dot: 95 20% 52%; } .dark .fc-sage { --fc: 95 15% 20%; --fc-ink: 95 30% 80%; --fc-dot: 95 22% 55%; }
+.fc-sand { --fc: 36 38% 87%; --fc-ink: 30 32% 27%; --fc-dot: 35 30% 58%; } .dark .fc-sand { --fc: 32 18% 21%; --fc-ink: 36 45% 83%; --fc-dot: 35 30% 60%; }
+

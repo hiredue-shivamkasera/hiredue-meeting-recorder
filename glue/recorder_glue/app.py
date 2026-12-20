@@ -32,11 +32,12 @@ from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard, views, youtube_check
+from . import glossary as glossary_mod
 from . import notes as notes_mod
 from . import library as library_mod  # app.library is the /recordings page handler
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
-from .folders import FolderError, FolderStore
+from .folders import COLORS as FOLDER_COLORS, FolderError, FolderStore
 from .imagecache import ImageCache
 from .thumbs import Thumbnailer
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
@@ -257,7 +258,7 @@ class Worker:
         with self.bot_lock:
             bots = self.attendee.active_bots()
             live_event_ids = ({(b.get("metadata") or {}).get("event_id") for b in bots} - {None, ""}) | events_already_in_a_call(events, bots, datetime.now(timezone.utc))
-            counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids)
+            counts = reconcile(self.attendee, self.rule, events, bot_name=self.s.bot_name, transcription_model=self.s.transcription_model, initial_wait_seconds=self.s.initial_wait_seconds, overrides=overrides, live_event_ids=live_event_ids, finished_event_ids=finished_event_ids, transcription_prompt=glossary_mod.transcription_prompt(glossary_mod.load(self.jobs)))
         self._last_sync = datetime.now(timezone.utc)
         log.info("calendar sync: %s", json.dumps(counts))
         self.refresh_events(events, full=since is None, epoch=epoch)
@@ -572,6 +573,41 @@ def status(request: Request):
     return summary
 
 
+@app.get("/vocabulary")
+def vocabulary(request: Request):
+    """The Vocabulary page: HireDue's own words, which transcription and notes should spell right (glossary.py). Everyone signed in can read it; HireDue people and founders can edit it."""
+    s: Settings = request.app.state.settings
+    user = _user(request)
+    stored = request.app.state.worker.jobs.glossary()
+    g = glossary_mod.parse(stored["text"])
+    prompt = glossary_mod.transcription_prompt(g)
+    in_prompt = prompt.count(", ") + 1 if prompt else 0
+    return _render(request, "vocabulary.html", page="vocabulary", user=user, health=_cached_health(request), stored=stored, g=g, prompt=prompt, in_prompt=in_prompt, prompt_limit=glossary_mod.PROMPT_CHARS, max_chars=glossary_mod.MAX_CHARS, can_edit=_staff(s, user))
+
+
+@app.post("/vocabulary")
+async def save_vocabulary(request: Request):
+    """Saves the word list. A form post goes back to the page with a message; fetch() gets {"text", "terms", "fixes"} or 400/403 {detail}. Saving asks for a calendar sync, which remakes scheduled recorders with the new transcription prompt."""
+    s: Settings = request.app.state.settings
+    worker = request.app.state.worker
+    user = _user(request)
+    body = await _payload(request)
+    form = _from_form(request)
+    if not _staff(s, user):
+        return _back(request, err="Only HireDue people can change the vocabulary.", path="/vocabulary") if form else JSONResponse({"detail": "Only HireDue people can change the vocabulary."}, status_code=403)
+    try:
+        text = glossary_mod.validate(str(body.get("text", "")))
+    except ValueError as e:
+        return _back(request, err=str(e), path="/vocabulary") if form else JSONResponse({"detail": str(e)}, status_code=400)
+    worker.jobs.save_glossary(text, user)
+    worker.enqueue("sync")
+    g = glossary_mod.parse(text)
+    log.info("vocabulary saved by %s: %d terms, %d fixes", user, len(g.terms), len(g.fixes))
+    if form:
+        return _back(request, ok=f"Saved {len(g.terms)} term{'' if len(g.terms) == 1 else 's'}. New recordings use them; for an older one, open it and press Regenerate notes.", path="/vocabulary")
+    return {"text": text, "terms": list(g.terms), "fixes": [list(f) for f in g.fixes]}
+
+
 VIEWS = ("grid", "list")
 
 
@@ -597,10 +633,15 @@ def meetings(request: Request):
     rows = _visible(request, user)
     with timed(request, "cards"):
         options = _folder_options(request, rows)
-        cards, matching = _cards(request, rows, _folders(request).memberships(), options, q=q, limit=_page_limit(request))
+        memberships = _folders(request).memberships()
+        colors = views.FolderColors(options, _folders(request).color_picks())
+        cards, matching = _cards(request, rows, memberships, options, q=q, limit=_page_limit(request), colors=colors)
     events = calendar_events_cached(request)
     with timed(request, "upcoming"):
         upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+        tints = views.series_colors([(r["bot_id"], r["series_id"]) for r in rows], colors.by_bot(memberships)) if colors.color else {}
+        for m in upcoming:
+            m["color"] = tints.get(m["series_id"], "")
     return _render(
         request, "meetings.html", page="meetings", user=user, health=_cached_health(request), tab=tab, view=_view_choice(request), q=q,
         cards=cards, matching=matching, more=_more_url(request, "all", q, len(cards), matching), total=len(rows), upcoming=upcoming, groups=dashboard.group_series(upcoming), folders=options, clock=_clock(now),
@@ -647,7 +688,7 @@ async def record_now(request: Request):
     if not _staff(s, user):
         return JSONResponse({"detail": "Only HireDue people can send the recorder."}, status_code=403) if wants_json else _back(request, err="Only HireDue people can send the recorder.", path=back)
     try:
-        req, seed = dashboard.record_now_request(str(body.get("meeting_url", "")), user, s.bot_name, s.transcription_model)
+        req, seed = dashboard.record_now_request(str(body.get("meeting_url", "")), user, s.bot_name, s.transcription_model, glossary_mod.transcription_prompt(glossary_mod.load(worker.jobs)))
     except ValueError as e:
         return JSONResponse({"detail": str(e)}, status_code=400) if wants_json else _back(request, err=f"Could not send the recorder: {e}", path=back)
 
@@ -809,8 +850,9 @@ def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[s
     return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
 
 
-def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "", offset: int = 0, limit: int | None = None, only: str = "") -> tuple[list[dict[str, Any]], int]:
-    """The cards for Meetings and Directories, and how many match in all. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw for the slice [offset, offset + limit). Each repeating series is sized over all of rows."""
+def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "", offset: int = 0, limit: int | None = None, only: str = "", colors: views.FolderColors | None = None) -> tuple[list[dict[str, Any]], int]:
+    """The cards for Meetings and Directories, and how many match in all. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw for the slice [offset, offset + limit). Each repeating series is sized over all of rows. colors (views.FolderColors) is built here when the caller has none."""
+    colors = colors or views.FolderColors(options, _folders(request).color_picks())
     by_id = {r["bot_id"]: r for r in rows}
     year = str(datetime.now(dashboard.IST).year)
     series_size: dict[str, int] = {}
@@ -824,7 +866,7 @@ def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, 
     out = []
     for item in picked:
         r = by_id[item["bot_id"]]
-        out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0))
+        out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0, colors))
     return out, len(items)
 
 
@@ -1175,11 +1217,15 @@ async def create_folder(request: Request):
 @app.patch("/data/folders/{folder_id}")
 @app.post("/data/folders/{folder_id}")  # the same, for an HTML form, which cannot send PATCH
 async def update_folder(folder_id: int, request: Request):
-    """Body may carry name (rename) and/or parent_id (move; null or empty means top level)."""
-    _user(request)
+    """Body may carry name (rename), parent_id (move; null or empty means top level) and/or color (one of folders.COLORS, or empty for none; HireDue people and founders only)."""
+    user = _user(request)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
         fs = _folders(request)
+        if "color" in body:
+            if not _staff(request.app.state.settings, user):
+                raise HTTPException(status_code=403, detail="Only HireDue people can colour folders.")
+            _folder_call(fs.set_color, folder_id, str(body["color"] or ""))
         if "name" in body:
             _folder_call(fs.rename, folder_id, str(body["name"]))
         if "parent_id" in body:
@@ -1187,6 +1233,19 @@ async def update_folder(folder_id: int, request: Request):
         return _folder_call(fs.get, folder_id)
 
     return await _form_or_json(request, f"/directories/{folder_id}", "Folder saved.", work)
+
+
+@app.post("/data/recordings/{bot_id}/color")
+async def pick_recording_color(bot_id: str, request: Request):
+    """Body {"folder_id": n} makes the recording take its colour from folder n (it must be in it, and n must have a colour); an empty folder_id goes back to the default, its first coloured folder in tree order. Founders and invitees only, like filing."""
+    user = _user(request)
+    _manageable(request, user, bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        _folder_call(_folders(request).pick_color, bot_id, _int_or_none(body.get("folder_id")), user)
+        return {"color_folder": _folders(request).color_picks().get(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Colour saved.", work)
 
 
 @app.delete("/data/folders/{folder_id}")
@@ -1258,7 +1317,7 @@ def directories(request: Request, key: str = ""):
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
     cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, limit=_page_limit(request))
     return _render(
-        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=_cached_health(request), key=key, q=q, view=_view_choice(request),
+        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=_cached_health(request), key=key, q=q, view=_view_choice(request), folder_colors=FOLDER_COLORS,
         cards=cards, matching=matching, more=_more_url(request, key_for_more, q, len(cards), matching), cards_src=f"/data/cards?folder={key_for_more}", folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
@@ -1294,7 +1353,7 @@ def watch(bot_id: str, request: Request):
         strip=detail["strip"] if look["has_video"] else None,
         transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]), duration_clock=views.clock_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
-        up_next=nxt, folders=options, in_folders=mine, crumbs=sorted((f["path"] for f in in_folders), key=lambda t: [c["name"].casefold() for c in t]),
+        up_next=nxt, folders=options, in_folders=mine, color_folder=views.FolderColors(options, fs.color_picks()).of(bot_id, mine)[1], crumbs=sorted((f["path"] for f in in_folders), key=lambda t: [c["name"].casefold() for c in t]),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
     )
 
@@ -1355,6 +1414,8 @@ def calendar_page(request: Request):
         listing = worker.jobs.memo("listing", lambda: worker.jobs.listing(5000))
         grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
     items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants)
+    with timed(request, "colors"):
+        _paint(request, items, listing)
     agenda: list[dict[str, Any]] = []
     for it in items:
         day = datetime.fromisoformat(it["start"]).date()
@@ -1369,6 +1430,18 @@ def calendar_page(request: Request):
         agenda=agenda, counts={k: sum(1 for i in items if i["kind"] == k) for k in ("recorded", "scheduled", "missed")},
         clock=_clock(now), new_date=(today if start <= today < end else start if view == "week" else anchor.replace(day=1)).isoformat(),
     )
+
+
+def _paint(request: Request, items: list[dict[str, Any]], listing: list[dict[str, Any]]) -> None:
+    """Sets each calendar block's 'color': a recording's own folder colour (views.FolderColors), and for a scheduled meeting the colour of its series' newest coloured recording. Missed blocks keep their warning look. Three small queries for the whole page."""
+    fs = _folders(request)
+    colors = views.FolderColors(views.folder_options(fs.tree()), fs.color_picks())
+    if not colors.color:
+        return
+    by_bot = colors.by_bot(fs.memberships())
+    by_series = views.series_colors([(j["bot_id"], (j.get("state") or {}).get("series_id") or "") for j in listing], by_bot)
+    for it in items:
+        it["color"] = by_bot.get(it["bot_id"], "") if it["kind"] == "recorded" else by_series.get(it.get("series_id") or "", "") if it["kind"] == "scheduled" else ""
 
 
 @app.post("/events/{event_key}/record")
@@ -1391,4 +1464,5 @@ def jobs(request: Request) -> list[dict[str, Any]]:
     for r in rows:
         r["state"].pop("transcript_lines", None)
         r["state"].pop("notes_md", None)
+        r["state"].pop("transcript_raw", None)
     return rows

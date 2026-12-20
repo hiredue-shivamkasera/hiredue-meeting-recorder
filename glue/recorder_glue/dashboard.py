@@ -6,8 +6,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .access import can_manage_recording, can_see, can_view_recording
-from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person
-from .pipeline import event_people, pretty_name
+from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person, transcription_openai
+from .pipeline import ACTIONS, event_people, pretty_name
 
 IST = timezone(timedelta(hours=5, minutes=30))
 LIVE_STATES = ("scheduled", "staged", "joining", "waiting_room", "joined_not_recording", "joined_recording", "joined_recording_paused")
@@ -135,12 +135,14 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "youtube_removed_reason": (st.get("youtube_removed") or {}).get("reason", ""),
         "thumb_url": thumb_url(bot_id, st),
         "strip": strip_info(bot_id, st),
-        "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
+        "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ACTIONS},
         "access": {"can_manage": can_manage, "viewers": viewers},
         "folder": {"id": folders[0]["id"], "name": folders[0]["name"]} if folders else None,
         "folders": folders,
         "series": series,
         "emailed": st.get("emailed_text"),
+        # The Doc is filled once, when it is made; notes regenerated later differ from it.
+        "regenerated_after_doc": bool(st.get("doc") and st.get("notes_regenerated_at") and st["notes_regenerated_at"] > (((st.get("actions") or {}).get("doc") or {}).get("at") or "")),
     }
 
 
@@ -259,8 +261,8 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
 MEET_RE = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
 
 
-def record_now_request(meeting_url: str, user: str, bot_name: str, transcription_model: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """The bot request for an ad-hoc recording and the state the job starts with, so the Doc is shared with whoever pressed the button."""
+def record_now_request(meeting_url: str, user: str, bot_name: str, transcription_model: str, transcription_prompt: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
+    """The bot request for an ad-hoc recording and the state the job starts with, so the Doc is shared with whoever pressed the button. transcription_prompt is glossary.transcription_prompt, sent to OpenAI when not empty."""
     m = MEET_RE.search(meeting_url or "")
     if not m:
         raise ValueError("That is not a Google Meet link (expected https://meet.google.com/xxx-xxxx-xxx)")
@@ -273,7 +275,7 @@ def record_now_request(meeting_url: str, user: str, bot_name: str, transcription
         "deduplication_key": f"adhoc:{url}:{stamp.strftime('%Y%m%d%H%M')}",
         "metadata": {"title": title, "start_time": stamp.isoformat(), "requested_by": user},
         "recording_settings": {"format": "mp4", "view": "speaker_view"},
-        "transcription_settings": {"openai": {"model": transcription_model}},
+        "transcription_settings": {"openai": transcription_openai(transcription_model, transcription_prompt)},
         "google_meet_settings": {"use_login": True, "login_mode": "always"},
         "automatic_leave_settings": {"only_participant_in_meeting_timeout_seconds": 600, "waiting_room_timeout_seconds": 600, "silence_timeout_seconds": 1800, "silence_activate_after_seconds": 1800},
     }

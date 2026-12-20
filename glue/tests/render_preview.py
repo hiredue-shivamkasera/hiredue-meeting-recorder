@@ -1,4 +1,4 @@
-"""Renders every page with realistic fake data into .impeccable/review/v5/*.html (or $PREVIEW_OUT) so they can be screenshotted without the VM. Run from the repo root. Not a test."""
+"""Renders every page with realistic fake data into .impeccable/review/v6/*.html (or $PREVIEW_OUT) so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
 import re
 import shutil
@@ -205,6 +205,11 @@ for bot, folder in (("int1", finals), ("int0", backend), ("camp", campus), ("acm
     fs.assign(bot, folder["id"])
 fs.add("prod2", roadmap["id"])
 fs.add("int1", hiring["id"])
+# v6: folder colours (Product lavender, Hiring yellow, Acme peach, Campus mint) and the Vocabulary list.
+for folder, color in ((product, "lavender"), (hiring, "yellow"), (acme, "peach"), (campus, "mint")):
+    fs.set_color(folder["id"], color)
+fs.add("gtm0", product["id"])
+w.jobs.save_glossary("# Product and people\nHireDue\nLinkedIn Apply\nInstahyre\nSanglap Kundu\nTrisha Mukherjee\nRishabh Bagaria\nGrafana\nhire due, hyredue -> HireDue\nlinked in apply -> LinkedIn Apply\ninsta hire -> Instahyre", TEAM["shivam"])
 
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
@@ -215,7 +220,7 @@ checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 
-OUT = os.environ.get("PREVIEW_OUT", ".impeccable/review/v5")
+OUT = os.environ.get("PREVIEW_OUT", ".impeccable/review/v6")
 os.makedirs(OUT, exist_ok=True)
 for name in ("app.css", "app.js", "boot.js"):
     shutil.copy(f"glue/recorder_glue/static/{name}", f"{OUT}/{name}")
@@ -264,6 +269,7 @@ pages = {
     "directories": ("/directories", None), "directories-folder": (f"/directories/{folder_of['hiring']}", None), "directories-subfolder": (f"/directories/{folder_of['backend']}?view=list", None), "directories-empty": (f"/directories/{folder_of['empty']}", None), "directories-unfiled": ("/directories/unfiled", None),
     "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/adhoc", None), "watch-removed": ("/r/prod1", None), "watch-failed": ("/r/hpr", None),
     "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
+    "vocabulary": ("/vocabulary", None),
 }
 def rewrite(text):
     """Points images, the sprite, the video and the next page of cards at the files written next to the preview."""

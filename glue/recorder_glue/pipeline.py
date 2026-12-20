@@ -2,7 +2,7 @@
 
 The automatic run (RecordingPipeline.run) only builds what the website shows: meeting details, who was invited and who joined, the recurring series, where the MP4 sits in Blob storage, the transcript and the notes. A job is 'done' when its notes are ready.
 
-Everything that copies the recording out of the website is an on-demand action someone starts from the watch page (RecordingPipeline.run_action): 'youtube' uploads the video, 'doc' makes the Google Doc from the template and shares it with the invitees, 'drive_share' puts the MP4 in Drive behind an anyone-with-the-link URL. Each step of each action writes its output to the job state and is skipped on rerun, so a crash mid-upload resumes instead of producing two videos, and recordings from before this split (which already carry video_id and doc) need no new work.
+Everything that copies the recording out of the website is an on-demand action someone starts from the watch page (RecordingPipeline.run_action): 'youtube' uploads the video, 'doc' makes the Google Doc from the template and shares it with the invitees, 'drive_share' puts the MP4 in Drive behind an anyone-with-the-link URL, 'notes' rewrites the notes and the transcript fixes with the current Vocabulary list. Each step of each action writes its output to the job state and is skipped on rerun, so a crash mid-upload resumes instead of producing two videos, and recordings from before this split (which already carry video_id and doc) need no new work.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from typing import Any, Callable, Protocol
 
 import httpx
 
+from . import glossary as glossary_mod
 from . import notes as notes_mod
 from .attendee import AttendeeClient
 from .blob import blob_name_from_url, call_seconds
@@ -231,7 +232,8 @@ def notes_email(title: str, date: str, people: list[dict[str, str]], sections_in
     return html_body, "\n".join(text_lines)
 
 
-ACTIONS = ("youtube", "doc", "drive_share")
+ACTIONS = ("youtube", "doc", "drive_share", "notes")
+AGAIN = ("notes",)  # actions that may run again after they finished: Regenerate notes, after the Vocabulary list changes
 
 
 def action_blocker(state: dict[str, Any], action: str) -> str | None:
@@ -244,6 +246,8 @@ def action_blocker(state: dict[str, Any], action: str) -> str | None:
         return "nobody joined this call, so there is nothing to share"
     if action == "doc" and not state.get("notes_md"):
         return "the notes are not ready yet"
+    if action == "notes" and not state.get("transcript_lines"):
+        return "there is no transcript to write notes from"
     if action in ("youtube", "drive_share") and state.get("video_missing"):
         return "this recording has no video file, only the transcript and notes"
     return None
@@ -251,7 +255,7 @@ def action_blocker(state: dict[str, Any], action: str) -> str | None:
 
 def request_action(jobs: JobStore, bot_id: str, action: str, by: str) -> tuple[dict[str, Any], bool]:
     """Marks an action queued and returns (its entry, True), or returns (the current entry, False) when it is already queued, running or done. Raises ValueError with action_blocker's reason when it cannot start."""
-    return jobs.queue_action(bot_id, action, by, lambda state: action_blocker(state, action))
+    return jobs.queue_action(bot_id, action, by, lambda state: action_blocker(state, action), again=action in AGAIN)
 
 
 def _now() -> str:
@@ -265,7 +269,7 @@ class RecordingPipeline:
         self.attendee = attendee
         self.google = google
         self.jobs = jobs
-        self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines))
+        self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines, glossary=self.glossary()))
         self.download = download or _download
         self.blobs = blobs
         self.confirm_poll_seconds = 30
@@ -333,10 +337,36 @@ class RecordingPipeline:
             st = self.jobs.save_state(bot_id, transcript_lines=format_lines(utterances), video_shift_s=video_shift_seconds(utterances, st.get("recording_started_ms")))
 
         if "notes_md" not in st:
-            notes_md = self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"])
-            # blurb: the summary as plain text, kept beside the notes so list pages can show it without loading notes_md (JobStore.listing strips it)
-            st = self.jobs.save_state(bot_id, notes_md=notes_md, blurb=notes_mod.blurb(notes_md), notes_version=notes_mod.NOTES_VERSION)
+            st = self._write_notes(bot_id, st)
         return st
+
+    def glossary(self) -> glossary_mod.Glossary:
+        """The Vocabulary list as it stands now; read at each use, so an edit applies to the next notes without a restart."""
+        return glossary_mod.load(self.jobs)
+
+    def _fix_transcript(self, bot_id: str, st: dict[str, Any], g: glossary_mod.Glossary) -> dict[str, Any]:
+        """Applies the list's wrong -> right fixes to the stored transcript. The first time a fix changes anything, the transcript as Attendee gave it is kept in transcript_raw, and every later run starts from that copy, so removing a fix from the list undoes it."""
+        raw = st.get("transcript_raw") or st.get("transcript_lines") or []
+        fixed = glossary_mod.fix_lines(raw, g)
+        if fixed == st.get("transcript_lines"):
+            return st
+        updates: dict[str, Any] = {"transcript_lines": fixed}
+        if "transcript_raw" not in st:
+            updates["transcript_raw"] = raw
+        return self.jobs.save_state(bot_id, **updates)
+
+    def _write_notes(self, bot_id: str, st: dict[str, Any]) -> dict[str, Any]:
+        """Fixes the transcript with the Vocabulary list, then writes notes from it with the list in the prompt."""
+        g = self.glossary()
+        st = self._fix_transcript(bot_id, st, g)
+        notes_md = self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"])
+        # blurb: the summary as plain text, kept beside the notes so list pages can show it without loading notes_md (JobStore.listing strips it)
+        return self.jobs.save_state(bot_id, notes_md=notes_md, blurb=notes_mod.blurb(notes_md), notes_version=notes_mod.NOTES_VERSION, glossary_version=g.version)
+
+    def _regenerate_notes(self, bot_id: str) -> None:
+        """Regenerate notes: the fixes and the notes again with the current list. Nothing leaves the site: no upload, and an existing Google Doc keeps the text it was made with."""
+        self._write_notes(bot_id, self.jobs.state(bot_id))
+        self.jobs.save_state(bot_id, notes_regenerated_at=_now())
 
     def _video_check(self, bot_id: str, blob_name: str | None) -> dict[str, Any]:
         """video_missing when there is no file or the blob is absent or empty, else video_checked_at. Empty when storage cannot be asked; the thumbnailer's pass tries again."""
@@ -397,8 +427,9 @@ class RecordingPipeline:
             raise ValueError(reason)
         self.jobs.set_action(bot_id, action, status="running", error=None, at=_now())
         try:
-            self._purge_old_mp4s()
-            {"youtube": self._youtube, "doc": self._doc, "drive_share": self._drive_share}[action](bot_id)
+            if action != "notes":
+                self._purge_old_mp4s()
+            {"youtube": self._youtube, "doc": self._doc, "drive_share": self._drive_share, "notes": self._regenerate_notes}[action](bot_id)
             self.jobs.set_action(bot_id, action, status="done", error=None, at=_now())
             return self.jobs.state(bot_id)
         except Exception as e:

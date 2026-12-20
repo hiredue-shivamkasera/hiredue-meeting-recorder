@@ -9,21 +9,22 @@
 {# YouTube took the video down: stop linking to it and offer the upload again, unless one is already queued or running. #}
 {% set yt = {'status': ''} if look.youtube_removed and r.actions.youtube.status not in ('queued', 'running') else r.actions.youtube %}
 {% set yt_link = '' if look.youtube_removed else r.links.youtube %}
+{% set colors_by_id = {} %}{% for o in folders if o.color %}{% set _ = colors_by_id.update({o.id: o.color}) %}{% endfor %}
 {% set yt_hint = 'If YouTube will not take it (quota used up or the upload is refused), use Upload to Drive for a link anyone can open.' %}
 {% macro initials(name) -%}{{ (name.split(' ')[0][:1] ~ (name.split(' ')[1][:1] if ' ' in name else name[1:2]))|upper }}{%- endmacro %}
 {# One on-demand action, labelled by what clicking it does: todo_label starts it, open_label opens the finished copy (new tab), queued and running say it is under way, retry_label follows a failure. The list rows and the ⋮ menu use the same words. #}
 {% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label, queued_label, retry_label, hint='') -%}
-{%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener" title="{{ open_label }}: opens in a new tab">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
-{%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('clock', 'h-3.5 w-3.5') }}{{ queued_label }}</button>
-{%- elif entry.status in ('running', 'done') %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}{{ running_label }}</button>
-{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit"{% if hint %} title="{{ hint }}"{% endif %}>{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ retry_label if entry.status == 'failed' else todo_label }}</button></form>
+{%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener" title="{{ open_label }}: opens in a new tab" aria-label="{{ open_label }} (new tab)">{{ icon(open_icon, 'h-3.5 w-3.5') }}<span class="act-label">{{ open_label }}</span></a>
+{%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite" title="{{ queued_label }}" aria-label="{{ queued_label }}">{{ icon('clock', 'h-3.5 w-3.5') }}<span class="act-label">{{ queued_label }}</span></button>
+{%- elif entry.status in ('running', 'done') %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite" title="{{ running_label }}" aria-label="{{ running_label }}">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="act-label">{{ running_label }}</span></button>
+{%- elif r.access.can_manage %}{% set label = retry_label if entry.status == 'failed' else todo_label %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit" title="{{ hint or label }}" aria-label="{{ label }}">{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}<span class="act-label">{{ label }}</span></button></form>
 {%- endif -%}
 {%- endmacro %}
 
 {% block body %}
 
 
-<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_21rem]">
   <div class="min-w-0">
     <div class="player" data-player-wrap data-duration="{{ r.duration_s or '' }}"{% if strip %} data-strip-url="{{ base }}{{ strip.url }}" data-strip-interval="{{ strip.interval_s }}" data-strip-cols="{{ strip.cols }}" data-strip-count="{{ strip.count }}" data-strip-w="{{ strip.tile_w }}" data-strip-h="{{ strip.tile_h }}"{% endif %}>
       {% if playable %}
@@ -68,26 +69,28 @@
       <div class="flex flex-col gap-1" data-crumbs>
         {% for t in crumbs %}<nav aria-label="In folder {{ t|map(attribute='name')|join(' / ') }}"><ol class="crumbs">
           <li>{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories">Directories</a></li>
-          {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
+          {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}{% if loop.last and colors_by_id.get(f.id) %}<span class="cdot fc-{{ colors_by_id[f.id] }}" aria-hidden="true"></span>{% endif %}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
         </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a><span aria-hidden="true">·</span><a class="font-medium text-foreground" href="#folder-picker" data-dialog>Add to a folder</a></p>{% endfor %}
       </div>
     </div>
 
-    <div id="actions" class="mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
-      <div class="flex flex-wrap items-center gap-2">
-        {% if playable %}<a class="btn btn-primary btn-sm" href="{{ base }}{{ r.links.download }}">{{ icon('download', 'h-3.5 w-3.5') }}Download</a>{% endif %}
+    <div id="actions" class="act-bar mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
+      <div class="act-row">
+        {% if playable %}<a class="btn btn-primary btn-sm act-dl" href="{{ base }}{{ r.links.download }}" title="Download the MP4" aria-label="Download the MP4">{{ icon('download', 'h-3.5 w-3.5') }}<span class="act-label">Download</span></a>{% endif %}
         {% if not r.skipped %}
         {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube…', 'YouTube upload queued', 'Retry YouTube upload', yt_hint) if playable or yt_link }}
-        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy Drive link</span></button><a class="btn btn-ghost btn-sm btn-icon -ml-1" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open on Drive (new tab)" aria-label="Open the Drive copy on Google Drive (new tab)">{{ icon('external', 'h-3.5 w-3.5') }}</a>
+        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue" aria-label="Copy the Drive link">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="act-label" data-copy-label>Copy Drive link</span></button>
         {% elif playable %}{{ action('drive_share', drive, '', 'Upload to Drive', 'cloud-upload', '', '', 'Uploading to Drive…', 'Drive upload queued', 'Retry Drive upload', 'Upload to Google Drive for sharing: a link anyone can open, inside or outside HireDue') }}{% endif %}
         {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc…', 'Google Doc queued', 'Retry creating the Doc') }}
-        {% if r.notes_md %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
         {% endif %}
-        <span class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true"></span>
-        <a class="btn btn-outline btn-sm" href="#folder-picker" data-dialog>{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="text-muted-foreground">{{ in_folders|length }}</span>{% endif %}</a>
-        <a class="btn btn-outline btn-sm" href="#access" data-dialog>{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="text-muted-foreground">{{ r.access.viewers|length }}</span></a>
       </div>
-      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-xs text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
+      <div class="act-sub">
+        {% if r.notes_md and not r.skipped %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-ghost btn-xs" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
+        <a class="btn btn-ghost btn-xs" href="#folder-picker" data-dialog title="Folders this recording is in">{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="act-count">{{ in_folders|length }}</span>{% endif %}</a>
+        {% if r.links.drive %}<a class="btn btn-ghost btn-xs" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open the Drive copy in a new tab">{{ icon('external', 'h-3.5 w-3.5') }}Open on Drive</a>{% endif %}
+        <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ r.access.viewers|length }}</span></a>
+      </div>
+      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc'), ('notes', 'Regenerating the notes')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-xs text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
       {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-warn px-3 py-2 text-xs text-warn-foreground">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Drive</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
       {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
       {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
@@ -101,15 +104,20 @@
           <button class="tab" role="tab" id="tab-transcript" aria-controls="panel-transcript" aria-selected="false" type="button">Transcript{% if transcript %}<span class="ml-1.5 text-xs font-normal text-muted-foreground">{{ transcript|length }} lines</span>{% endif %}</button>
         </div>
       </div>
-      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="p-4 sm:p-6">
-        {% if r.notes_md %}<div class="mb-4 flex justify-end"><button class="btn btn-outline btn-sm" type="button" data-copy-from="notes-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy notes</span></button></div>
-        <article class="prose-notes">{{ notes }}</article>
+      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="p-4 sm:p-6" data-notes-panel>
+        {% set regen = r.actions.notes %}
+        {% if r.notes_md %}<div class="mb-4 flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-muted-foreground">{% if regen.status in ('queued', 'running') %}Rewriting the notes with the current vocabulary…{% elif r.regenerated_after_doc %}Regenerated after the Google Doc was made; the Doc still has the earlier notes.{% else %}Written by AI, spelling names from the <a class="underline underline-offset-4 hover:text-foreground" href="{{ base }}/vocabulary">vocabulary</a>.{% endif %}</p>
+          <div class="ml-auto flex items-center gap-2">
+            {% if r.access.can_manage and r.transcript_lines %}{% if regen.status in ('queued', 'running') %}<button class="btn btn-ghost btn-sm" type="button" disabled>{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}Regenerating…</button>{% else %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/notes" data-action-form class="inline-flex"><button class="btn btn-ghost btn-sm" type="submit" title="Fixes the transcript and rewrites these notes with the current Vocabulary list. Nothing is uploaded{% if r.links.doc %}, and the Google Doc keeps its text{% endif %}.">{{ icon('retry', 'h-3.5 w-3.5') }}Regenerate notes</button></form>{% endif %}{% endif %}
+            <button class="btn btn-outline btn-sm" type="button" data-copy-from="notes-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy notes</span></button>
+          </div></div>
+        <div class="scroll-box -mx-2 px-2"><article class="prose-notes">{{ notes }}</article></div>
         <script type="application/json" id="notes-src">{{ r.notes_md|tojson }}</script>
         {% elif r.skipped %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="text-sm text-muted-foreground">Nobody joined, so there was nothing to write down.</p></div>
         {% elif r.status == 'failed' %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="max-w-md text-sm text-muted-foreground">Processing stopped before the notes were written: {{ r.error or 'no reason recorded' }}.</p>{% if r.access.can_manage %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/retry" class="mt-4"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-destructive-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Retry from the failed step</button></form>{% endif %}</div>
         {% else %}<div class="empty py-8"><p class="font-medium">Notes are on the way</p><p class="text-sm text-muted-foreground">They are written a few minutes after the transcript is ready. Reload in a minute.</p></div>{% endif %}
       </div>
-      <div id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="p-4 sm:p-6" data-transcript>
+      <div id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="p-4 sm:p-6" data-transcript data-transcript-panel>
         {% if transcript %}<div class="mb-4 flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-muted-foreground">{% if not shift_known %}Times count from the first words spoken, so the video may run a little ahead.{% elif playable %}Click a time to jump the video there.{% else %}Times are video times.{% endif %}</p><button class="btn btn-outline btn-sm" type="button" data-copy-from="transcript-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy transcript</span></button></div>
         <ol class="transcript" data-transcript-list>
           {% for line in transcript %}<li class="tline{{ ' turn' if line.first else '' }}" {% if line.t is not none %}data-t="{{ line.t }}"{% endif %}>
@@ -157,5 +165,5 @@
     {% if not r.access.can_manage %}<p class="border-t p-6 text-xs text-muted-foreground">Only founders and the people on the invite can change who has access.</p>{% endif %}
   </div>
 </dialog>
-{{ folder_picker(folders, base, r.bot_id, in_folders, here) }}
+{{ folder_picker(folders, base, r.bot_id, in_folders, here, color_folder) }}
 {% endblock %}

@@ -7,6 +7,8 @@ import unicodedata
 
 import httpx
 
+from . import glossary as glossary_mod
+
 SYSTEM_PROMPT = (
     "You write meeting notes for a small startup team in India. Meetings mix Hindi and English. "
     "Write the notes in English; keep short Hindi quotes in Devanagari when they carry the meaning. "
@@ -15,7 +17,7 @@ SYSTEM_PROMPT = (
 
 TEMPLATE = """Meeting: {title}
 Date: {date}
-
+{glossary}
 Transcript (speaker names come from the Meet participant list):
 {transcript}
 
@@ -28,24 +30,26 @@ Write Markdown with exactly these headings, in this order, each followed by plai
 
 Action items are one per bullet in the form 'Owner: what, by when' with the owner's name from the transcript, or 'Unassigned' if nobody took it."""
 
-NOTES_VERSION = "2026-10-16.2"
+NOTES_VERSION = "2026-12-21.1"  # v6: the prompt carries the Vocabulary list
 
 
-def build_messages(title: str, date: str, transcript_lines: list[str], max_chars: int = 180_000) -> list[dict[str, str]]:
+def build_messages(title: str, date: str, transcript_lines: list[str], max_chars: int = 180_000, glossary: glossary_mod.Glossary | None = None) -> list[dict[str, str]]:
+    """The chat messages for the notes model. glossary adds HireDue's own words before the transcript, so every section spells them the same way."""
+    block = glossary_mod.notes_block(glossary) if glossary else ""
     transcript = "\n".join(transcript_lines)
     if len(transcript) > max_chars:
         transcript = transcript[:max_chars] + "\n[transcript truncated]"
     return [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": TEMPLATE.format(title=title, date=date, transcript=transcript or "(empty transcript)")},
+        {"role": "user", "content": TEMPLATE.format(title=title, date=date, glossary=f"\n{block}\n" if block else "", transcript=transcript or "(empty transcript)")},
     ]
 
 
-def generate(base_url: str, api_key: str, model: str, title: str, date: str, transcript_lines: list[str]) -> str:
+def generate(base_url: str, api_key: str, model: str, title: str, date: str, transcript_lines: list[str], glossary: glossary_mod.Glossary | None = None) -> str:
     r = httpx.post(
         f"{base_url}/chat/completions",
         headers={"Authorization": f"Bearer {api_key}"},
-        json={"model": model, "messages": build_messages(title, date, transcript_lines), "temperature": 0.2},
+        json={"model": model, "messages": build_messages(title, date, transcript_lines, glossary=glossary), "temperature": 0.2},
         timeout=300,
     )
     r.raise_for_status()

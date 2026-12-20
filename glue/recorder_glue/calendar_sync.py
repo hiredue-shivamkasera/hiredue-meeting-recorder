@@ -97,8 +97,20 @@ def _parse_time(value: str | None) -> datetime | None:
         return None
 
 
-def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200, now: datetime | None = None) -> dict[str, Any]:
-    """A meeting that has not started is handed to Attendee by calendar_event_id, so it joins at the event's start. One that has already started is handed over by meeting_url instead: Attendee derives join_at from the event and rejects any join_at in the past, even by seconds, and it refuses meeting_url alongside calendar_event_id."""
+def transcription_openai(model: str, prompt: str = "") -> dict[str, str]:
+    """Attendee's transcription_settings.openai: the model, plus the Vocabulary prompt when there is one (Attendee passes it to OpenAI as the 'prompt' form field)."""
+    return {"model": model, **({"prompt": prompt} if prompt else {})}
+
+
+def glossary_tag(prompt: str) -> str:
+    """The short hash a bot carries in metadata['glossary'] for the prompt it was made with; '' for no prompt, so bots from before v6 match an empty list."""
+    import hashlib
+
+    return hashlib.sha1(prompt.encode()).hexdigest()[:10] if prompt else ""
+
+
+def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200, now: datetime | None = None, transcription_prompt: str = "") -> dict[str, Any]:
+    """A meeting that has not started is handed to Attendee by calendar_event_id, so it joins at the event's start. One that has already started is handed over by meeting_url instead: Attendee derives join_at from the event and rejects any join_at in the past, even by seconds, and it refuses meeting_url alongside calendar_event_id. transcription_prompt (the Vocabulary list) goes to OpenAI, and its hash into metadata so reconcile can tell a bot made with an older list."""
     title = (event.get("name") or "Meeting")[:200]
     now = now or datetime.now(timezone.utc)
     start = _parse_time(event.get("start_time"))
@@ -108,9 +120,9 @@ def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_mod
         "bot_name": bot_name,
         **handle,
         "deduplication_key": f"event:{event['id']}",
-        "metadata": {"event_id": event["id"], "title": title, "start_time": event.get("start_time") or ""},
+        "metadata": {"event_id": event["id"], "title": title, "start_time": event.get("start_time") or "", **({"glossary": glossary_tag(transcription_prompt)} if transcription_prompt else {})},
         "recording_settings": {"format": "mp4", "view": "speaker_view"},
-        "transcription_settings": {"openai": {"model": transcription_model}},
+        "transcription_settings": {"openai": transcription_openai(transcription_model, transcription_prompt)},
         "google_meet_settings": {"use_login": True, "login_mode": "always"},
         "automatic_leave_settings": {
             # Long on purpose: people join late. The glue sends the bot away 5 minutes after the last human leaves (see app.py), so this only matters when nobody ever shows up.
@@ -126,9 +138,22 @@ def active_bots(event: dict[str, Any]) -> list[dict[str, Any]]:
     return [b for b in event.get("bots") or [] if (b.get("state") or "") in ACTIVE_BOT_STATES]
 
 
-def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None, live_event_ids: set[str] | None = None, finished_event_ids: set[str] | None = None) -> dict[str, int]:
+REMAKE_LEAD = timedelta(minutes=10)  # a scheduled bot this close to its start is left alone: Attendee stages bots a few minutes early, and only scheduled ones can be deleted
+
+
+def stale_glossary(bot: dict[str, Any], tag: str, start: datetime | None, now: datetime) -> bool:
+    """True for a scheduled bot made with another Vocabulary list than the current one (tag) whose meeting is still more than REMAKE_LEAD away, so reconcile can swap it for one with the new prompt. Attendee's PATCH /bots cannot change transcription_settings, hence delete and create."""
+    if bot.get("state") != "scheduled" or start is None or start - now <= REMAKE_LEAD:
+        return False
+    return ((bot.get("metadata") or {}).get("glossary") or "") != tag
+
+
+def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], *, bot_name: str, transcription_model: str, now: datetime | None = None, initial_wait_seconds: int = 1200, overrides: dict[str, bool] | None = None, live_event_ids: set[str] | None = None, finished_event_ids: set[str] | None = None, transcription_prompt: str = "") -> dict[str, int]:
     """Create or cancel bots so each event matches the rule. Returns counts for logging and tests. live_event_ids are the event ids carried in the metadata of bots that are still active: a bot sent into an already-running meeting is created by meeting_url, so Attendee does not link it to the event and it would otherwise be created again on every sync. finished_event_ids are events whose recording already happened (a job exists) or whose bot the glue sent home after everyone left; without them the sync would send a fresh bot into the empty meeting for as long as the event's time window lasts."""
-    counts = {"created": 0, "cancelled": 0, "unchanged": 0}
+    counts = {"created": 0, "cancelled": 0, "unchanged": 0, "remade": 0}
+    now = now or datetime.now(timezone.utc)
+    tag = glossary_tag(transcription_prompt)
+    make = lambda event: client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model, initial_wait_seconds=initial_wait_seconds, now=now, transcription_prompt=transcription_prompt))  # noqa: E731
     for event in events:
         wants = rule.wants_bot(event, now, overrides)
         existing = active_bots(event)
@@ -140,7 +165,7 @@ def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], 
             continue
         if wants and not existing:
             try:
-                bot = client.create_bot(build_bot_request(event, bot_name=bot_name, transcription_model=transcription_model, initial_wait_seconds=initial_wait_seconds, now=now))
+                bot = make(event)
                 log.info("bot %s scheduled for event %s (%s)", bot.get("id"), event["id"], event.get("name"))
                 counts["created"] += 1
             except Exception:
@@ -151,6 +176,15 @@ def reconcile(client: AttendeeClient, rule: Rule, events: list[dict[str, Any]], 
                     client.delete_bot(bot["id"])
                     log.info("bot %s cancelled for event %s", bot["id"], event["id"])
                     counts["cancelled"] += 1
+        elif wants and len(existing) == 1 and stale_glossary(existing[0], tag, _parse_time(event.get("start_time")), now):
+            # The Vocabulary list changed since this bot was scheduled: swap it for one carrying the new prompt. If the create fails, the next sync finds no bot and makes one.
+            try:
+                client.delete_bot(existing[0]["id"])
+                bot = make(event)
+                log.info("bot %s remade as %s for event %s with the current vocabulary", existing[0]["id"], bot.get("id"), event["id"])
+                counts["remade"] += 1
+            except Exception:
+                log.exception("could not remake the bot for event %s with the current vocabulary", event["id"])
         else:
             counts["unchanged"] += 1
     return counts
