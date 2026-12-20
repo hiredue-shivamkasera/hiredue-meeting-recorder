@@ -231,6 +231,9 @@ A single zinc ramp does all the structural work; four muted status hues sit on t
 - **Amber** (tint `#fffbeb`, word `#92400e`): needs a person but is not broken: "Check" on a non-critical health row, "No bot was sent".
 - **Zinc** (`{colors.muted}` with `{colors.muted-foreground}` or soft ink): Not recording, Finished, Skipped, and any in-progress state. Off is not an error.
 
+### Dark mode (v5)
+Every colour is a CSS variable (`glue/tailwind/input.css`, `:root` for light and `.dark` for dark); Tailwind classes such as `bg-muted`, `text-danger-foreground` and `border-warn-line` read them, so one class works in both themes. Dark is shadcn's zinc dark: page field `#09090b`, surfaces one step lighter (`hsl(240 6% 7%)`), hairlines and muted fills zinc-800, muted text zinc-400, and the ink button turns near-white with dark text. Status tints become deep 950-ish fills with 300/400-shade words, all at WCAG AA or better. The video player, thumbnail overlays and the up-next tiles stay dark in both themes. The choice (System, Light, Dark; System by default) is the button in the sidebar footer and the phone header, stored in localStorage and applied by `boot.js` before first paint. Do not add a raw palette class (`bg-red-50`, `text-zinc-700`) to a template; use the tokens, or the page breaks in dark.
+
 ### Named Rules
 **The Four-Tone Rule.** Emerald means it worked or will work; red means it failed or cannot work; amber means a person should look; zinc means off or still going. A state gets one of these four and nothing else, and the mapping does not change between pages.
 
@@ -241,7 +244,7 @@ A single zinc ramp does all the structural work; four muted status hues sit on t
 ## Typography
 
 **Display Font:** none. The system has no display face.
-**Body Font:** Inter (with ui-sans-serif, system-ui, sans-serif), weights 400, 500, 600, 700 loaded from Google Fonts. Only 400 to 600 are used.
+**Body Font:** Inter when the person has it installed, otherwise the system face (ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica Neue, Arial). Since v5 nothing is downloaded from Google Fonts: that was a render-blocking request to another host on every cold load. Only weights 400 to 600 are used.
 
 **Character:** One face at a short ramp, set with Inter's `cv11`, `ss01` and `tnum` features so numerals line up in tables and times. Nothing is tracked wide, nothing is uppercase except the table group row.
 
@@ -255,7 +258,7 @@ A single zinc ramp does all the structural work; four muted status hues sit on t
 - **Group row** (500, 12px, uppercase, 0.025em): the single divider row inside the Meetings table ("UPCOMING", "RECORDED") and its phone equivalent. This is a table section header, not an eyebrow; it appears nowhere else.
 
 ### Named Rules
-**The One Face Rule.** Inter for everything. Do not introduce a display, serif or monospace face for titles, numbers or status.
+**The One Face Rule.** One sans face for everything (Inter or the system face). Do not introduce a display, serif or monospace face for titles, numbers or status.
 
 **The Numbers Line Up Rule.** `tnum` is on for the whole body, so times, dates and counts sit in columns without extra markup.
 

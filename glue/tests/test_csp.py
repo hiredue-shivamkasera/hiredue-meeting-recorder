@@ -8,7 +8,7 @@ from test_app import as_user, seeded
 
 OWN = "meetings.hiredue.com"
 # Hosts the CSP allows per kind of fetch, mirroring app.CSP.
-ALLOWED = {"script": {OWN}, "style": {OWN, "fonts.googleapis.com"}, "img": {OWN}, "media": {OWN}, "form": {OWN}, "preconnect": {"fonts.googleapis.com", "fonts.gstatic.com"}}
+ALLOWED = {"script": {OWN}, "style": {OWN}, "img": {OWN}, "media": {OWN}, "form": {OWN}, "preconnect": set()}
 
 
 class Violations(HTMLParser):

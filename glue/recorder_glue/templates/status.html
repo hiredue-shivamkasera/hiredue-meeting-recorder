@@ -8,8 +8,8 @@
   <p class="text-xs text-muted-foreground">Checked {{ health.checked_at }}</p>
 </div>
 <div class="card mb-6"><div class="card-content pt-6">
-  {% if health.ready %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-emerald-50 text-emerald-600">{{ icon('check', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold">Ready to record</div><div class="text-sm text-muted-foreground">Every dependency answered correctly.</div></div></div>
-  {% else %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-red-50 text-red-600">{{ icon('alert', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold text-red-700">Not ready</div><div class="text-sm text-muted-foreground">Failed: {{ health.failed|join(', ') }}. The rows below say what happened and what to do.</div></div></div>{% endif %}
+  {% if health.ready %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground">{{ icon('check', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold">Ready to record</div><div class="text-sm text-muted-foreground">Every dependency answered correctly.</div></div></div>
+  {% else %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-danger text-danger-foreground">{{ icon('alert', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold text-danger-foreground">Not ready</div><div class="text-sm text-muted-foreground">Failed: {{ health.failed|join(', ') }}. The rows below say what happened and what to do.</div></div></div>{% endif %}
 </div></div>
 <div class="card">
   <div class="card-header"><h2 class="card-title">Checks</h2><p class="card-desc">{{ health.checks|length }} live checks, nothing cached.</p></div>

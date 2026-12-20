@@ -1,6 +1,8 @@
 """Summary, decisions, action items and open questions from the transcript, via any OpenAI-compatible chat endpoint (ai.hiredue.com)."""
 from __future__ import annotations
 
+import re
+
 import httpx
 
 SYSTEM_PROMPT = (
@@ -62,3 +64,31 @@ def summary_section(markdown_notes: str) -> str:
         if inside:
             out.append(line)
     return "\n".join(out).strip()
+
+
+BLURB_CHARS = 160  # what a list row shows under the title: two lines at the list's width
+
+_MD_LINK = re.compile(r"\[([^\]]*)\]\([^)]*\)")
+_MD_MARK = re.compile(r"(\*\*|__|`)(.+?)\1")
+_MD_EM = re.compile(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])")
+_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s*)?")
+
+
+def blurb(markdown_notes: str, limit: int = BLURB_CHARS) -> str:
+    """The Summary section as one line of plain text for a list row: bullets become sentences, Markdown marks and links are dropped, and anything over limit characters is cut at a word and ends in '…'. '' when there is no summary."""
+    parts = []
+    for line in summary_section(markdown_notes or "").splitlines():
+        text = _BULLET.sub("", line).strip().lstrip("#").strip()
+        text = _MD_EM.sub(r"\1", _MD_MARK.sub(r"\2", _MD_LINK.sub(r"\1", text)))
+        text = " ".join(text.split())
+        if not text or text.strip("().").lower() == "none":
+            continue
+        parts.append(text if text[-1] in ".!?:;…" else text + ".")
+    out = " ".join(parts)
+    if len(out) <= limit:
+        return out
+    cut = out[: limit - 1]
+    space = cut.rfind(" ")
+    if space >= limit // 2:  # a word boundary not too far back; one long word is cut where it stands
+        cut = cut[:space]
+    return cut.rstrip(" ,;:.-–—") + "…"

@@ -9,13 +9,14 @@
 {# YouTube took the video down: stop linking to it and offer the upload again, unless one is already queued or running. #}
 {% set yt = {'status': ''} if look.youtube_removed and r.actions.youtube.status not in ('queued', 'running') else r.actions.youtube %}
 {% set yt_link = '' if look.youtube_removed else r.links.youtube %}
-{% set yt_hint = 'If YouTube will not take it (quota used up or the upload is refused), use Upload to Google Drive for sharing instead.' %}
+{% set yt_hint = 'If YouTube will not take it (quota used up or the upload is refused), use Upload to Drive for a link anyone can open.' %}
 {% macro initials(name) -%}{{ (name.split(' ')[0][:1] ~ (name.split(' ')[1][:1] if ' ' in name else name[1:2]))|upper }}{%- endmacro %}
-{% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label, hint='') -%}
+{# One on-demand action, labelled by what clicking it does: todo_label starts it, open_label opens the finished copy (new tab), queued and running say it is under way, retry_label follows a failure. The list rows and the ⋮ menu use the same words. #}
+{% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label, queued_label, retry_label, hint='') -%}
 {%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener" title="{{ open_label }}: opens in a new tab">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
-{%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('clock', 'h-3.5 w-3.5') }}Queued</button>
+{%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('clock', 'h-3.5 w-3.5') }}{{ queued_label }}</button>
 {%- elif entry.status in ('running', 'done') %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}{{ running_label }}</button>
-{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit"{% if hint %} title="{{ hint }}"{% endif %}>{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ 'Try again: ' ~ todo_label[0]|lower ~ todo_label[1:] if entry.status == 'failed' else todo_label }}</button></form>
+{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit"{% if hint %} title="{{ hint }}"{% endif %}>{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ retry_label if entry.status == 'failed' else todo_label }}</button></form>
 {%- endif -%}
 {%- endmacro %}
 
@@ -57,11 +58,11 @@
         {% if duration %}<span class="inline-flex items-center gap-1.5">{{ icon('clock', 'h-4 w-4') }}{{ duration }}</span>{% endif %}
         {% if r.series_id %}<span class="tag">{{ icon('repeat', 'h-3 w-3') }}Repeating meeting{% if r.series %} · {{ r.series|length + 1 }} recorded{% endif %}</span>{% endif %}
         {% if not playable and not r.skipped %}<span class="tag">{{ icon('subtitles', 'h-3 w-3') }}Transcript only</span>{% endif %}
-        {% if look.youtube_removed %}<span class="tag border-amber-200 bg-amber-50 text-amber-800" title="YouTube took this video down. The copy here is unaffected.">{{ icon('youtube', 'h-3 w-3') }}Removed from YouTube</span>{% endif %}
+        {% if look.youtube_removed %}<span class="tag border-warn-line bg-warn text-warn-foreground" title="YouTube took this video down. The copy here is unaffected.">{{ icon('youtube', 'h-3 w-3') }}Removed from YouTube</span>{% endif %}
         {% if r.status == 'failed' %}{{ badge('Processing failed', 'destructive') }}{% elif r.status not in ('done', '') and not r.skipped %}{{ badge('Still processing', 'info') }}{% endif %}
       </div>
       {% if r.attended %}<div class="flex flex-wrap items-center gap-2" aria-label="Attended">
-        <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-zinc-50" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
+        <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-page" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
         <span class="text-sm text-muted-foreground">{{ r.attended[:3]|join(', ') }}{% if r.attended|length > 3 %} and {{ r.attended|length - 3 }} more{% endif %} attended</span>
       </div>{% endif %}
       <div class="flex flex-col gap-1" data-crumbs>
@@ -76,18 +77,18 @@
       <div class="flex flex-wrap items-center gap-2">
         {% if playable %}<a class="btn btn-primary btn-sm" href="{{ base }}{{ r.links.download }}">{{ icon('download', 'h-3.5 w-3.5') }}Download</a>{% endif %}
         {% if not r.skipped %}
-        {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Uploaded to YouTube', 'youtube', 'Uploading to YouTube', yt_hint) if playable or yt_link }}
-        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy Drive link</span></button><a class="btn btn-ghost btn-sm btn-icon -ml-1" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open the Drive copy" aria-label="Open the Drive copy">{{ icon('external', 'h-3.5 w-3.5') }}</a>
-        {% elif playable %}{{ action('drive_share', drive, '', 'Upload to Google Drive for sharing', 'cloud-upload', '', '', 'Uploading to Google Drive') }}{% endif %}
-        {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc') }}
+        {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube…', 'YouTube upload queued', 'Retry YouTube upload', yt_hint) if playable or yt_link }}
+        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy Drive link</span></button><a class="btn btn-ghost btn-sm btn-icon -ml-1" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open on Drive (new tab)" aria-label="Open the Drive copy on Google Drive (new tab)">{{ icon('external', 'h-3.5 w-3.5') }}</a>
+        {% elif playable %}{{ action('drive_share', drive, '', 'Upload to Drive', 'cloud-upload', '', '', 'Uploading to Drive…', 'Drive upload queued', 'Retry Drive upload', 'Upload to Google Drive for sharing: a link anyone can open, inside or outside HireDue') }}{% endif %}
+        {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc…', 'Google Doc queued', 'Retry creating the Doc') }}
         {% if r.notes_md %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
         {% endif %}
         <span class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true"></span>
         <a class="btn btn-outline btn-sm" href="#folder-picker" data-dialog>{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="text-muted-foreground">{{ in_folders|length }}</span>{% endif %}</a>
         <a class="btn btn-outline btn-sm" href="#access" data-dialog>{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="text-muted-foreground">{{ r.access.viewers|length }}</span></a>
       </div>
-      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Google Drive for sharing</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
-      {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Google Drive for sharing</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
+      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-xs text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
+      {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-warn px-3 py-2 text-xs text-warn-foreground">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Drive</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
       {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
       {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
       {% if r.emailed %}<p class="mt-3 text-xs text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}

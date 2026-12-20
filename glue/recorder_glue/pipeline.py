@@ -333,7 +333,9 @@ class RecordingPipeline:
             st = self.jobs.save_state(bot_id, transcript_lines=format_lines(utterances), video_shift_s=video_shift_seconds(utterances, st.get("recording_started_ms")))
 
         if "notes_md" not in st:
-            st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
+            notes_md = self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"])
+            # blurb: the summary as plain text, kept beside the notes so list pages can show it without loading notes_md (JobStore.listing strips it)
+            st = self.jobs.save_state(bot_id, notes_md=notes_md, blurb=notes_mod.blurb(notes_md), notes_version=notes_mod.NOTES_VERSION)
         return st
 
     def _video_check(self, bot_id: str, blob_name: str | None) -> dict[str, Any]:

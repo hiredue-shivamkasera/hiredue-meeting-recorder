@@ -16,6 +16,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.middleware.gzip import GZipMiddleware
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 
@@ -31,6 +32,7 @@ from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
 from . import access, dashboard, views, youtube_check
+from . import notes as notes_mod
 from . import library as library_mod  # app.library is the /recordings page handler
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
@@ -96,6 +98,10 @@ class Worker:
         return self._google
 
     def start(self) -> None:
+        try:
+            log.info("blurbs backfilled for %d recordings", self.jobs.backfill_blurbs(notes_mod.blurb))
+        except Exception:
+            log.exception("blurb backfill failed; list rows show no summary for older recordings until it runs")
         for bot_id in self.jobs.pending():
             self._q.put(("recording", bot_id))
         for bot_id, action in self.jobs.pending_actions():
@@ -362,8 +368,10 @@ async def asset_cache_headers(request: Request, call_next):
         # Versioned URLs can be cached for a year; anything else must revalidate every time.
         response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if request.query_params.get("v") else "no-cache"
     elif "text/html" in response.headers.get("content-type", ""):
-        response.headers["Cache-Control"] = "no-store"
+        # no-cache, not no-store: every normal load still asks the server, but Back and Forward can restore the page from the browser's back/forward cache instantly (no-store keeps pages out of it). private keeps Cloudflare and any proxy from storing a person's page.
+        response.headers["Cache-Control"] = "private, no-cache"
         response.headers["Content-Security-Policy"] = CSP
+        response.headers["Speculation-Rules"] = f'"{request.app.state.settings.public_base_url}{SPECULATION_PATH}?v={SPECULATION_VERSION}"'
     return response
 
 
@@ -377,6 +385,34 @@ async def server_timing(request: Request, call_next):
     return response
 
 
+# Outermost, so it compresses what every other middleware has finished: HTML, JSON, CSS and JS. Over the India to East US link a 150 KB Meetings page is about 9 KB gzipped, which also saves TCP round trips at the start of a connection. Starlette already skips JPEG, video and responses that are partial or already encoded; tiny bodies (redirects) stay as they are.
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=6)
+
+
+SPECULATION_PATH = "/speculation-rules.json"
+
+
+def speculation_rules(prefix: str) -> dict[str, Any]:
+    """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, Attendee's own /api, /admin, /static), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi (sign-out), links opening a tab or a download, and same-page #links."""
+    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/assets/*", "/static/*", "/status", "/jobs", "/health", "/cdn-cgi/*"]
+    where = [{"href_matches": prefix + "/*"}, *({"not": {"href_matches": prefix + p}} for p in skip), {"not": {"selector_matches": "[target=_blank], [download], [href^='#'], [data-no-prefetch]"}}]
+    return {"prefetch": [{"source": "document", "where": {"and": where}, "eagerness": "moderate"}]}
+
+
+def _speculation_body(prefix: str) -> bytes:
+    return json.dumps(speculation_rules(prefix), separators=(",", ":")).encode()
+
+
+SPECULATION_VERSION = __import__("hashlib").sha1(_speculation_body("")).hexdigest()[:10]  # moves when the rules change, so the year-long cache below never serves old rules
+
+
+@app.get(SPECULATION_PATH)
+def speculation_rules_file(request: Request) -> Response:
+    """No sign-in check: the rules name URL patterns only, the same for everyone."""
+    prefix = urlsplit(request.app.state.settings.public_base_url).path.rstrip("/")
+    return Response(_speculation_body(prefix), media_type="application/speculationrules+json", headers={"Cache-Control": "public, max-age=31536000, immutable" if request.query_params.get("v") == SPECULATION_VERSION else "no-cache"})
+
+
 @contextmanager
 def timed(request: Request, name: str):
     """Adds one Server-Timing entry for the block it wraps."""
@@ -387,12 +423,11 @@ def timed(request: Request, name: str):
         request.scope.setdefault("state", {}).setdefault("timings", []).append((name, (time.perf_counter() - t0) * 1000))
 
 
-# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src; thumbnails come from the glue itself.
+# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src; thumbnails come from the glue itself. Text is set in system fonts, so nothing loads from a font host.
 CSP = "; ".join((
     "default-src 'self'",
     "script-src 'self'",
-    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-    "font-src https://fonts.gstatic.com",
+    "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data:",
     "media-src 'self' https://*.blob.core.windows.net",
     "connect-src 'self'",
@@ -1228,6 +1263,11 @@ def directories(request: Request, key: str = ""):
     )
 
 
+def _prefetch(request: Request) -> bool:
+    """A speculative fetch (Chrome's hover prefetch sends Sec-Purpose: prefetch): the person may never open the page, so it must not start work."""
+    return request.headers.get("sec-purpose", "").startswith("prefetch")
+
+
 @app.get("/r/{bot_id}")
 def watch(bot_id: str, request: Request):
     """The watch page: player (its seek bar previews frames from the sprite sheet), the folders it is in, actions, notes and transcript, and what to watch next."""
@@ -1244,7 +1284,7 @@ def watch(bot_id: str, request: Request):
     look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
-    if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
+    if "video_shift_s" not in job["state"] and detail["transcript_lines"] and not _prefetch(request):
         request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
     nxt = [{**r, "has_video": r["has_video_file"], "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, mine, rows, fs.memberships())]
     return _render(

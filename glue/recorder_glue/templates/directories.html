@@ -102,7 +102,7 @@
       <div class="flex gap-2"><select class="select" name="parent_id" id="mv-{{ o.id }}"><option value="">Top level</option>{% for p in folders %}{% if p.id not in o.below %}<option value="{{ p.id }}" {{ 'selected' if o.parent_id == p.id else '' }}>{{ p.path }}</option>{% endif %}{% endfor %}</select><button class="btn btn-outline" type="submit">Move</button></div>
       <p class="text-xs text-muted-foreground">A folder cannot go inside itself or one of its subfolders, so those are not listed.</p>
     </form>
-    <div class="flex items-center justify-between gap-4 rounded-lg border border-red-200 p-3">
+    <div class="flex items-center justify-between gap-4 rounded-lg border border-danger-line p-3">
       <div><div class="text-sm font-medium">Delete folder</div><div class="text-xs text-muted-foreground">{% if o.children %}Move or delete its {{ o.children }} subfolder{{ '' if o.children == 1 else 's' }} first.{% elif o.count %}Take its {{ o.count }} recording{{ '' if o.count == 1 else 's' }} out first.{% elif o.hidden %}{% if founder %}It has {{ o.hidden }} recording{{ '' if o.hidden == 1 else 's' }} you can't see here. Take {{ 'it' if o.hidden == 1 else 'them' }} out first.{% else %}It holds recordings you can't see. Ask a founder to take them out.{% endif %}{% else %}It is empty, so it can go. Recordings are never deleted with a folder.{% endif %}</div></div>
       <form method="post" action="{{ base }}/data/folders/{{ o.id }}/delete"><input type="hidden" name="back" value="/directories{{ '/' ~ o.parent_id if o.parent_id else '' }}"><button class="btn btn-destructive-outline btn-sm" type="submit" {{ 'disabled' if o.children or o.count or o.hidden else '' }}>{{ icon('trash', 'h-3.5 w-3.5') }}Delete</button></form>
     </div>

@@ -345,7 +345,7 @@ def test_watch_page_shows_running_and_failed_actions(tmp_path):
     worker.jobs.set_action("bot_1", "doc", status="failed", error="HttpError 403: template not shared", by="a@hiredue.com", at="now")
     html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
     assert "Uploading to YouTube" in html and 'data-busy="1"' in html
-    assert "Google Doc failed." in html and "template not shared" in html and "Try again" in html
+    assert "Google Doc failed." in html and "template not shared" in html and "Retry creating the Doc" in html
 
 
 def test_watch_page_without_a_video_file_says_so(tmp_path):
