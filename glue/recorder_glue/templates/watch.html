@@ -9,12 +9,13 @@
 {# YouTube took the video down: stop linking to it and offer the upload again, unless one is already queued or running. #}
 {% set yt = {'status': ''} if look.youtube_removed and r.actions.youtube.status not in ('queued', 'running') else r.actions.youtube %}
 {% set yt_link = '' if look.youtube_removed else r.links.youtube %}
+{% set yt_hint = 'If YouTube will not take it (quota used up or the upload is refused), use Upload to Google Drive for sharing instead.' %}
 {% macro initials(name) -%}{{ (name.split(' ')[0][:1] ~ (name.split(' ')[1][:1] if ' ' in name else name[1:2]))|upper }}{%- endmacro %}
-{% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label) -%}
-{%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}</a>
+{% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label, hint='') -%}
+{%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener" title="{{ open_label }}: opens in a new tab">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
 {%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('clock', 'h-3.5 w-3.5') }}Queued</button>
 {%- elif entry.status in ('running', 'done') %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}{{ running_label }}</button>
-{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit">{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ 'Try again: ' ~ todo_label[0]|lower ~ todo_label[1:] if entry.status == 'failed' else todo_label }}</button></form>
+{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit"{% if hint %} title="{{ hint }}"{% endif %}>{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ 'Try again: ' ~ todo_label[0]|lower ~ todo_label[1:] if entry.status == 'failed' else todo_label }}</button></form>
 {%- endif -%}
 {%- endmacro %}
 
@@ -23,17 +24,31 @@
 
 <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
   <div class="min-w-0">
-    <div class="player">
+    <div class="player" data-player-wrap data-duration="{{ r.duration_s or '' }}"{% if strip %} data-strip-url="{{ base }}{{ strip.url }}" data-strip-interval="{{ strip.interval_s }}" data-strip-cols="{{ strip.cols }}" data-strip-count="{{ strip.count }}" data-strip-w="{{ strip.tile_w }}" data-strip-h="{{ strip.tile_h }}"{% endif %}>
       {% if playable %}
+      {# controls stays for a browser without the script; app.js removes it and shows the bar below. #}
       <video id="player" controls preload="metadata" playsinline src="{{ base }}{{ r.links.stream }}" data-player></video>
+      <button type="button" class="pl-center" data-pl-center aria-hidden="true" tabindex="-1">{{ icon('play', 'h-7 w-7') }}</button>
+      <div class="pl-bar" data-pl-bar hidden>
+        <div class="pl-seek" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="{{ (r.duration_s or 0)|int }}" aria-valuenow="0" aria-valuetext="0:00" data-pl-seek>
+          <div class="pl-rail"><div class="pl-buffered" data-pl-buffered></div><div class="pl-hoverfill" data-pl-hoverfill></div><div class="pl-played" data-pl-played></div></div>
+          <div class="pl-knob" data-pl-knob></div>
+          <div class="pl-preview" data-pl-preview aria-hidden="true"><div class="pl-frame" data-pl-frame></div><span class="pl-ptime" data-pl-ptime>0:00</span></div>
+        </div>
+        <div class="pl-row">
+          <button type="button" class="pl-btn" data-pl-play aria-label="Play (k)" title="Play (k)"><span class="pl-ic-play">{{ icon('play', 'h-5 w-5') }}</span><span class="pl-ic-pause">{{ icon('pause', 'h-5 w-5') }}</span></button>
+          <div class="pl-vol"><button type="button" class="pl-btn" data-pl-mute aria-label="Mute (m)" title="Mute (m)"><span class="pl-ic-vol">{{ icon('volume', 'h-5 w-5') }}</span><span class="pl-ic-muted">{{ icon('volume-x', 'h-5 w-5') }}</span></button><input type="range" class="pl-volume" min="0" max="1" step="0.05" value="1" aria-label="Volume" data-pl-volume></div>
+          <span class="pl-time" data-pl-time aria-live="off"><span data-pl-now>0:00</span><span class="pl-sep"> / </span><span data-pl-total>{{ duration_clock or '0:00' }}</span></span>
+          <span class="flex-1"></span>
+          <button type="button" class="pl-btn pl-speed" data-pl-speed aria-label="Playback speed 1x" title="Playback speed">1x</button>
+          <button type="button" class="pl-btn" data-pl-full aria-label="Full screen (f)" title="Full screen (f)"><span class="pl-ic-max">{{ icon('maximize', 'h-5 w-5') }}</span><span class="pl-ic-min">{{ icon('minimize', 'h-5 w-5') }}</span></button>
+        </div>
+      </div>
       <div class="player-empty hidden" data-player-error>{{ icon('video-off', 'h-8 w-8') }}<p class="font-medium text-zinc-100">The video would not load</p><p class="max-w-sm text-sm text-zinc-400">The file may still be moving into storage, or the link expired. Reload the page; if it keeps happening, check Health.</p></div>
       {% else %}
       <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% else %}<p class="font-medium text-zinc-100">Video not available — transcript only</p><p class="max-w-sm text-sm text-zinc-400">The video file for this call is missing or empty, so there is nothing to play or download. The notes and transcript below are complete.</p>{% endif %}</div>
       {% endif %}
     </div>
-    {% if strip and playable %}<div class="filmstrip" data-strip data-interval="{{ strip.interval }}" style="--strip: url('{{ base }}{{ strip.src }}'); --sheet-w: {{ strip.sheet_w }}px; --sheet-h: {{ strip.sheet_h }}px; --tile-w: {{ strip.w }}px; --tile-h: {{ strip.h }}px" role="group" aria-label="Timeline: click a frame to jump there">
-      <ol class="filmstrip-track">{% for f in strip.frames %}<li><button type="button" class="frame" data-seek="{{ f.t }}" data-frame="{{ f.i }}" style="background-position: -{{ f.x }}px -{{ f.y }}px" aria-label="Jump to {{ f.stamp }}"><span class="frame-time">{{ f.stamp }}</span></button></li>{% endfor %}</ol>
-    </div>{% endif %}
 
     <div class="mt-4 flex flex-col gap-3">
       <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">{{ r.meta.title }}</h1>
@@ -61,8 +76,9 @@
       <div class="flex flex-wrap items-center gap-2">
         {% if playable %}<a class="btn btn-primary btn-sm" href="{{ base }}{{ r.links.download }}">{{ icon('download', 'h-3.5 w-3.5') }}Download</a>{% endif %}
         {% if not r.skipped %}
-        {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube') if playable or yt_link }}
-        {{ action('drive_share', drive, '', 'Share outside HireDue', 'share', '', '', 'Uploading to Drive') if not r.links.drive and playable }}
+        {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Uploaded to YouTube', 'youtube', 'Uploading to YouTube', yt_hint) if playable or yt_link }}
+        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy Drive link</span></button><a class="btn btn-ghost btn-sm btn-icon -ml-1" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open the Drive copy" aria-label="Open the Drive copy">{{ icon('external', 'h-3.5 w-3.5') }}</a>
+        {% elif playable %}{{ action('drive_share', drive, '', 'Upload to Google Drive for sharing', 'cloud-upload', '', '', 'Uploading to Google Drive') }}{% endif %}
         {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc') }}
         {% if r.notes_md %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
         {% endif %}
@@ -70,12 +86,8 @@
         <a class="btn btn-outline btn-sm" href="#folder-picker" data-dialog>{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="text-muted-foreground">{{ in_folders|length }}</span>{% endif %}</a>
         <a class="btn btn-outline btn-sm" href="#access" data-dialog>{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="text-muted-foreground">{{ r.access.viewers|length }}</span></a>
       </div>
-      {% if r.links.drive %}<div class="mt-3 flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
-        <span class="flex shrink-0 items-center gap-2 text-sm font-medium">{{ icon('share', 'h-4 w-4 text-muted-foreground') }}Share link</span>
-        <div class="flex min-w-0 flex-1 gap-2"><input class="input h-8 min-w-0 text-xs" readonly value="{{ r.links.drive }}" aria-label="Drive link anyone can open" data-select-all><button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy</span></button><a class="btn btn-ghost btn-sm btn-icon" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open in Drive" aria-label="Open in Drive">{{ icon('external', 'h-3.5 w-3.5') }}</a></div>
-        <span class="text-xs text-muted-foreground sm:max-w-[12rem]">Anyone with this link can watch, inside or outside HireDue.</span>
-      </div>{% endif %}
-      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Drive share link'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}</span></p>{% endif %}{% endfor %}
+      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Google Drive for sharing</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
+      {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Google Drive for sharing</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
       {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
       {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
       {% if r.emailed %}<p class="mt-3 text-xs text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}

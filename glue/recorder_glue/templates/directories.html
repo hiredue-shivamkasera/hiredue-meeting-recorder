@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
+{% from "_send.html" import send_button, send_dialog %}
 {% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Directories') }}{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% set here = "/directories" ~ ("/" ~ key if key else "") %}
@@ -44,9 +45,10 @@
           {% if key %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<span aria-current="page">{{ heading }}</span></li>{% endif %}
         </ol></nav>
         <h1 class="truncate text-2xl font-semibold tracking-tight">{{ heading }}</h1>
-        <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ cards|length }} recording{{ '' if cards|length == 1 else 's' }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
+        <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ matching }} recording{{ "" if matching == 1 else "s" }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
       </div>
-      <div class="flex shrink-0 gap-2">
+      <div class="flex shrink-0 flex-wrap gap-2">
+        {{ send_button(base, 'btn btn-outline btn-sm') }}
         {% if current %}<a class="btn btn-outline btn-sm" href="#folder-{{ current.id }}" data-dialog>{{ icon('pencil', 'h-3.5 w-3.5') }}Edit folder</a>{% endif %}
         {% if key != 'unfiled' %}<a class="btn btn-outline btn-sm" href="#new-folder" data-dialog{% if current %} data-parent="{{ current.id }}"{% endif %}>{{ icon('folder-plus', 'h-3.5 w-3.5') }}{{ 'New subfolder' if current else 'New folder' }}</a>{% endif %}
       </div>
@@ -63,7 +65,7 @@
         {{ search_box(base, here, q, '#rec-dir', 'Search in ' ~ heading) }}
         {{ view_toggle(base, here, q, view) }}
       </div>
-      {% if cards %}{{ rec_list(cards, base, view, 'rec-dir', current.id if current else '') }}
+      {% if cards %}{{ rec_list(cards, base, view, 'rec-dir', current.id if current else '', more=more, cards_src=cards_src, show_all_href=base ~ here ~ '?show=all' ~ ('&q=' ~ q|urlencode if q else '')) }}
       {% elif q %}<div class="card empty"><span class="empty-icon">{{ icon('search', 'h-5 w-5') }}</span><p class="font-medium">Nothing matches “{{ q }}”</p><p class="text-sm text-muted-foreground">Search looks at titles, people and dates{% if key %} in this folder only{% endif %}.</p><div class="mt-4 flex gap-2"><a class="btn btn-outline btn-sm" href="{{ base }}{{ here }}">Clear search</a>{% if key %}<a class="btn btn-outline btn-sm" href="{{ base }}/directories?q={{ q|urlencode }}">Search everything</a>{% endif %}</div></div>
       {% elif current %}<div class="card empty"><span class="empty-icon">{{ icon('folder', 'h-5 w-5') }}</span><p class="font-medium">No recordings in {{ current.name }}{% if subfolders %} itself{% endif %}</p><p class="max-w-sm text-sm text-muted-foreground">{% if subfolders %}They may be in the folders above. {% endif %}Open any recording's menu and choose Add to folder.</p>{% if current.hidden %}<p class="mt-2 max-w-sm text-xs text-muted-foreground">It also holds recordings you can't open.</p>{% endif %}</div>
       {% elif key == 'unfiled' %}<div class="card empty"><span class="empty-icon">{{ icon('check', 'h-5 w-5') }}</span><p class="font-medium">Every recording is in a folder</p><p class="text-sm text-muted-foreground">New recordings land here until someone files them.</p></div>
@@ -108,4 +110,5 @@
 </dialog>{% endfor %}
 
 {{ folder_picker(folders, base, back=here) }}
+{{ send_dialog(base, here) }}
 {% endblock %}

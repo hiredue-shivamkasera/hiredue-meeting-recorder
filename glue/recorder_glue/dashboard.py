@@ -1,4 +1,4 @@
-"""What the dashboard shows and does. Reads: the glue's job store (finished recordings), Attendee's calendar events (upcoming) and active bots. Writes: per-meeting record switches, ad-hoc bots, calendar events on recorder@'s calendar. Every list is filtered to what the signed-in person was invited to, unless they are an admin."""
+"""What the pages show and do (the module kept its name from when there was one dashboard page). Reads: the glue's job store (finished recordings), Attendee's calendar events (upcoming) and active bots. Writes: per-meeting record switches, ad-hoc bots, calendar events on recorder@'s calendar. Every list is filtered to what the signed-in person was invited to, unless they are an admin."""
 from __future__ import annotations
 
 import re
@@ -94,6 +94,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "start_time": meta.get("start_time") or "",
             "created_at": j.get("created_at") or "",
             "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
+            # Just the status of each on-demand action, for the list view's inline buttons.
+            "actions": {name: ((st.get("actions") or {}).get(name) or {}).get("status", "") for name in ("youtube", "drive_share")},
         })
     return out
 
@@ -253,89 +255,6 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
     return sorted(items, key=lambda i: i["start"])
 
 
-def relative(iso: str | None, now: datetime) -> str:
-    """'35 min ago', '2 h ago', '3 d ago'."""
-    try:
-        t = datetime.fromisoformat((iso or "").replace("Z", "+00:00"))
-    except ValueError:
-        return ""
-    if t.tzinfo is None:
-        t = t.replace(tzinfo=timezone.utc)
-    s = max(0, int((now - t).total_seconds()))
-    if s < 90:
-        return "just now"
-    if s < 3600:
-        return f"{s // 60} min ago"
-    if s < 86400:
-        return f"{s // 3600} h ago"
-    return f"{s // 86400} d ago"
-
-
-def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], now: datetime, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> dict[str, Any] | None:
-    """The most recent recording the user may see, with a one-line verdict on what exists for it. Notes are automatic; video, Doc and Drive link only exist once someone asked for them."""
-    for m in recorded_meetings(jobs, user, admins, email_domain, grants):
-        row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
-        st = row.get("state") or {}
-        if m["status"] == "done":
-            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", youtube_url(st)), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
-            verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
-        elif m["status"] == "failed":
-            verdict, lit = "FAILED: " + (m["error"] or "see Health"), True
-        else:
-            verdict, lit = m["status"].replace("_", " "), False
-        return {**m, "ago": relative(row.get("updated_at"), now), "verdict": verdict, "lit": lit}
-    return None
-
-
-STATUS_FILTERS = ("all", "upcoming", "delivered", "failed", "in_progress", "skipped")
-RANGE_FILTERS = {"7": 7, "30": 30, "90": 90, "all": None}
-
-
-def all_meetings(recorded: list[dict[str, Any]], upcoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One list for the Meetings page: upcoming first (soonest first), then recordings newest first. Each row carries `kind` and a `status_key` the filters understand."""
-    rows = []
-    for m in upcoming:
-        rows.append({**m, "kind": "upcoming", "status_key": "upcoming", "date": m["start_sort"][:10], "date_label": m["when"], "sort": "1" + m["start_sort"]})
-    for m in recorded:
-        key = {"done": "delivered", "failed": "failed"}.get(m["status"], "in_progress")
-        rows.append({**m, "kind": "recorded", "status_key": key, "sort": "0" + (m.get("date") or "")})
-    rows.sort(key=lambda r: r["sort"], reverse=True)
-    # upcoming block (sort starts with "1") lands first, soonest first inside it
-    up = sorted([r for r in rows if r["kind"] == "upcoming"], key=lambda r: r["sort"])
-    rec = [r for r in rows if r["kind"] == "recorded"]
-    return up + rec
-
-
-def filter_meetings(rows: list[dict[str, Any]], q: str = "", status: str = "all", days: str = "all", person: str = "", now: datetime | None = None) -> list[dict[str, Any]]:
-    """q matches title, people and date; status is one of STATUS_FILTERS; days limits to the last N days (recorded) and next N days (upcoming); person matches a name or email fragment."""
-    now = now or datetime.now(timezone.utc)
-    q = (q or "").strip().lower()
-    person = (person or "").strip().lower()
-    limit = RANGE_FILTERS.get(days, None)
-    out = []
-    for r in rows:
-        hay = " ".join(str(r.get(k, "")) for k in ("title", "people", "attended", "date", "date_label")).lower()
-        if q and q not in hay:
-            continue
-        if status != "all" and r["status_key"] != status:
-            continue
-        if person and person not in " ".join(str(r.get(k, "")) for k in ("people", "attended")).lower():
-            continue
-        if limit is not None:
-            try:
-                d = datetime.strptime(r["date"], "%Y-%m-%d").replace(tzinfo=IST)
-            except ValueError:
-                d = now
-            if abs((d.date() - now.astimezone(IST).date()).days) > limit:
-                continue
-        out.append(r)
-    return out
-
-
-def happening_now(bots: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [{"title": (b.get("metadata") or {}).get("title") or b.get("id"), "state": (b.get("state") or "").replace("_", " "), "meeting_url": b.get("meeting_url", "")} for b in bots if b.get("state") in IN_CALL_STATES]
-
-
 MEET_RE = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
 
 
@@ -357,7 +276,7 @@ def record_now_request(meeting_url: str, user: str, bot_name: str, transcription
         "google_meet_settings": {"use_login": True, "login_mode": "always"},
         "automatic_leave_settings": {"only_participant_in_meeting_timeout_seconds": 600, "waiting_room_timeout_seconds": 600, "silence_timeout_seconds": 1800, "silence_activate_after_seconds": 1800},
     }
-    seed = {"event": {"people": [{"email": user, "name": pretty_name(user)}], "calendar_link": "", "agenda": f"Ad-hoc recording started from the dashboard by {pretty_name(user)}."}}
+    seed = {"event": {"people": [{"email": user, "name": pretty_name(user)}], "calendar_link": "", "agenda": f"Ad-hoc recording started with Send recorder by {pretty_name(user)}."}}
     return req, seed
 
 

@@ -118,7 +118,7 @@ def test_worker_leaves_only_when_nobody_is_left(tmp_path):
     assert w.on_participant_event("bot_1", "join") == "join noted"
 
 
-def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
+def test_home_is_meetings_and_shows_upcoming_and_recorded(tmp_path, monkeypatch):
     from datetime import datetime, timedelta, timezone
 
     client, worker = make_client(tmp_path)
@@ -129,20 +129,19 @@ def test_dashboard_renders_for_the_signed_in_person(tmp_path, monkeypatch):
             yield {"id": "evt_1", "platform_uuid": "g1", "name": "Standup", "start_time": soon, "end_time": soon, "meeting_url": "https://meet.google.com/a", "attendees": [{"email": "recorder@hiredue.com"}], "bots": [{"state": "scheduled"}], "raw": {"organizer": {"email": "a@hiredue.com"}, "attendees": [{"email": "recorder@hiredue.com"}], "htmlLink": "https://cal/1"}}
 
         def active_bots(self):
-            return [{"id": "bot_9", "state": "joined_recording", "metadata": {"title": "Live one"}, "meeting_url": "https://meet.google.com/z"}]
+            return []
 
     worker.attendee = FakeAttendee()
     worker.jobs.seed("bot_1", meta={"title": "Old sync", "date": "2026-10-10"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}]}, video_id="v1", video_confirmed="succeeded", doc={"link": "https://docs/d1"})
     worker.jobs.mark("bot_1", "done")
-    monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
-    r = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "a@hiredue.com"})
-    assert r.status_code == 200
-    page = r.text
-    assert "Standup" in page and "Will record" in page and "Live one" in page and "Ready</div>" in page
-    assert "Old sync" in page and "https://docs/d1" in page  # the last-recording card; the recordings list itself lives on /meetings
-    meetings = client.get("/meetings", headers={"Cf-Access-Authenticated-User-Email": "a@hiredue.com"}).text
-    assert "Old sync" in meetings and "https://docs/d1" in meetings and "https://youtu.be/v1" in meetings
-    other = client.get("/", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
+    me = {"Cf-Access-Authenticated-User-Email": "a@hiredue.com"}
+    r = client.get("/", headers=me, follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "https://meetings.hiredue.com/meetings"
+    meetings = client.get("/meetings", headers=me).text
+    assert "Standup" in meetings and "Will record" in meetings and 'name="back" value="/meetings?tab=upcoming"' in meetings
+    assert "Old sync" in meetings and "https://docs/d1" in meetings and "https://youtu.be/v1" in meetings and "Uploaded to YouTube" in meetings
+    assert 'href="#send-recorder"' in meetings and 'action="https://meetings.hiredue.com/record-now"' in meetings
+    other = client.get("/meetings", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
     assert "Old sync" not in other and "Standup" not in other
     assert client.get("/").status_code == 401
 
@@ -325,7 +324,8 @@ def test_watch_page_shows_player_actions_notes_and_transcript_to_a_viewer(tmp_pa
     assert page.status_code == 200
     html = page.text
     assert 'src="https://meetings.hiredue.com/r/bot_1/stream"' in html and 'preload="metadata"' in html
-    assert "Upload to YouTube" in html and "Create Google Doc" in html and "Share outside HireDue" in html and "Email notes" in html
+    assert "Upload to YouTube" in html and "Create Google Doc" in html and "Upload to Google Drive for sharing" in html and "Email notes" in html
+    assert "Share outside HireDue" not in html and "Open on YouTube" not in html
     assert "<h2>Summary</h2>" in html and 'data-seek="1"' in html and "Copy transcript" in html and "Copy notes" in html
     assert 'id="access"' in html and "From the invite" in html and "Add by email" in html
 
@@ -415,9 +415,9 @@ def test_upcoming_lists_fold_a_series_into_one_row(tmp_path, monkeypatch):
 
     worker.attendee = FakeAttendee()
     monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
-    for path in ("/", "/meetings"):
+    for path in ("/meetings",):
         html = client.get(path, headers=as_user("a@hiredue.com")).text
-        # Desktop table and phone list each print the series once (plus the Next up card on the dashboard); unfolded it would be six or more.
+        # Desktop table and phone list each print the series once; unfolded it would be six or more.
         assert html.count(">Daily standup<") <= 3 and html.count("+2 more") == 2 and ">Daily</span>" in html.replace("</svg>", ""), path
 
 

@@ -1,4 +1,4 @@
-"""Pages added or reshaped in v3: Meetings as a grid with an Upcoming tab, Directories, the watch page's folder breadcrumbs, recordings without a video, the filmstrip and New meeting on the calendar."""
+"""Pages added or reshaped in v3: Meetings as a grid with an Upcoming tab, Directories, the watch page's folder breadcrumbs, recordings without a video, the seek-bar preview and New meeting on the calendar."""
 import re
 
 import pytest
@@ -53,7 +53,7 @@ def test_navigation_says_directories_in_the_agreed_order(site):
     html = client.get("/directories", headers=ME).text
     nav = re.search(r'<nav class="flex flex-1 flex-col gap-1 p-2" aria-label="Main">(.*?)</nav>', html, re.S).group(1)
     labels = re.findall(r'<span class="side-label">([^<]+)</span>', nav)
-    assert labels == ["Dashboard", "Meetings", "Directories", "Calendar", "Health"] and "Recordings</span>" not in nav
+    assert labels == ["Meetings", "Calendar", "Directories", "Health"] and "Recordings</span>" not in nav
 
 
 def test_meetings_opens_on_a_grid_of_recordings_the_viewer_can_open(site):
@@ -142,15 +142,16 @@ def test_directories_hide_what_the_viewer_cannot_open(site):
     assert "Weekly sync" not in client.get("/directories", headers=STRANGER).text
 
 
-def test_filmstrip_draws_frames_from_one_sprite(site):
+def test_seek_bar_preview_reads_the_sprite_layout_and_there_is_no_filmstrip(site):
     client, worker, _ = site
-    worker.jobs.save_state("bot_1", strip={"interval_s": 20, "cols": 10, "rows": 10, "count": 92, "tile_w": 160, "tile_h": 90})
+    worker.jobs.save_state("bot_1", strip={"interval_s": 20, "cols": 10, "rows": 10, "count": 92, "tile_w": 160, "tile_h": 90, "blob": "thumbs/bot_1-strip.jpg"}, thumb_v=7)
     page = client.get("/r/bot_1", headers=ME).text
-    assert "--strip: url('https://meetings.hiredue.com/r/bot_1/strip.jpg?v=0')" in page
-    assert page.count('data-frame="') == 92 and 'data-seek="20" data-frame="1" style="background-position: -128px -0px"' in page
-    assert 'data-frame="10" style="background-position: -0px -72px"' in page
+    assert 'data-strip-url="https://meetings.hiredue.com/r/bot_1/strip.jpg?v=7"' in page and 'data-strip-interval="20"' in page and 'data-strip-cols="10"' in page and 'data-strip-count="92"' in page
+    assert 'role="slider"' in page and 'aria-valuemax="1830"' in page and "data-pl-preview" in page
+    assert "data-frame=" not in page and "filmstrip" not in page and "strip.jpg" not in page.split("data-strip-url")[0]  # the sprite is only named on the player, never loaded by the page itself
+    assert ' controls ' in page  # kept for a browser without the script
     worker.jobs.save_state("bot_2", strip={"interval_s": 20, "cols": 10, "rows": 1, "count": 5, "tile_w": 160, "tile_h": 90})
-    assert "data-strip" not in client.get("/r/bot_2", headers=ME).text  # no video, nothing to seek
+    assert "data-strip-url" not in client.get("/r/bot_2", headers=ME).text  # no video, nothing to seek
 
 
 def test_calendar_offers_new_meeting_that_posts_to_schedule(site):
@@ -182,10 +183,3 @@ def test_view_helpers_for_folders():
     assert nav[0]["open"] and [k["name"] for k in nav[0]["kids"]] == ["Acme", "Beta"] and nav[0]["kids"][1]["current"]
     rows = [{"bot_id": "a", "series_id": ""}, {"bot_id": "b", "series_id": ""}, {"bot_id": "me", "series_id": ""}]
     assert [r["reason"] for r in views.up_next("me", "", {5, 6}, rows, {"b": {6}}, limit=2)] == ["folder", "recent"]
-
-
-def test_filmstrip_stops_at_the_end_of_the_video():
-    s = views.filmstrip({"interval_s": 30, "cols": 5, "count": 10, "tile_w": 160, "tile_h": 90, "url": "/r/b/strip.jpg"}, duration_s=95)
-    assert [f["t"] for f in s["frames"]] == [0, 30, 60, 90] and s["w"] == 128 and s["h"] == 72 and s["sheet_w"] == 640 and s["sheet_h"] == 144
-    assert s["src"] == "/r/b/strip.jpg"
-    assert views.filmstrip(None) is None and views.filmstrip({"interval_s": 0, "cols": 1, "count": 1}) is None

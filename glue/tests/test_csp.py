@@ -85,7 +85,7 @@ def test_every_page_runs_under_the_csp(tmp_path, monkeypatch):
     worker.attendee = Attendee()
     monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
     me = as_user("a@hiredue.com")
-    pages = ["/", "/meetings", "/recordings", "/calendar?d=2026-12-18", "/calendar?view=month&d=2026-12-01", "/r/bot_1"]
+    pages = ["/meetings", "/meetings?tab=upcoming", "/directories", "/calendar?d=2026-12-18", "/calendar?view=month&d=2026-12-01", "/r/bot_1"]
     for path in pages:
         r = client.get(path, headers={**me, "Accept": "text/html"})
         assert r.status_code == 200, path

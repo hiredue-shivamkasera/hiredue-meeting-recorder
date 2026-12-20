@@ -67,10 +67,10 @@ def test_json_schedule_refusals_are_4xx_or_502_with_a_reason(tmp_path):
     assert client.post("/schedule", json={"title": "x"}, headers=JSON).status_code == 401
 
 
-def test_the_dashboard_form_still_redirects_with_a_message(tmp_path):
+def test_a_plain_form_post_redirects_with_a_message(tmp_path):
     client, worker = client_with_google(tmp_path)
     r = client.post("/schedule", data={"title": "Sync", "date": "2099-01-05", "time": "10:30", "minutes": "30", "attendees": "b@hiredue.com", "record": "on"}, headers={**as_user("a@hiredue.com"), **FORM}, follow_redirects=False)
-    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/?ok=Invite+sent")
+    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/calendar?ok=Invite+sent")
     r = client.post("/schedule", data={"title": "", "back": "/calendar?d=2099-01-05"}, headers={**as_user("a@hiredue.com"), **FORM}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/calendar?d=2099-01-05&err=")
 
@@ -81,4 +81,4 @@ def test_a_form_post_goes_back_to_the_page_in_back_only_when_it_is_on_this_site(
     r = client.post("/schedule", data=form, headers={**as_user("a@hiredue.com"), **FORM}, follow_redirects=False)
     assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/calendar?view=week&all=1&fresh=1&ok=")
     r = client.post("/schedule", data={**form, "back": "https://evil.example/"}, headers={**as_user("a@hiredue.com"), **FORM}, follow_redirects=False)
-    assert r.headers["location"].startswith("https://meetings.hiredue.com/?ok=")
+    assert r.headers["location"].startswith("https://meetings.hiredue.com/calendar?ok=")

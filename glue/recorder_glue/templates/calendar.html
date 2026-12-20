@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
+{% from "_send.html" import send_button, send_dialog %}
 {% block title %}Calendar{% endblock %}
 {% block width %}max-w-7xl{% endblock %}
 {% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
@@ -12,9 +13,9 @@
 {%- endmacro %}
 
 {% block body %}
-<div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+<div class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
   <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.<span class="hidden md:inline"> Click or drag on an empty slot to create a meeting.</span></p></div>
-  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p><a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a></div>
+  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}<a class="btn btn-primary" href="#new-meeting" data-dialog data-new-meeting>{{ icon('plus') }}New meeting</a></div>
 </div>
 
 <div class="card">
@@ -91,4 +92,5 @@
     <div class="flex justify-end gap-2 pt-1"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-primary" type="submit" data-submit>{{ icon('calendar') }}Send invite</button></div>
   </form>
 </dialog>
+{{ send_dialog(base, "/calendar") }}
 {% endblock %}

@@ -2,12 +2,13 @@
 {% from "_icons.html" import icon, badge %}
 {% from "_rows.html" import upcoming_badge, record_switch, series_tag, series_more %}
 {% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
+{% from "_send.html" import send_button, send_dialog %}
 {% block title %}Meetings{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% block body %}
-<div class="mb-5 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+<div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
   <div><h1 class="text-2xl font-semibold tracking-tight">Meetings</h1><p class="text-sm text-muted-foreground">Recordings you can open, and what the recorder joins next.</p></div>
-  <p class="text-xs text-muted-foreground">{{ clock }}</p>
+  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}<a class="btn btn-primary" href="{{ base }}/calendar#new-meeting">{{ icon('plus') }}New meeting</a></div>
 </div>
 
 <div class="page-tabs" role="tablist" aria-label="Meetings" data-page-tabs>
@@ -18,10 +19,10 @@
 <section id="panel-recorded" role="tabpanel" aria-labelledby="tab-recorded" {% if tab != 'recorded' %}hidden{% endif %}>
   <div class="mb-5 flex items-center gap-3">
     {{ search_box(base, '/meetings', q, '#rec-grid') }}
-    <span class="ml-auto hidden text-sm text-muted-foreground sm:block">{% if q %}{{ cards|length }} of {{ total }}{% else %}{{ total }} recording{{ '' if total == 1 else 's' }}{% endif %}, newest first</span>
+    <span class="ml-auto hidden text-sm text-muted-foreground sm:block">{% if q %}<span data-match-count>{{ matching }}</span> of {{ total }}{% else %}{{ total }} recording{{ '' if total == 1 else 's' }}{% endif %}, newest first</span>
     {{ view_toggle(base, '/meetings', q, view) }}
   </div>
-  {% if cards %}{{ rec_list(cards, base, view, 'rec-grid') }}
+  {% if cards %}{{ rec_list(cards, base, view, 'rec-grid', more=more, cards_src='/data/cards?folder=all', show_all_href=base ~ '/meetings?show=all' ~ ('&q=' ~ q|urlencode if q else '')) }}
   {% elif q %}<div class="card empty"><span class="empty-icon">{{ icon('search', 'h-5 w-5') }}</span><p class="font-medium">Nothing matches “{{ q }}”</p><p class="text-sm text-muted-foreground">Search looks at titles, people and dates.</p><a class="btn btn-outline btn-sm mt-4" href="{{ base }}/meetings">Clear search</a></div>
   {% else %}<div class="card empty"><span class="empty-icon">{{ icon('video', 'h-5 w-5') }}</span><p class="font-medium">No recordings yet</p><p class="max-w-md text-sm text-muted-foreground">Add recorder@hiredue.com to a Google Calendar invite that has a Meet link. After the call, the video, notes and transcript show up here.</p></div>{% endif %}
 </section>
@@ -52,4 +53,5 @@
 </section>
 
 {{ folder_picker(folders, base, back='/meetings') }}
+{{ send_dialog(base, '/meetings') }}
 {% endblock %}

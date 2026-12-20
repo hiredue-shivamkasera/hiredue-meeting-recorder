@@ -4,7 +4,7 @@
 {% macro thumb(c, base, small=false) -%}
 <span class="rec-thumb{{ ' no-video' if not c.has_video else '' }}">
   <span class="rec-ph" aria-hidden="true">{{ icon('video-off' if not c.has_video else 'film', 'rec-ph-icon') }}{% if not c.has_video %}<span class="rec-ph-note">Video not available</span>{% endif %}</span>
-  {% if c.thumb_url and c.has_video %}<img src="{{ base }}{{ c.thumb_url }}" alt="" loading="lazy" decoding="async" data-thumb>{% endif %}
+  {% if c.thumb_url and c.has_video %}<img src="{{ base }}{{ c.thumb_url }}" alt="" width="640" height="360" loading="lazy" decoding="async" data-thumb>{% endif %}
   {% if not c.has_video %}<span class="rec-flag">Transcript only</span>{% endif %}
   {% if c.clock %}<span class="rec-clock">{{ c.clock }}</span>{% endif %}
 </span>
@@ -17,11 +17,30 @@
     <a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}">{{ icon('play', 'h-4 w-4') }}{{ 'Open' if c.has_video else 'Open notes and transcript' }}</a>
     {% if c.has_video %}<a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}/download">{{ icon('download', 'h-4 w-4') }}Download MP4</a>{% endif %}
     <a class="menu-item" href="{{ base }}/r/{{ c.bot_id }}#folder-picker" data-folders-for="{{ c.bot_id }}" data-folder-ids="{{ c.folder_ids|join(',') }}" data-title="{{ c.title }}">{{ icon('folder-input', 'h-4 w-4') }}Add to folder…</a>
-    {% if c.video or c.doc %}<div class="menu-sep"></div>{% endif %}
-    {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener">{{ icon('youtube', 'h-4 w-4') }}Open on YouTube</a>{% endif %}
-    {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc</a>{% endif %}
+    {% if c.video or c.doc or c.drive %}<div class="menu-sep"></div>{% endif %}
+    {% if c.video %}<a class="menu-item" href="{{ c.video }}" target="_blank" rel="noopener">{{ icon('youtube', 'h-4 w-4') }}Uploaded to YouTube{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
+    {% if c.drive %}<a class="menu-item" href="{{ c.drive }}" target="_blank" rel="noopener">{{ icon('cloud-upload', 'h-4 w-4') }}Open Drive copy{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
+    {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
+    {% if c.status == 'failed' %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-red-700" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
   </div>
 </details>
+{%- endmacro %}
+
+{# The list view's inline buttons: Download, the YouTube upload and the Drive share link, the same actions and labels as the watch page. The grid hides them (CSS); the menu keeps the rest. Failed recordings get Retry instead. #}
+{% macro row_actions(c, base) -%}
+<div class="rec-actions" data-row-actions data-bot="{{ c.bot_id }}" data-src="{{ base }}/data/recordings/{{ c.bot_id }}/actions" data-card-src="{{ base }}/data/cards?bot={{ c.bot_id }}" data-sig="youtube:{{ c.actions.youtube }};drive_share:{{ c.actions.drive_share }};">
+  {%- if c.status == 'failed' %}<form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="btn btn-destructive-outline btn-xs" type="submit" title="Reruns processing from the step that failed">{{ icon('retry', 'h-3.5 w-3.5') }}Retry</button></form>
+  {%- elif c.has_video %}
+  <a class="btn btn-outline btn-xs" href="{{ base }}/r/{{ c.bot_id }}/download" title="Download the MP4" aria-label="Download {{ c.title }}">{{ icon('download', 'h-3.5 w-3.5') }}<span class="rec-act-label">Download</span></a>
+  {%- set yt = '' if c.youtube_removed and c.actions.youtube not in ('queued', 'running') else c.actions.youtube %}
+  {%- if c.video %}<a class="btn btn-outline btn-xs" href="{{ c.video }}" target="_blank" rel="noopener" title="Uploaded to YouTube. Opens the video." aria-label="Uploaded to YouTube: open {{ c.title }} on YouTube">{{ icon('youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">YouTube</span>{{ icon('external', 'h-3 w-3 text-muted-foreground') }}</a>
+  {%- elif yt in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to YouTube">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading</span></button>
+  {%- elif c.can_manage %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/youtube" data-row-action><button class="btn {{ 'btn-destructive-outline' if yt == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last YouTube upload failed. Try again, or use Upload to Google Drive for sharing.' if yt == 'failed' else ('YouTube removed this video. Upload it again, or use Upload to Google Drive for sharing.' if c.youtube_removed else 'Upload to YouTube (unlisted)') }}" aria-label="Upload {{ c.title }} to YouTube">{{ icon('retry' if yt == 'failed' else 'youtube', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ 'Retry YouTube' if yt == 'failed' else 'YouTube' }}</span></button></form>{% endif %}
+  {%- if c.drive %}<button class="btn btn-outline btn-xs" type="button" data-copy-text="{{ c.drive }}" title="Copy the Drive link anyone can open" aria-label="Copy Drive link for {{ c.title }}">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="rec-act-label" data-copy-label>Drive link</span></button>
+  {%- elif c.actions.drive_share in ('queued', 'running', 'done') %}<button class="btn btn-outline btn-xs" type="button" disabled title="Uploading to Google Drive">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}<span class="rec-act-label">Uploading</span></button>
+  {%- elif c.can_manage %}<form method="post" action="{{ base }}/r/{{ c.bot_id }}/actions/drive_share" data-row-action><button class="btn {{ 'btn-destructive-outline' if c.actions.drive_share == 'failed' else 'btn-outline' }} btn-xs" type="submit" title="{{ 'The last Drive upload failed. Try again.' if c.actions.drive_share == 'failed' else 'Upload to Google Drive for sharing: a link anyone can open' }}" aria-label="Upload {{ c.title }} to Google Drive for sharing">{{ icon('retry' if c.actions.drive_share == 'failed' else 'cloud-upload', 'h-3.5 w-3.5') }}<span class="rec-act-label">{{ 'Retry Drive' if c.actions.drive_share == 'failed' else 'Drive' }}</span></button></form>{% endif %}
+  {%- endif %}
+</div>
 {%- endmacro %}
 
 {% macro rec_card(c, base) -%}
@@ -37,16 +56,22 @@
     <span class="rec-col rec-col-date">{{ c.date_short }}</span>
     <span class="rec-col rec-col-len">{{ c.duration or '—' }}</span>
     <span class="rec-col rec-col-people" title="{{ c.who.all }}">{% if c.who.shown %}{{ c.who.shown }}{% if c.who.more %} <span class="text-muted-foreground">+{{ c.who.more }}</span>{% endif %}{% else %}<span class="text-muted-foreground">Nobody listed</span>{% endif %}</span>
+    {{ row_actions(c, base) }}
     {{ rec_menu(c, base) }}
   </div>
 </article>
 {%- endmacro %}
 
-{% macro rec_list(cards, base, view, list_id='rec-list', current_folder='') -%}
-<div class="lib" id="{{ list_id }}" data-lib{% if view %} data-view="{{ view }}"{% endif %}{% if current_folder %} data-current-folder="{{ current_folder }}"{% endif %}>
-  <div class="lib-head" aria-hidden="true"><span>Recording</span><span class="rec-col">Date</span><span class="rec-col">Length</span><span class="rec-col">People</span><span class="w-8"></span></div>
+{% macro more_marker(base, more, show_all_href='') -%}
+{%- if more %}<div class="lib-more" data-more="{{ base }}{{ more }}"><span class="lib-more-spin" aria-hidden="true">{{ icon('loader', 'h-4 w-4 motion-safe:animate-spin') }}</span>{% if show_all_href %}<a class="btn btn-outline btn-sm" href="{{ show_all_href }}" data-more-fallback>Show all</a>{% endif %}</div>{% endif -%}
+{%- endmacro %}
+
+{% macro rec_list(cards, base, view, list_id='rec-list', current_folder='', more='', show_all_href='', cards_src='') -%}
+<div class="lib" id="{{ list_id }}" data-lib{% if view %} data-view="{{ view }}"{% endif %}{% if cards_src %} data-cards="{{ base }}{{ cards_src }}"{% endif %}{% if current_folder %} data-current-folder="{{ current_folder }}"{% endif %} aria-busy="false">
+  <div class="lib-head" aria-hidden="true"><span>Recording</span><span class="rec-col">Date</span><span class="rec-col">Length</span><span class="rec-col">People</span><span></span><span class="w-8"></span></div>
   {% for c in cards %}{{ rec_card(c, base) }}{% endfor %}
 </div>
+{{ more_marker(base, more, show_all_href) }}
 <p class="hidden px-6 py-10 text-center text-sm text-muted-foreground" data-filter-empty>No recordings here match that search.</p>
 {%- endmacro %}
 

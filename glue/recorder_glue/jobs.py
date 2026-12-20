@@ -4,14 +4,33 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from typing import Any, Callable
+
+# Page caches (memo) are dropped whenever this store writes; the TTL only covers writes made outside it, such as a person editing the database by hand.
+MEMO_TTL_S = 30
+
+
+def _writes(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Marks a JobStore method that changes what pages list. The generation moves before and after the write, so a memo computed while the write is in flight is never kept."""
+    def wrapper(self: "JobStore", *args: Any, **kwargs: Any) -> Any:
+        self._bump()
+        try:
+            return fn(self, *args, **kwargs)
+        finally:
+            self._bump()
+    wrapper.__name__, wrapper.__doc__ = fn.__name__, fn.__doc__
+    return wrapper
 
 
 class JobStore:
     def __init__(self, path: str):
         self._path = path
         self._lock = threading.Lock()
+        self._gen = 0  # bumped by every write that changes what a page lists; memo() entries from an older generation are thrown away
+        self._memo: dict[str, tuple[int, float, Any]] = {}
+        self._memo_lock = threading.Lock()
         with self._conn() as c:
             c.execute(
                 "CREATE TABLE IF NOT EXISTS jobs (bot_id TEXT PRIMARY KEY, kind TEXT NOT NULL, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL DEFAULT '{}', last_error TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
@@ -21,6 +40,24 @@ class JobStore:
             c.execute("CREATE TABLE IF NOT EXISTS event_overrides (event_key TEXT PRIMARY KEY, record INTEGER NOT NULL, set_by TEXT, updated_at TEXT NOT NULL)")
             # People given access to one recording on its Access panel, on top of founders and HireDue invitees (see access.py).
             c.execute("CREATE TABLE IF NOT EXISTS recording_access (bot_id TEXT NOT NULL, email TEXT NOT NULL, added_by TEXT, added_at TEXT NOT NULL, PRIMARY KEY (bot_id, email))")
+
+    def _bump(self) -> None:
+        self._gen += 1
+
+    def memo(self, key: str, compute: Callable[[], Any]) -> Any:
+        """compute() once per write generation (or MEMO_TTL_S), shared by every request: the Meetings, Directories and Calendar pages all start from the same listing, and reading it means parsing every job's JSON. Callers must not mutate what it returns."""
+        gen = self._gen
+        with self._memo_lock:
+            hit = self._memo.get(key)
+            if hit and hit[0] == gen and time.monotonic() - hit[1] < MEMO_TTL_S:
+                return hit[2]
+        value = compute()
+        with self._memo_lock:
+            if self._gen == gen:  # a write landed while computing; do not store a value that may predate it
+                if any(g != gen for g, _, _ in self._memo.values()):
+                    self._memo = {k: v for k, v in self._memo.items() if v[0] == gen}
+                self._memo[key] = (gen, time.monotonic(), value)
+        return value
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
@@ -54,10 +91,12 @@ class JobStore:
         with self._lock, self._conn() as c:
             return {r["event_key"]: bool(r["record"]) for r in c.execute("SELECT event_key, record FROM event_overrides").fetchall()}
 
+    @_writes
     def add_viewer(self, bot_id: str, email: str, added_by: str) -> None:
         with self._lock, self._conn() as c:
             c.execute("INSERT OR IGNORE INTO recording_access VALUES (?, ?, ?, ?)", (bot_id, email.lower(), added_by, self._now()))
 
+    @_writes
     def remove_viewer(self, bot_id: str, email: str) -> bool:
         with self._lock, self._conn() as c:
             return c.execute("DELETE FROM recording_access WHERE bot_id = ? AND email = ?", (bot_id, email.lower())).rowcount > 0
@@ -81,6 +120,7 @@ class JobStore:
         else:
             c.execute("UPDATE jobs SET state = ? WHERE bot_id = ?", (json.dumps(state), bot_id))
 
+    @_writes
     def set_action(self, bot_id: str, action: str, *, touch: bool = True, **fields: Any) -> dict[str, Any]:
         """Merges fields into state['actions'][action] under the lock, so the web thread queuing an action and the worker finishing another never overwrite each other's entry."""
         with self._lock, self._conn() as c:
@@ -91,6 +131,7 @@ class JobStore:
             self._write(c, bot_id, state, touch)
             return actions[action]
 
+    @_writes
     def queue_action(self, bot_id: str, action: str, by: str, blocker: Callable[[dict[str, Any]], str | None]) -> tuple[dict[str, Any], bool]:
         """Check-and-set under the lock, so two clicks at once queue one action. Raises ValueError with blocker's reason; returns (current entry, False) when the action is already queued, running or done."""
         with self._lock, self._conn() as c:
@@ -121,6 +162,7 @@ class JobStore:
         self.upsert(bot_id)
         self.save_state(bot_id, **state)
 
+    @_writes
     def upsert(self, bot_id: str, kind: str = "recording") -> None:
         with self._lock, self._conn() as c:
             c.execute(
@@ -137,6 +179,7 @@ class JobStore:
         job = self.get(bot_id)
         return job["state"] if job else {}
 
+    @_writes
     def save_state(self, bot_id: str, *, touch: bool = True, **updates: Any) -> dict[str, Any]:
         with self._lock, self._conn() as c:
             row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
@@ -151,6 +194,15 @@ class JobStore:
             row = c.execute("SELECT json_remove(state, '$.transcript_lines', '$.notes_md') AS state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
         return json.loads(row["state"]) if row else None
 
+    def image_info(self, bot_id: str) -> dict[str, Any] | None:
+        """Only what the thumbnail and sprite routes need (the invite list for the access check, the blob names and thumb_v), pulled out by SQLite so a grid of 40 images never parses 40 states; None when there is no such job."""
+        with self._conn() as c:
+            row = c.execute("SELECT json_extract(state, '$.event.people') AS people, json_extract(state, '$.thumb') AS thumb, json_extract(state, '$.thumb_v') AS thumb_v, json_extract(state, '$.strip.blob') AS strip FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+        if not row:
+            return None
+        return {"people": json.loads(row["people"]) if row["people"] else [], "thumb": row["thumb"], "thumb_v": row["thumb_v"] or 0, "strip": row["strip"]}
+
+    @_writes
     def drop_state(self, bot_id: str, *keys: str, touch: bool = True) -> dict[str, Any]:
         """Removes keys from the state, for steps that must run again (a YouTube video that YouTube took down)."""
         with self._lock, self._conn() as c:
@@ -161,6 +213,7 @@ class JobStore:
             self._write(c, bot_id, state, touch)
             return state
 
+    @_writes
     def mark(self, bot_id: str, status: str, error: str | None = None, bump_attempts: bool = False) -> None:
         with self._lock, self._conn() as c:
             c.execute(
@@ -168,6 +221,7 @@ class JobStore:
                 (status, error, 1 if bump_attempts else 0, self._now(), bot_id),
             )
 
+    @_writes
     def reset_for_retry(self, bot_id: str) -> None:
         with self._lock, self._conn() as c:
             c.execute("UPDATE jobs SET status = 'queued', updated_at = ? WHERE bot_id = ?", (self._now(), bot_id))

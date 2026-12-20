@@ -125,7 +125,7 @@
   // Player: timestamps seek, the line being spoken is highlighted, and a stream that fails to load shows the empty state.
   var video = $("[data-player]");
   if (video) {
-    video.addEventListener("error", function () { video.hidden = true; $("[data-player-error]").classList.remove("hidden"); });
+    video.addEventListener("error", function () { video.hidden = true; $("[data-player-error]").classList.remove("hidden"); });  // the custom bar hides itself on the same event
     var lines = $$("[data-transcript-list] [data-t]");
     var times = lines.map(function (l) { return Number(l.dataset.t); });
     var list = $("[data-transcript-list]");
@@ -136,8 +136,9 @@
       var b = e.target.closest("[data-seek]");
       if (!b) return;
       video.currentTime = Number(b.dataset.seek);
-      video.play();
-      video.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      var p = video.play();
+      if (p && p.catch) p.catch(function () { /* the browser refused to start playback; the frame still moved */ });
+      (video.closest("[data-player-wrap]") || video).scrollIntoView({ block: "nearest", behavior: "smooth" });
     });
     video.addEventListener("timeupdate", function () {
       var t = video.currentTime, i = -1;
@@ -155,6 +156,217 @@
       }
     });
   }
+
+  // Custom player controls: play, time, a seek bar that previews frames from the sprite sheet as you hover or drag (the sheet loads only on first use), volume, speed and full screen. The <video controls> in the HTML is the fallback without this script.
+  var wrap = $("[data-player-wrap]");
+  if (video && wrap && $("[data-pl-bar]", wrap)) (function () {
+    var bar = $("[data-pl-bar]", wrap), seek = $("[data-pl-seek]", wrap), played = $("[data-pl-played]", wrap), buffered = $("[data-pl-buffered]", wrap), hoverfill = $("[data-pl-hoverfill]", wrap), knob = $("[data-pl-knob]", wrap);
+    var preview = $("[data-pl-preview]", wrap), frame = $("[data-pl-frame]", wrap), ptime = $("[data-pl-ptime]", wrap);
+    var playBtn = $("[data-pl-play]", wrap), muteBtn = $("[data-pl-mute]", wrap), volume = $("[data-pl-volume]", wrap), nowEl = $("[data-pl-now]", wrap), totalEl = $("[data-pl-total]", wrap), speedBtn = $("[data-pl-speed]", wrap), fullBtn = $("[data-pl-full]", wrap), center = $("[data-pl-center]", wrap);
+    var known = Number(wrap.dataset.duration) || 0;
+    var sprite = wrap.dataset.stripUrl ? { url: wrap.dataset.stripUrl, interval: Number(wrap.dataset.stripInterval) || 1, cols: Number(wrap.dataset.stripCols) || 1, count: Number(wrap.dataset.stripCount) || 1, w: Number(wrap.dataset.stripW) || 160, h: Number(wrap.dataset.stripH) || 90, loaded: false } : null;
+    video.controls = false;
+    video.removeAttribute("controls");
+    bar.hidden = false;
+    wrap.classList.add("pl-on");
+    if (!sprite) wrap.classList.add("pl-no-sprite");
+    else { frame.style.width = sprite.w + "px"; frame.style.height = sprite.h + "px"; }
+
+    function pad(n) { return (n < 10 ? "0" : "") + n; }
+    function fmt(t) {
+      t = Math.max(0, Math.floor(t || 0));
+      var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+      return h ? h + ":" + pad(m) + ":" + pad(sec) : m + ":" + pad(sec);
+    }
+    function spoken(t) {
+      t = Math.max(0, Math.floor(t || 0));
+      var h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), sec = t % 60;
+      function unit(n, word) { return n + " " + word + (n === 1 ? "" : "s"); }
+      return (h ? unit(h, "hour") + " " : "") + unit(m, "minute") + " " + unit(sec, "second");
+    }
+    // A recording still being written can report Infinity; the length the glue stored stands in until the browser knows.
+    function dur() { var d = video.duration; return isFinite(d) && d > 0 ? d : known; }
+    function clamp(x, a, b) { return Math.min(b, Math.max(a, x)); }
+
+    function paint() {
+      var d = dur(), t = video.currentTime, pct = d ? clamp(t / d, 0, 1) * 100 : 0;
+      played.style.width = pct + "%";
+      knob.style.left = pct + "%";
+      nowEl.textContent = fmt(t);
+      totalEl.textContent = fmt(d);
+      seek.setAttribute("aria-valuemax", String(Math.round(d)));
+      seek.setAttribute("aria-valuenow", String(Math.round(t)));
+      seek.setAttribute("aria-valuetext", spoken(t) + " of " + spoken(d));
+    }
+    function paintBuffered() {
+      var d = dur(), b = video.buffered;
+      if (!d || !b.length) return;
+      buffered.style.width = clamp(b.end(b.length - 1) / d, 0, 1) * 100 + "%";
+    }
+    function paintState() {
+      var playing = !video.paused && !video.ended;
+      wrap.classList.toggle("is-playing", playing);
+      playBtn.setAttribute("aria-label", playing ? "Pause (k)" : "Play (k)");
+      playBtn.title = playing ? "Pause (k)" : "Play (k)";
+    }
+    function paintVolume() {
+      var muted = video.muted || video.volume === 0;
+      wrap.classList.toggle("is-muted", muted);
+      muteBtn.setAttribute("aria-label", muted ? "Unmute (m)" : "Mute (m)");
+      muteBtn.title = muted ? "Unmute (m)" : "Mute (m)";
+      volume.value = muted ? 0 : video.volume;
+    }
+    function toggle() { if (video.paused || video.ended) { var p = video.play(); if (p && p.catch) p.catch(function () { /* autoplay refused; the button stays on play */ }); } else video.pause(); }
+    function seekTo(t) { var d = dur(); video.currentTime = clamp(t, 0, d ? d - 0.1 : t); paint(); }
+    function jump(by) { seekTo(video.currentTime + by); showPreviewAt(video.currentTime, true); wake(); }
+
+    // The sprite sheet is fetched the first time someone reaches for the seek bar, or once the video is playing and the browser is idle, never with the page.
+    function loadSprite() {
+      if (!sprite || sprite.loaded) return;
+      sprite.loaded = true;
+      frame.style.backgroundImage = "url('" + sprite.url.replace(/'/g, "%27") + "')";
+    }
+    function showPreview(t, x) {
+      loadSprite();
+      var width = seek.clientWidth, half = (sprite ? sprite.w : 56) / 2 + 4;
+      preview.style.left = clamp(x, half, Math.max(half, width - half)) + "px";
+      ptime.textContent = fmt(t);
+      if (sprite) {
+        var k = clamp(Math.floor(t / sprite.interval), 0, sprite.count - 1);
+        frame.style.backgroundPosition = -(k % sprite.cols) * sprite.w + "px " + -Math.floor(k / sprite.cols) * sprite.h + "px";
+      }
+      hoverfill.style.width = (dur() ? clamp(t / dur(), 0, 1) * 100 : 0) + "%";
+      wrap.classList.add("pl-previewing");
+    }
+    var keyPreviewTimer = null;
+    function showPreviewAt(t, brief) {
+      var d = dur();
+      showPreview(t, d ? (t / d) * seek.clientWidth : 0);
+      clearTimeout(keyPreviewTimer);
+      if (brief) keyPreviewTimer = setTimeout(hidePreview, 900);
+    }
+    function hidePreview() { if (!dragging) { wrap.classList.remove("pl-previewing"); hoverfill.style.width = "0"; } }
+
+    function timeAt(e) {
+      var box = seek.getBoundingClientRect();
+      var x = clamp(e.clientX - box.left, 0, box.width);
+      return { x: x, t: box.width ? (x / box.width) * dur() : 0 };
+    }
+    var dragging = false, wasPlaying = false;
+    seek.addEventListener("pointerenter", loadSprite);
+    seek.addEventListener("focus", loadSprite);
+    seek.addEventListener("pointermove", function (e) { var p = timeAt(e); showPreview(p.t, p.x); if (dragging) seekTo(p.t); });
+    seek.addEventListener("pointerleave", function () { if (!dragging) hidePreview(); });
+    seek.addEventListener("pointerdown", function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      seek.focus({ preventScroll: true });
+      dragging = true;
+      wasPlaying = !video.paused;
+      if (wasPlaying) video.pause();
+      wrap.classList.add("pl-dragging");
+      seek.setPointerCapture(e.pointerId);
+      var p = timeAt(e);
+      showPreview(p.t, p.x);
+      seekTo(p.t);
+    });
+    function endDrag() {
+      if (!dragging) return;
+      dragging = false;
+      wrap.classList.remove("pl-dragging");
+      if (wasPlaying) toggle();
+      hidePreview();
+    }
+    seek.addEventListener("pointerup", endDrag);
+    seek.addEventListener("pointercancel", endDrag);
+    seek.addEventListener("keydown", function (e) {
+      var d = dur(), step = { ArrowLeft: -5, ArrowDown: -5, ArrowRight: 5, ArrowUp: 5, PageDown: -60, PageUp: 60 }[e.key];
+      if (e.key === "Home") { e.preventDefault(); seekTo(0); showPreviewAt(0, true); return; }
+      if (e.key === "End") { e.preventDefault(); seekTo(d); showPreviewAt(d, true); return; }
+      if (step === undefined) return;
+      e.preventDefault();
+      e.stopPropagation();
+      jump(step);
+    });
+    seek.addEventListener("blur", hidePreview);
+
+    playBtn.addEventListener("click", toggle);
+    center.addEventListener("click", toggle);
+    video.addEventListener("click", toggle);
+    video.addEventListener("dblclick", function () { fullscreen(); });
+    ["play", "pause", "ended", "playing"].forEach(function (ev) { video.addEventListener(ev, function () { paintState(); wake(); }); });
+    ["timeupdate", "durationchange", "loadedmetadata", "seeking"].forEach(function (ev) { video.addEventListener(ev, paint); });
+    video.addEventListener("progress", paintBuffered);
+    video.addEventListener("volumechange", paintVolume);
+    video.addEventListener("playing", function () { (window.requestIdleCallback || function (f) { return setTimeout(f, 1500); })(loadSprite); }, { once: true });
+    video.addEventListener("error", function () { bar.hidden = true; center.hidden = true; });
+
+    muteBtn.addEventListener("click", function () { if (video.muted || video.volume === 0) { video.muted = false; if (video.volume === 0) video.volume = 1; } else video.muted = true; });
+    volume.addEventListener("input", function () { video.volume = Number(volume.value); video.muted = video.volume === 0; });
+
+    var RATES = [1, 1.25, 1.5, 2];
+    function setRate(r) {
+      video.playbackRate = r;
+      speedBtn.textContent = r + "x";
+      speedBtn.setAttribute("aria-label", "Playback speed " + r + "x");
+      try { localStorage.setItem("pl-rate", String(r)); } catch (err) { /* storage blocked */ }
+    }
+    speedBtn.addEventListener("click", function () { setRate(RATES[(RATES.indexOf(video.playbackRate) + 1) % RATES.length] || 1); });
+    var savedRate = 1;
+    try { savedRate = Number(localStorage.getItem("pl-rate")) || 1; } catch (err) { savedRate = 1; }
+    if (RATES.indexOf(savedRate) >= 0 && savedRate !== 1) setRate(savedRate);
+    video.addEventListener("loadedmetadata", function () { if (video.playbackRate !== savedRate && RATES.indexOf(savedRate) >= 0) video.playbackRate = savedRate; });
+
+    function isFull() { return (document.fullscreenElement || document.webkitFullscreenElement) === wrap; }
+    function fullscreen() {
+      if (isFull()) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+      if (wrap.requestFullscreen) wrap.requestFullscreen();
+      else if (wrap.webkitRequestFullscreen) wrap.webkitRequestFullscreen();
+      else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();  // iPhone Safari only lets the video itself go full screen
+    }
+    fullBtn.addEventListener("click", fullscreen);
+    ["fullscreenchange", "webkitfullscreenchange"].forEach(function (ev) {
+      document.addEventListener(ev, function () {
+        var on = isFull();
+        wrap.classList.toggle("is-full", on);
+        fullBtn.setAttribute("aria-label", on ? "Exit full screen (f)" : "Full screen (f)");
+        fullBtn.title = on ? "Exit full screen (f)" : "Full screen (f)";
+      });
+    });
+
+    // The bar fades while playing and nobody is moving the mouse over the player; any movement, tap or focus inside brings it back.
+    var idleTimer = null;
+    function wake() {
+      wrap.classList.remove("pl-idle");
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(function () { if (!video.paused && !dragging && !wrap.querySelector(":focus-visible")) wrap.classList.add("pl-idle"); }, 2600);
+    }
+    ["pointermove", "pointerdown", "focusin"].forEach(function (ev) { wrap.addEventListener(ev, wake); });
+
+    // Keys work anywhere on the page except while typing, inside a dialog, or on a control that uses the same key (tabs, the folder tree, the volume slider).
+    document.addEventListener("keydown", function (e) {
+      if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      var el = e.target;
+      if (el.closest && (el.closest("input, textarea, select, [contenteditable], dialog[open]"))) return;
+      var onControl = el.closest && el.closest("button, a, summary, [role=tab], [role=slider], [role=switch]");
+      var key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+      if (key === " " && onControl) return;
+      if ((key === "ArrowLeft" || key === "ArrowRight") && onControl && !wrap.contains(el)) return;
+      var handled = true;
+      if (key === " " || key === "k") toggle();
+      else if (key === "j") jump(-10);
+      else if (key === "l") jump(10);
+      else if (key === "ArrowLeft") jump(-5);
+      else if (key === "ArrowRight") jump(5);
+      else if (key === "f") fullscreen();
+      else if (key === "m") muteBtn.click();
+      else handled = false;
+      if (handled) e.preventDefault();
+    });
+    paint();
+    paintState();
+    paintVolume();
+  })();
 
   // Watch page actions: start them with fetch, then poll the recording's JSON and swap in the server-rendered action bar when a status changes.
   var bar = $("[data-actions]");
@@ -225,21 +437,191 @@
     });
   });
 
-  // Meetings and Directories: filter the cards on the page as the person types; the form still submits to the server for a full search.
+  // Meetings and Directories: the page brings the first cards; the rest arrive as the person scrolls (/data/cards, server-rendered). Search filters in place when every card is on the page, and asks the server when some are not.
+  function fetchCards(url) {
+    return fetch(url, { headers: { Accept: "text/html" }, credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.text();
+    }).then(function (html) {
+      var doc = new DOMParser().parseFromString(html, "text/html");
+      var page = $("[data-card-page]", doc), marker = $("[data-more]", doc);
+      return { cards: $$("article.rec", doc), more: marker ? marker.getAttribute("data-more") : "", matching: page ? page.getAttribute("data-matching") : "" };
+    });
+  }
+  var moreObserver = "IntersectionObserver" in window ? new IntersectionObserver(function (entries) {
+    entries.forEach(function (en) { if (en.isIntersecting) loadMore(en.target); });
+  }, { rootMargin: "900px 0px" }) : null;
+  function markerFor(list) { var m = list.nextElementSibling; return m && m.hasAttribute("data-more") ? m : null; }
+  function setMarker(list, url) {
+    var m = markerFor(list);
+    if (!url) { if (m) { if (moreObserver) moreObserver.unobserve(m); m.remove(); } return; }
+    if (!m) {
+      m = document.createElement("div");
+      m.className = "lib-more";
+      m.setAttribute("aria-hidden", "true");
+      list.after(m);
+    }
+    m.setAttribute("data-more", url);
+    watchMarker(m);
+  }
+  function watchMarker(m) {
+    var fallback = $("[data-more-fallback]", m);
+    if (!moreObserver) return;  // old browsers keep the Show all link
+    if (fallback) fallback.hidden = true;
+    moreObserver.unobserve(m);
+    moreObserver.observe(m);  // observing again fires at once if the marker is still on screen
+  }
+  function loadMore(m) {
+    if (m.dataset.busy) return;
+    var list = m.previousElementSibling;
+    m.dataset.busy = "1";
+    m.classList.add("loading");
+    list.setAttribute("aria-busy", "true");
+    fetchCards(m.getAttribute("data-more")).then(function (res) {
+      res.cards.forEach(function (c) { list.appendChild(c); });
+      delete m.dataset.busy;
+      m.classList.remove("loading");
+      list.setAttribute("aria-busy", "false");
+      watchRunningRows(list);
+      setMarker(list, res.more);
+    }, function () {
+      delete m.dataset.busy;
+      m.classList.remove("loading");
+      list.setAttribute("aria-busy", "false");
+      var fallback = $("[data-more-fallback]", m);
+      if (fallback) fallback.hidden = false;
+      if (moreObserver) moreObserver.unobserve(m);
+      toast("More recordings did not load. Scroll again or use Show all.");
+    });
+  }
+  $$("[data-more]").forEach(watchMarker);
+
   $$("[data-filter]").forEach(function (input) {
     var scope = $(input.dataset.filter);
     if (!scope) return;
-    var empty = scope.nextElementSibling && scope.nextElementSibling.matches("[data-filter-empty]") ? scope.nextElementSibling : null;  // the message sits after the list, outside it
-    input.addEventListener("input", function () {
-      var q = input.value.trim().toLowerCase(), shown = 0;
+    var empty = $$("[data-filter-empty]").filter(function (p) { return scope.parentNode.contains(p); })[0] || null;  // the message sits after the list, outside it
+    var serverSide = !!markerFor(scope) || !!input.value.trim();
+    var countEl = $("[data-match-count]");
+    var timer = null, asked = 0;
+    function local(q) {
+      var shown = 0;
       $$("[data-row]", scope).forEach(function (row) {
         var hit = !row.hasAttribute("data-removed") && (!q || row.dataset.search.indexOf(q) >= 0);
         row.hidden = !hit;
         if (hit && row.offsetParent !== null) shown++;
       });
       if (empty) empty.classList.toggle("hidden", shown > 0 || !q);
+    }
+    function remote(q) {
+      var ticket = ++asked;
+      var url = new URL(scope.dataset.cards, location.href);
+      url.searchParams.set("q", q);
+      url.searchParams.set("offset", "0");
+      scope.setAttribute("aria-busy", "true");
+      fetchCards(url.toString()).then(function (res) {
+        if (ticket !== asked) return;  // a later keystroke already asked again
+        $$("article.rec", scope).forEach(function (a) { a.remove(); });
+        res.cards.forEach(function (c) { scope.appendChild(c); });
+        scope.setAttribute("aria-busy", "false");
+        setMarker(scope, res.more);
+        if (empty) empty.classList.toggle("hidden", res.cards.length > 0 || !q);
+        if (countEl && res.matching) countEl.textContent = res.matching;
+        var u = new URL(location.href);
+        if (q) u.searchParams.set("q", input.value.trim()); else u.searchParams.delete("q");
+        history.replaceState(null, "", u.pathname + u.search + u.hash);
+      }, function () { scope.setAttribute("aria-busy", "false"); local(q); });
+    }
+    input.addEventListener("input", function () {
+      var q = input.value.trim().toLowerCase();
+      if (!serverSide || !scope.dataset.cards) { local(q); return; }
+      local(q);  // narrow what is already here at once, then let the server fill in the rest
+      clearTimeout(timer);
+      timer = setTimeout(function () { remote(q); }, 250);
     });
   });
+
+  // List rows: Download, YouTube and Drive run inline. A started action polls the recording's action states and redraws the card from the server when one changes, so the row shows Uploading and then the finished link, the same as the watch page.
+  var rowPolls = {};
+  function rowSig(actions) { return ["youtube", "drive_share"].map(function (k) { return k + ":" + ((actions[k] || {}).status || "") + ";"; }).join(""); }
+  function pollRow(bot, until) {
+    if (rowPolls[bot]) return;
+    rowPolls[bot] = setTimeout(function tick() {
+      var box = $('[data-row-actions][data-bot="' + bot + '"]');
+      if (!box || Date.now() > until) { delete rowPolls[bot]; return; }
+      if (document.hidden) { rowPolls[bot] = setTimeout(tick, 5000); return; }
+      fetch(box.dataset.src, { headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+        if (!d) { rowPolls[bot] = setTimeout(tick, 5000); return; }
+        var sig = rowSig(d.actions), busy = /queued|running/.test(sig);
+        var next = function () { if (busy) rowPolls[bot] = setTimeout(tick, 5000); else delete rowPolls[bot]; };
+        if (sig === box.dataset.sig) return next();
+        fetchCards(box.dataset.cardSrc).then(function (res) {
+          var old = box.closest("article.rec");
+          if (old && res.cards[0]) {
+            var row = res.cards[0];
+            if (old.hidden) row.hidden = true;
+            old.replaceWith(row);
+            if (!busy) { var label = d.actions.youtube && d.actions.youtube.status === "failed" || d.actions.drive_share && d.actions.drive_share.status === "failed" ? "An upload failed. Open the recording for the reason." : "Upload finished."; toast(label); }
+          }
+          next();
+        }, next);
+      }, function () { rowPolls[bot] = setTimeout(tick, 5000); });
+    }, 3000);
+  }
+  function watchRunningRows(root) {
+    $$("[data-row-actions]", root).forEach(function (box) { if (/queued|running|:done;/.test(box.dataset.sig) && $("button[disabled]", box)) pollRow(box.dataset.bot, Date.now() + 15 * 60 * 1000); });
+  }
+  watchRunningRows(document);
+  document.addEventListener("submit", function (e) {
+    var form = e.target.closest("[data-row-action]");
+    if (!form) return;
+    e.preventDefault();
+    var btn = form.querySelector("button"), label = $(".rec-act-label", btn);
+    btn.disabled = true;
+    fetch(form.action, { method: "POST", headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
+      if (r.ok) {
+        if (label) label.textContent = "Queued";
+        btn.setAttribute("aria-label", "Queued");
+        toast("Started. This row updates when it finishes; you can leave the page.");
+        pollRow(form.closest("[data-row-actions]").dataset.bot, Date.now() + 15 * 60 * 1000);
+        return;
+      }
+      return r.json().catch(function () { return {}; }).then(function (d) { toast(d.detail || "That did not start."); btn.disabled = false; });
+    }, function () { toast("Network error. Nothing started; try again."); btn.disabled = false; });
+  });
+
+  // Send recorder: the dialog posts the Meet link with fetch and says what happened inside the dialog; without the script it is a plain form that comes back with a message.
+  var sendForm = $("[data-send-recorder]");
+  if (sendForm) {
+    var sendInput = sendForm.meeting_url, sendErr = $("[data-send-error]", sendForm), sendOk = $("[data-send-ok]", sendForm), sendBtn = $("[data-send-submit]", sendForm);
+    var MEET = /https:\/\/meet\.google\.com\/[a-z]{3}-[a-z]{4}-[a-z]{3}/;
+    function sendError(text) {
+      sendErr.textContent = text;
+      sendErr.classList.toggle("hidden", !text);
+      if (text) { sendInput.setAttribute("aria-invalid", "true"); sendInput.focus(); } else sendInput.removeAttribute("aria-invalid");
+    }
+    sendInput.addEventListener("input", function () { if (sendErr.textContent) sendError(""); });
+    $("#send-recorder").addEventListener("close", function () { sendError(""); sendOk.classList.add("hidden"); sendOk.classList.remove("flex"); });
+    sendForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      sendOk.classList.add("hidden");
+      sendOk.classList.remove("flex");
+      var value = sendInput.value.trim();
+      if (!value) return sendError("Paste the Google Meet link of the call.");
+      if (!MEET.test(value)) return sendError("That is not a Google Meet link. It should look like https://meet.google.com/abc-defg-hij.");
+      sendError("");
+      sendBtn.disabled = true;
+      fetch(sendForm.action, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ meeting_url: value }) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          sendBtn.disabled = false;
+          if (!r.ok) return sendError(typeof d.detail === "string" ? d.detail : "The recorder was not sent. Try again.");
+          $("[data-send-ok-text]", sendForm).textContent = d.message || "Recorder sent.";
+          sendOk.classList.remove("hidden");
+          sendOk.classList.add("flex");
+          sendInput.value = "";
+        });
+      }, function () { sendBtn.disabled = false; sendError("Network error. Nothing was sent; try again."); });
+    });
+  }
 
   // Calendar: open the week scrolled to the morning or the first meeting, and keep the now-line on the clock.
   var weekScroll = $("[data-week-scroll]");
@@ -436,34 +818,6 @@
         e.preventDefault();
         if (toggle && toggle.getAttribute("aria-expanded") === "true") { setOpen(li, false); remember(); }
         else { var parent = li.parentElement.closest(".tree-item"); if (parent) parent.querySelector("[data-tree-link]").focus(); }
-      }
-    });
-  }
-
-  // Filmstrip under the player: the frame being played is outlined and kept in view, unless the person scrolled the strip in the last few seconds.
-  var strip = $("[data-strip]");
-  if (strip && video) {
-    var frames = $$("[data-frame]", strip);
-    var interval = Number(strip.dataset.interval) || 1;
-    var stripTouchedAt = 0, lit = null;
-    ["wheel", "pointerdown", "touchstart"].forEach(function (ev) { strip.addEventListener(ev, function () { stripTouchedAt = Date.now(); }, { passive: true }); });
-    strip.addEventListener("keydown", function (e) {
-      var f = e.target.closest("[data-frame]");
-      if (!f || (e.key !== "ArrowRight" && e.key !== "ArrowLeft")) return;
-      var i = frames.indexOf(f) + (e.key === "ArrowRight" ? 1 : -1);
-      if (frames[i]) { e.preventDefault(); frames[i].focus(); }
-    });
-    video.addEventListener("timeupdate", function () {
-      var f = frames[Math.min(frames.length - 1, Math.floor(video.currentTime / interval))] || null;
-      if (f === lit) return;
-      if (lit) { lit.classList.remove("current"); lit.removeAttribute("aria-current"); }
-      lit = f;
-      if (!f) return;
-      f.classList.add("current");
-      f.setAttribute("aria-current", "true");
-      if (Date.now() - stripTouchedAt > 4000) {
-        var left = f.offsetLeft - strip.clientWidth / 2 + f.offsetWidth / 2;
-        strip.scrollTo({ left: Math.max(0, left), behavior: "smooth" });
       }
     });
   }
