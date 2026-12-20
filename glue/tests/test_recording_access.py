@@ -64,3 +64,15 @@ def test_access_panel_only_takes_hiredue_addresses(acc):
     # The site sits behind a HireDue-only sign-in, so an outside address on the panel could never open the recording and would only mislead whoever added it.
     with pytest.raises(ValueError, match="hiredue.com"):
         acc.add("bot_1", "friend@gmail.com", by="a@hiredue.com")
+
+
+def test_recording_started_from_a_meet_email_invite_belongs_to_the_inviter(tmp_path):
+    # The Gmail watcher and Record now seed the job with only the person who asked; they must be able to watch and share it, and nobody else on the team by default.
+    from recorder_glue import dashboard
+
+    jobs = JobStore(str(tmp_path / "g.sqlite3"))
+    _, seed = dashboard.record_now_request("https://meet.google.com/abc-defg-hij", "sanglap.kundu@hiredue.com", "B", "m")
+    jobs.seed("bot_mail", **seed)
+    acc = RecordingAccess(jobs, ADMINS, "hiredue.com")
+    assert acc.can_manage("sanglap.kundu@hiredue.com", "bot_mail") and acc.can_view("shivam.kasera@hiredue.com", "bot_mail")
+    assert not acc.can_view("a@hiredue.com", "bot_mail")
