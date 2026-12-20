@@ -13,6 +13,12 @@ def test_transcript_rows_give_seconds_and_name_the_speaker_once_per_turn():
     assert rows[3]["text"] == "garbled line"  # kept, not dropped: losing a transcript line silently is worse than an unstamped row
 
 
+def test_transcript_rows_shift_to_video_time():
+    # 42 seconds of silence before the first words: 0:00 in the transcript is 0:42 in the video.
+    rows = views.transcript_rows(["[00:00:00] Shivam: hi", "[00:01:30] Asha: haan"], shift=42.0)
+    assert [(r["t"], r["stamp"]) for r in rows] == [(42, "0:42"), (132, "2:12")]
+
+
 def test_notes_html_escapes_markup_the_model_wrote():
     out = str(views.notes_html("## Summary\n- <script>alert(1)</script> shipped\n- [ ] Shivam: call Acme"))
     assert "<h2>Summary</h2>" in out and "<script>" not in out and "&lt;script&gt;" in out

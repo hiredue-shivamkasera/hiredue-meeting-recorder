@@ -419,3 +419,12 @@ def test_upcoming_lists_fold_a_series_into_one_row(tmp_path, monkeypatch):
         html = client.get(path, headers=as_user("a@hiredue.com")).text
         # Desktop table and phone list each print the series once (plus the Next up card on the dashboard); unfolded it would be six or more.
         assert html.count(">Daily standup<") <= 3 and html.count("+2 more") == 2 and ">Daily</span>" in html.replace("</svg>", ""), path
+
+
+def test_watch_page_seeks_to_video_time_and_backfills_old_recordings(tmp_path):
+    client, worker = seeded(tmp_path)
+    client.get("/r/bot_1", headers=as_user("a@hiredue.com"))
+    assert ("video_shift", "bot_1") in worker.queued  # an old recording learns its shift in the background
+    worker.jobs.save_state("bot_1", video_shift_s=42.0)
+    html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
+    assert 'data-seek="43"' in html and ">0:43<" in html

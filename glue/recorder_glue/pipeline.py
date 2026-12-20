@@ -23,7 +23,7 @@ from .blob import blob_name_from_url, call_seconds
 from .calendar_sync import invite_people
 from .config import Settings
 from .jobs import JobStore
-from .transcript import format_lines
+from .transcript import format_lines, video_shift_seconds
 
 log = logging.getLogger(__name__)
 
@@ -311,8 +311,9 @@ class RecordingPipeline:
             return self.jobs.save_state(bot_id, skipped="nobody joined")
 
         if "blob_name" not in st and "duration_s" not in st:
-            known, blob_name = recording_blob(self.attendee.recording(bot_id), self.s.azure_recording_container)
-            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or [])}
+            rec = self.attendee.recording(bot_id)
+            known, blob_name = recording_blob(rec, self.s.azure_recording_container)
+            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or []), "recording_started_ms": (rec or {}).get("start_timestamp_ms")}
             if known:
                 updates["blob_name"] = blob_name
             else:
@@ -320,11 +321,20 @@ class RecordingPipeline:
             st = self.jobs.save_state(bot_id, **updates)
 
         if "transcript_lines" not in st:
-            st = self.jobs.save_state(bot_id, transcript_lines=format_lines(self.attendee.transcript(bot_id)))
+            utterances = self.attendee.transcript(bot_id)
+            st = self.jobs.save_state(bot_id, transcript_lines=format_lines(utterances), video_shift_s=video_shift_seconds(utterances, st.get("recording_started_ms")))
 
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
         return st
+
+    def backfill_video_shift(self, bot_id: str) -> dict[str, Any]:
+        """For recordings transcribed before video_shift_s existed: asks Attendee for the recording start and the utterances once and stores the shift (None when it cannot be told). An Attendee error raises and stores nothing, so the next page view tries again."""
+        st = self.jobs.state(bot_id)
+        if "video_shift_s" in st:
+            return st
+        start = st.get("recording_started_ms") or (self.attendee.recording(bot_id) or {}).get("start_timestamp_ms")
+        return self.jobs.save_state(bot_id, recording_started_ms=start, video_shift_s=video_shift_seconds(self.attendee.transcript(bot_id), start))
 
     def run_action(self, bot_id: str, action: str) -> dict[str, Any]:
         """Runs one on-demand action to the end, recording running/done/failed with the error in state['actions'][action]. Re-raises so the worker logs the failure."""

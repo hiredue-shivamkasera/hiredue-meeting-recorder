@@ -169,6 +169,8 @@ class Worker:
             try:
                 if kind == "recording":
                     self.pipeline().run(ref)
+                elif kind == "video_shift":
+                    self.pipeline().backfill_video_shift(ref)
             except Exception:
                 log.exception("job %s %s failed", kind, ref)
             finally:
@@ -868,10 +870,13 @@ def watch(bot_id: str, request: Request):
     detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=folder, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
     started = dashboard._ist(detail["meta"]["start_time"])
+    shift = job["state"].get("video_shift_s")
+    if "video_shift_s" not in job["state"] and detail["transcript_lines"]:
+        request.app.state.worker.enqueue("video_shift", bot_id)  # recordings from before v2; the next view has true video times
     nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, folder["id"] if folder else None, rows, fs.assignments())]
     return _render(
         request, "watch.html", page="recordings", user=user, health=None, r=detail,
-        transcript=views.transcript_rows(detail["transcript_lines"]), notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
+        transcript=views.transcript_rows(detail["transcript_lines"], shift or 0), shift_known=shift is not None, notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
         start_label=started.strftime("%H:%M") if started else "",
         up_next=nxt, folders=options, trail=views.folder_trail(options, folder["id"] if folder else None),
         busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),

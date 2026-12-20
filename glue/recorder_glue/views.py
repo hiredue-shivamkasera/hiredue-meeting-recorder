@@ -14,8 +14,13 @@ from .pipeline import plain_bullets
 LINE_RE = re.compile(r"^\[(\d+):(\d\d):(\d\d)\]\s*([^:]{1,80}?):\s?(.*)$")
 
 
-def transcript_rows(lines: list[str]) -> list[dict[str, Any]]:
-    """Parses '[hh:mm:ss] Name: text' lines. 'first' marks a change of speaker so the page prints the name once per turn. A line in any other shape is kept as text with no timestamp."""
+def _stamp(t: int) -> str:
+    h, rest = divmod(t, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+
+def transcript_rows(lines: list[str], shift: float = 0) -> list[dict[str, Any]]:
+    """Parses '[hh:mm:ss] Name: text' lines into rows whose 't' and 'stamp' are video times: the line's time plus shift, the seconds of recording before the first words (see transcript.video_shift_seconds). 'first' marks a change of speaker so the page prints the name once per turn. A line in any other shape is kept as text with no timestamp."""
     rows: list[dict[str, Any]] = []
     last = None
     for line in lines:
@@ -25,7 +30,8 @@ def transcript_rows(lines: list[str]) -> list[dict[str, Any]]:
             continue
         h, mi, s = int(m.group(1)), int(m.group(2)), int(m.group(3))
         speaker = m.group(4).strip()
-        rows.append({"t": h * 3600 + mi * 60 + s, "stamp": f"{h}:{mi:02d}:{s:02d}" if h else f"{mi}:{s:02d}", "speaker": speaker, "text": m.group(5).strip(), "first": speaker != last})
+        t = h * 3600 + mi * 60 + s + round(shift)
+        rows.append({"t": t, "stamp": _stamp(t), "speaker": speaker, "text": m.group(5).strip(), "first": speaker != last})
         last = speaker
     return rows
 
