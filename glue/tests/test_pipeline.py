@@ -392,3 +392,81 @@ def test_old_recording_gets_its_video_shift_once(tmp_path):
     assert p.backfill_video_shift("bot_old")["video_shift_s"] == 42.0
     p.backfill_video_shift("bot_old")
     assert att.transcript_calls == 1
+
+
+def old_job(jobs, bot_id, **meta):
+    """A recording processed before v2: meta without start_time, no duration, no recording start, no video shift."""
+    jobs.seed(bot_id, meta={"title": "Old", "date": "2026-10-16", "month": "2026-10", "event_id": "evt_1", **meta}, event={"people": []}, attended=["A"], transcript_lines=["[00:00:00] Shivam: hi"], notes_md=NOTES, video_id="v1")
+    jobs.mark(bot_id, "done")
+
+
+def test_backfill_gives_an_old_recording_its_start_and_length_once(tmp_path):
+    # Without a start time the calendar puts old calls at the hour processing finished, and without a length the library shows a dash for all of them.
+    p, att, g, jobs = make(tmp_path, att=EpochAttendee())
+    old_job(jobs, "bot_old")
+    st = p.backfill_times("bot_old")
+    assert st["meta"]["start_time"] == "2026-10-20T03:30:00Z" and st["meta"]["title"] == "Old"  # a calendar bot keeps the meeting's scheduled start
+    assert st["duration_s"] == 1800 and st["recording_started_ms"] == 1792164590856 and st["video_shift_s"] == 42.0 and st["times_backfilled"]
+    bots = []
+    att.get_bot = lambda bot_id: bots.append(bot_id) or {}
+    calls = (att.recording_calls, att.transcript_calls)
+    p.backfill_times("bot_old")
+    assert (att.recording_calls, att.transcript_calls) == calls and bots == []
+
+
+def test_backfill_puts_an_ad_hoc_recording_at_the_moment_recording_began(tmp_path):
+    # Record now and Meet email invites have no calendar event; metadata.start_time is when someone pressed the button, which can be minutes before the bot was let in.
+    p, att, g, jobs = make(tmp_path, att=EpochAttendee())
+    old_job(jobs, "bot_adhoc", event_id="", requested_by="a@hiredue.com")
+    assert p.backfill_times("bot_adhoc")["meta"]["start_time"] == "2026-10-16T15:29:50.856000+00:00"
+
+
+def test_new_ad_hoc_recording_starts_when_recording_began(tmp_path):
+    att = EpochAttendee()
+    att.get_bot = lambda bot_id: {"id": bot_id, "meeting_url": "https://meet.google.com/x", "metadata": {"title": "Ad-hoc", "start_time": "2026-10-16T15:20:00+00:00", "requested_by": "a@hiredue.com"}, "events": []}
+    p, att, g, jobs = make(tmp_path, att=att)
+    assert p.run("bot_new")["meta"]["start_time"] == "2026-10-16T15:29:50.856000+00:00"
+
+
+def test_backfill_survives_a_recording_attendee_no_longer_has(tmp_path):
+    # Attendee answers 404 for a bot whose data was deleted; the start and length can still come from the bot itself.
+    import httpx
+
+    att = FakeAttendee()
+
+    def gone(bot_id):
+        raise httpx.HTTPStatusError("404", request=httpx.Request("GET", "http://a"), response=httpx.Response(404))
+
+    att.recording = gone
+    p, att, g, jobs = make(tmp_path, att=att)
+    old_job(jobs, "bot_gone")
+    st = p.backfill_times("bot_gone")
+    assert st["meta"]["start_time"] == "2026-10-20T03:30:00Z" and st["duration_s"] == 1800 and st["recording_started_ms"] is None and st["times_backfilled"]
+
+
+def test_backfill_run_touches_only_done_recordings_that_need_it_and_waits_between_bots(tmp_path):
+    from recorder_glue.pipeline import backfill_all_times
+
+    p, att, g, jobs = make(tmp_path, att=EpochAttendee())
+    old_job(jobs, "bot_a")
+    old_job(jobs, "bot_b")
+    jobs.seed("bot_new", meta={"title": "New", "start_time": "2026-12-01T04:00:00Z"}, attended=["A"], duration_s=60, recording_started_ms=1, video_shift_s=0.0)
+    jobs.mark("bot_new", "done")
+    jobs.seed("bot_skipped", meta={"title": "Empty"}, attended=[], skipped="nobody joined")
+    jobs.mark("bot_skipped", "done")
+    jobs.seed("bot_running", meta={"title": "Running"}, attended=["A"])  # still being processed: its own steps will fill these
+    jobs.mark("bot_running", "running")
+    original = p.backfill_times
+    seen = []
+
+    def flaky(bot_id):
+        seen.append(bot_id)
+        if bot_id == "bot_a":
+            raise RuntimeError("Attendee down")
+        return original(bot_id)
+
+    p.backfill_times = flaky
+    sleeps = []
+    assert backfill_all_times(jobs, p, sleep=sleeps.append, pause_s=1.0) == 1
+    assert sorted(seen) == ["bot_a", "bot_b"] and sleeps == [1.0, 1.0]
+    assert "times_backfilled" not in jobs.state("bot_a")  # a failed bot is left for the next start, not marked done
