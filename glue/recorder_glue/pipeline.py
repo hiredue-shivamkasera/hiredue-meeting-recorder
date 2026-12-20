@@ -13,7 +13,7 @@ import re
 import threading
 import time
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 import httpx
 
@@ -313,7 +313,10 @@ class RecordingPipeline:
         if "blob_name" not in st and "duration_s" not in st:
             rec = self.attendee.recording(bot_id)
             known, blob_name = recording_blob(rec, self.s.azure_recording_container)
-            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or []), "recording_started_ms": (rec or {}).get("start_timestamp_ms")}
+            started_ms = (rec or {}).get("start_timestamp_ms")
+            updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or []), "recording_started_ms": started_ms}
+            if not st["meta"].get("event_id") and started_ms:
+                updates["meta"] = _with_start(st["meta"], _ms_iso(started_ms))
             if known:
                 updates["blob_name"] = blob_name
             else:
@@ -327,6 +330,32 @@ class RecordingPipeline:
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
         return st
+
+    def backfill_times(self, bot_id: str) -> dict[str, Any]:
+        """For recordings processed before v2: fills meta.start_time, duration_s, recording_started_ms and video_shift_s from Attendee once, then marks times_backfilled so the next start does not ask again. Values Attendee cannot give are stored as None. Any Attendee error except a 404 on the recording raises and stores nothing."""
+        st = self.jobs.state(bot_id)
+        if st.get("times_backfilled"):
+            return st
+        bot = self.attendee.get_bot(bot_id)
+        started_ms = st.get("recording_started_ms")
+        if not started_ms:
+            try:
+                started_ms = (self.attendee.recording(bot_id) or {}).get("start_timestamp_ms")
+            except httpx.HTTPStatusError as e:
+                if e.response.status_code != 404:
+                    raise
+                started_ms = None  # Attendee deleted the recording; the bot's own times still place the call
+        updates: dict[str, Any] = {"recording_started_ms": started_ms, "times_backfilled": True}
+        meta = st.get("meta") or {}
+        if not meta.get("start_time"):
+            start = recorded_start(meta, bot, started_ms)
+            if start:
+                updates["meta"] = _with_start(meta, start)
+        if st.get("duration_s") is None:
+            updates["duration_s"] = call_seconds(bot.get("events") or [])
+        if "video_shift_s" not in st and st.get("transcript_lines"):
+            updates["video_shift_s"] = video_shift_seconds(self.attendee.transcript(bot_id), started_ms)
+        return self.jobs.save_state(bot_id, **updates)
 
     def backfill_video_shift(self, bot_id: str) -> dict[str, Any]:
         """For recordings transcribed before video_shift_s existed: asks Attendee for the recording start and the utterances once and stores the shift (None when it cannot be told). An Attendee error raises and stores nothing, so the next page view tries again."""
@@ -478,6 +507,52 @@ _locks: dict[str, threading.Lock] = {}
 def _download_lock(path: str) -> threading.Lock:
     with _locks_guard:
         return _locks.setdefault(path, threading.Lock())
+
+
+def _ms_iso(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat()
+
+
+def _with_start(meta: dict[str, Any], start_iso: str) -> dict[str, Any]:
+    """meta with a new start_time, and date and month recomputed from it so the page header and the calendar agree."""
+    date, month = _ist_date(start_iso)
+    return {**meta, "start_time": start_iso, "date": date, "month": month}
+
+
+def recorded_start(meta: dict[str, Any], bot: dict[str, Any], recording_started_ms: int | None) -> str:
+    """When the call began, as ISO. A calendar bot keeps the meeting's scheduled start, which is how people find it. A bot with no calendar event (Record now, a Meet email invite) uses the moment recording began: its metadata.start_time is when someone pressed the button. "" when nothing says."""
+    bot_meta = bot.get("metadata") or {}
+    if not meta.get("event_id") and recording_started_ms:
+        return _ms_iso(recording_started_ms)
+    return bot_meta.get("start_time") or bot.get("join_at") or (_ms_iso(recording_started_ms) if recording_started_ms else "")
+
+
+def needs_times(job: dict[str, Any]) -> bool:
+    """A finished recording someone attended that is missing a start time, a length, the recording start or the video shift, and has not been backfilled yet."""
+    st = job.get("state") or {}
+    if job.get("status") != "done" or st.get("skipped") or not st.get("attended") or st.get("times_backfilled"):
+        return False
+    return not (st.get("meta") or {}).get("start_time") or st.get("duration_s") is None or "recording_started_ms" not in st or ("video_shift_s" not in st and bool(st.get("transcript_lines")))
+
+
+# One Attendee bot per second: the backfill shares Attendee with live bots, and 52 old recordings finish in under two minutes at this pace.
+BACKFILL_PAUSE_S = 1.0
+
+
+def backfill_all_times(jobs: JobStore, pipeline: "RecordingPipeline", sleep: Callable[[float], None] = time.sleep, pause_s: float = BACKFILL_PAUSE_S) -> int:
+    """Runs backfill_times on every recording needs_times picks, pausing before each. A bot that fails is logged and left unmarked for the next start. Returns how many were filled."""
+    done = 0
+    for job in jobs.recent(5000):
+        if not needs_times(job):
+            continue
+        sleep(pause_s)
+        try:
+            pipeline.backfill_times(job["bot_id"])
+            done += 1
+        except Exception:
+            log.exception("bot %s: could not backfill start time and length", job["bot_id"])
+    log.info("backfilled start time and length for %d recordings", done)
+    return done
 
 
 def recording_blob(rec: dict[str, Any], container: str) -> tuple[bool, str | None]:

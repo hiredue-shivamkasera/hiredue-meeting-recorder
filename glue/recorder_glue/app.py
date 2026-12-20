@@ -94,6 +94,14 @@ class Worker:
         self._watch_thread.start()
         for t in self._action_threads:
             t.start()
+        # Its own thread so startup is not held up by a minute of Attendee calls for recordings made before v2.
+        threading.Thread(target=self._backfill_times, name="glue-backfill", daemon=True).start()
+
+    def _backfill_times(self) -> None:
+        try:
+            pipeline_mod.backfill_all_times(self.jobs, self.pipeline())
+        except Exception:
+            log.exception("time backfill stopped")
 
     def _action_queue(self, action: str) -> queue.Queue[tuple[str, str]]:
         """youtube has its own lane; doc and drive_share share the other."""
