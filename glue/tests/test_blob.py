@@ -53,3 +53,31 @@ def test_download_name_survives_non_ascii_titles():
     cd = parse_qs(urlparse(url).query)["rscd"][0]
     assert cd.startswith('attachment; filename="2026-12-18 Cafe - sync.mp4"; ')
     assert "filename*=UTF-8''2026-12-18%20Caf%C3%A9%20%E2%80%93%20sync.mp4" in cd
+
+
+def test_size_is_none_for_a_missing_blob_and_upload_sets_the_content_type(tmp_path):
+    from azure.core.exceptions import ResourceNotFoundError
+
+    from recorder_glue.blob import RecordingBlobs
+
+    calls = {}
+
+    class Client:
+        def __init__(self, name):
+            self.name = name
+
+        def get_blob_properties(self):
+            if self.name == "gone.mp4":
+                raise ResourceNotFoundError("nope")
+            return type("Props", (), {"size": 0 if self.name == "empty.mp4" else 42})()
+
+        def upload_blob(self, data, overwrite, content_settings):
+            calls[self.name] = (data.read(), overwrite, content_settings.content_type)
+
+    b = RecordingBlobs("stmeetrec", "a2V5", "recordings")
+    b._client = Client
+    assert b.size("gone.mp4") is None and b.size("empty.mp4") == 0 and b.size("ok.mp4") == 42
+    f = tmp_path / "t.jpg"
+    f.write_bytes(b"jpg")
+    b.upload("thumbs/bot_1.jpg", str(f), "image/jpeg")
+    assert calls["thumbs/bot_1.jpg"] == (b"jpg", True, "image/jpeg")

@@ -34,6 +34,7 @@ from . import access, dashboard, views
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
+from .thumbs import Thumbnailer
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -76,6 +77,12 @@ class Worker:
         self._leave_timers: dict[str, threading.Timer] = {}
         self._left_events: set[str] = set()  # events whose bot the glue sent home; lost on restart, by then the job row covers it
         self._timer_lock = threading.Lock()
+        self.blobs = RecordingBlobs(settings.azure_storage_account_name, settings.azure_storage_account_key, settings.azure_recording_container)
+        self.thumbs = Thumbnailer(jobs=self.jobs, blobs=self.blobs, attendee=self.attendee, bot_name=settings.bot_name, container=settings.azure_recording_container, work_dir=settings.work_dir, busy=self.bot_in_a_call)
+
+    def bot_in_a_call(self) -> bool:
+        """True while any bot is joining, waiting, recording or leaving a call: background work that eats CPU (thumbnails) waits for it to end."""
+        return any(b.get("state") in dashboard.IN_CALL_STATES for b in self.attendee.active_bots())
 
     @property
     def google(self) -> GoogleClients:
@@ -96,6 +103,7 @@ class Worker:
             t.start()
         # Its own thread so startup is not held up by a minute of Attendee calls for recordings made before v2.
         threading.Thread(target=self._backfill_times, name="glue-backfill", daemon=True).start()
+        threading.Thread(target=self.thumbs.loop, name="glue-thumbs", daemon=True).start()
 
     def _backfill_times(self) -> None:
         try:
@@ -177,6 +185,7 @@ class Worker:
             try:
                 if kind == "recording":
                     self.pipeline().run(ref)
+                    self.thumbs.wake()
                 elif kind == "video_shift":
                     self.pipeline().backfill_video_shift(ref)
             except Exception:
@@ -297,13 +306,13 @@ async def asset_cache_headers(request: Request, call_next):
     return response
 
 
-# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src.
+# Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video and the thumbnails redirect to the Blob container, hence media-src and img-src.
 CSP = "; ".join((
     "default-src 'self'",
     "script-src 'self'",
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     "font-src https://fonts.gstatic.com",
-    "img-src 'self' data:",
+    "img-src 'self' data: https://*.blob.core.windows.net",
     "media-src 'self' https://*.blob.core.windows.net",
     "connect-src 'self'",
     "object-src 'none'",
@@ -651,17 +660,43 @@ def _signed_redirect(url: str) -> RedirectResponse:
 
 @app.get("/r/{bot_id}/stream")
 def stream_recording(bot_id: str, request: Request):
-    _viewable(request, _user(request), bot_id)
+    job = _viewable(request, _user(request), bot_id)
+    if job["state"].get("video_missing"):
+        raise HTTPException(status_code=404, detail="this recording has no video file")
     name = blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     return _signed_redirect(_blobs(request).playback_url(name))
 
 
+IMAGE_CACHE_S = 600  # the browser reuses a thumbnail redirect this long; blob.IMAGE_TTL keeps the link alive past it
+
+
+def _image_redirect(request: Request, bot_id: str, which: str) -> RedirectResponse:
+    job = _viewable(request, _user(request), bot_id)
+    st = job["state"]
+    name = st.get("thumb") if which == "thumb" else (st.get("strip") or {}).get("blob")
+    if not name:
+        raise HTTPException(status_code=404, detail=f"no {which} for this recording yet")
+    return RedirectResponse(_blobs(request).image_url(name), status_code=302, headers={"Cache-Control": f"private, max-age={IMAGE_CACHE_S}"})
+
+
+@app.get("/r/{bot_id}/thumb.jpg")
+def recording_thumb(bot_id: str, request: Request):
+    """The frame from the moment the most people were in the call; 404 until the thumbnailer has made it."""
+    return _image_redirect(request, bot_id, "thumb")
+
+
+@app.get("/r/{bot_id}/strip.jpg")
+def recording_strip(bot_id: str, request: Request):
+    """The filmstrip sprite sheet; its layout is 'strip' in /data/recordings/{id}."""
+    return _image_redirect(request, bot_id, "strip")
+
+
 @app.get("/r/{bot_id}/download")
 def download_recording(bot_id: str, request: Request):
     job = _viewable(request, _user(request), bot_id)
-    name = blob_name(request, bot_id)
+    name = None if job["state"].get("video_missing") else blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     meta = job["state"].get("meta") or {}

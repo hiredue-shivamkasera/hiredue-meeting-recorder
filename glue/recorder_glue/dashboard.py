@@ -31,8 +31,26 @@ def _short_date(ymd: str) -> str:
 
 
 def has_video_file(st: dict[str, Any]) -> bool:
-    """False only when the glue knows there is no MP4. Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    """False only when the glue knows there is no playable MP4: Attendee had no file, or the thumbnailer found the blob missing or empty (video_missing). Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    if st.get("video_missing"):
+        return False
     return bool(st.get("blob_name")) or "blob_name" not in st
+
+
+def thumb_url(bot_id: str, st: dict[str, Any]) -> str | None:
+    """The thumbnail route, with the time it was made as ?v= so a remade thumbnail is not served from the browser's cache. None until one exists."""
+    return f"/r/{bot_id}/thumb.jpg?v={st.get('thumb_v') or 0}" if st.get("thumb") else None
+
+
+STRIP_KEYS = ("interval_s", "cols", "rows", "count", "tile_w", "tile_h")
+
+
+def strip_info(bot_id: str, st: dict[str, Any]) -> dict[str, Any] | None:
+    """The filmstrip's layout for the watch page's timeline (thumbs.strip_plan) plus its URL; None until one exists."""
+    strip = st.get("strip")
+    if not strip:
+        return None
+    return {**{k: strip[k] for k in STRIP_KEYS}, "url": f"/r/{bot_id}/strip.jpg?v={st.get('thumb_v') or 0}"}
 
 
 def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
@@ -63,6 +81,7 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "duration_s": st.get("duration_s"),
             "series_id": st.get("series_id") or "",
             "has_video_file": has_video_file(st),
+            "thumb_url": thumb_url(j["bot_id"], st),
             "can_manage": can_manage_recording(user, st, admins, email_domain),
             "start_time": meta.get("start_time") or "",
             "created_at": j.get("created_at") or "",
@@ -100,6 +119,9 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
             "calendar": (st.get("event") or {}).get("calendar_link", ""),
         },
         "has_video_file": has_video_file(st),
+        "video_missing": bool(st.get("video_missing")),
+        "thumb_url": thumb_url(bot_id, st),
+        "strip": strip_info(bot_id, st),
         "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
         "access": {"can_manage": can_manage, "viewers": viewers},
         "folder": {"id": folders[0]["id"], "name": folders[0]["name"]} if folders else None,
