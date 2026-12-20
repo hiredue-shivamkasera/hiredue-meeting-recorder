@@ -1,9 +1,11 @@
 import base64
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from recorder_glue.gmail_invites import GmailInviteWatcher, NotAnInvite, events_already_in_a_call, parse_invite
+from recorder_glue.gmail_invites import GmailInviteWatcher, NotAnInvite, events_already_in_a_call, parse_invite, switched_off_codes
 from recorder_glue.jobs import JobStore
 
 NOW = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
@@ -47,18 +49,19 @@ class FakeAttendee:
         self.refuse = refuse
 
     def active_bots(self):
-        return self.live
+        return list(self.live)
 
     def create_bot(self, req):
         if self.refuse:
             raise RuntimeError("Attendee refused the bot (500)")
         self.created.append(req)
+        self.live.append({"id": f"bot_{len(self.created)}", "state": "ready", "meeting_url": req.get("meeting_url", "")})
         return {"id": f"bot_{len(self.created)}"}
 
 
-def watcher(tmp_path, google, attendee):
+def watcher(tmp_path, google, attendee, off=frozenset(), lock=None):
     jobs = JobStore(str(tmp_path / "j.sqlite3"))
-    return GmailInviteWatcher(google=lambda: google, attendee=attendee, jobs=jobs, email_domain="hiredue.com", bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe"), jobs
+    return GmailInviteWatcher(google=lambda: google, attendee=attendee, jobs=jobs, email_domain="hiredue.com", bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe", switched_off=lambda now: set(off), bot_lock=lock or threading.Lock()), jobs
 
 
 def test_a_hiredue_persons_meet_invite_sends_the_recorder_into_that_call(tmp_path):
@@ -131,8 +134,86 @@ def test_a_forged_google_sender_is_rejected():
 
 
 def test_mail_not_from_google_is_rejected_even_with_a_hiredue_reply_to():
-    with pytest.raises(NotAnInvite, match="google.com"):
+    with pytest.raises(NotAnInvite, match="not from Meet"):
         parse_invite(gmail_msg(sender="Meet <noreply@meet-google.co>"))
+
+
+def test_other_google_mail_with_a_meet_link_is_not_an_invite():
+    # A Drive share or Chat digest from a HireDue person can carry a Meet link; neither should start a recording.
+    with pytest.raises(NotAnInvite, match="not from Meet"):
+        parse_invite(gmail_msg(sender="Alex Member (via Google Drive) <drive-shares-dm-noreply@google.com>", subject="Alex Member shared an item with you"))
+
+
+def test_meets_own_non_invite_mail_is_not_an_invite():
+    with pytest.raises(NotAnInvite, match="subject"):
+        parse_invite(gmail_msg(subject="Recording of Weekly standup is ready"))
+
+
+def test_a_second_authentication_results_cannot_vouch_for_the_sender():
+    # Only the first header is Gmail's own; anything below it arrived with the message.
+    first = "mx.google.com; dkim=none; spf=softfail smtp.mailfrom=meetings-noreply@google.com; dmarc=fail (p=REJECT) header.from=google.com"
+    msg = gmail_msg(auth=first)
+    msg["payload"]["headers"].append({"name": "Authentication-Results", "value": GMAIL_AUTH})
+    with pytest.raises(NotAnInvite, match="dmarc"):
+        parse_invite(msg)
+
+
+def test_authentication_results_from_another_server_are_not_gmails():
+    with pytest.raises(NotAnInvite, match="dmarc"):
+        parse_invite(gmail_msg(auth="relay.example.org; dmarc=pass header.from=google.com"))
+
+
+def test_dmarc_must_pass_for_google_com_itself():
+    with pytest.raises(NotAnInvite, match="dmarc"):
+        parse_invite(gmail_msg(auth="mx.google.com; dkim=pass header.i=@evil.example; dmarc=pass (p=NONE) header.from=evil.example"))
+
+
+def test_a_scheduled_bot_for_a_later_occurrence_does_not_block_an_invite(tmp_path):
+    # Next week's bot for a recurring meeting carries today's link; the invite must still be honoured.
+    attendee = FakeAttendee(live=[{"id": "bot_next_week", "state": "scheduled", "meeting_url": "https://meet.google.com/abc-defg-hij"}])
+    w, _ = watcher(tmp_path, FakeGoogle(gmail_msg()), attendee)
+    assert w.poll(NOW) == 1
+
+
+def test_an_invite_into_a_meeting_switched_off_sends_nothing(tmp_path):
+    attendee = FakeAttendee()
+    w, _ = watcher(tmp_path, FakeGoogle(gmail_msg()), attendee, off={"abc-defg-hij"})
+    assert w.poll(NOW) == 0 and attendee.created == []
+
+
+def test_switched_off_covers_the_dashboard_switch_and_the_no_rec_tag_for_meetings_happening_now():
+    running = {"start_time": (NOW - timedelta(minutes=20)).isoformat(), "end_time": (NOW + timedelta(minutes=40)).isoformat()}
+    events = [
+        {"id": "evt_a", "platform_uuid": "g_a", "name": "Standup", "meeting_url": "https://meet.google.com/aaa-aaaa-aaa", **running},
+        {"id": "evt_b", "platform_uuid": "g_b", "name": "1:1 [no-rec]", "meeting_url": "https://meet.google.com/bbb-bbbb-bbb", **running},
+        {"id": "evt_c", "platform_uuid": "g_c", "name": "Review", "meeting_url": "https://meet.google.com/ccc-cccc-ccc", **running},
+        {"id": "evt_d", "platform_uuid": "g_d", "name": "Later [no-rec]", "meeting_url": "https://meet.google.com/ddd-dddd-ddd", "start_time": (NOW + timedelta(days=7)).isoformat(), "end_time": (NOW + timedelta(days=7, hours=1)).isoformat()},
+    ]
+    assert switched_off_codes(events, {"g_a": False, "g_c": True}, "[no-rec]", NOW) == {"aaa-aaaa-aaa", "bbb-bbbb-bbb"}
+
+
+def test_a_sync_and_an_invite_for_one_call_send_one_bot(tmp_path):
+    # Calendar sync and the Gmail watcher run on different threads; both reading "no bot here" before either creates one is the race the lock closes.
+    class SlowAttendee(FakeAttendee):
+        def create_bot(self, req):
+            time.sleep(0.2)
+            return super().create_bot(req)
+
+    attendee = SlowAttendee()
+    lock = threading.Lock()
+    w, _ = watcher(tmp_path, FakeGoogle(gmail_msg()), attendee, lock=lock)
+
+    def other_path():
+        with lock:
+            if "abc-defg-hij" not in {b["meeting_url"][-12:] for b in attendee.active_bots()}:
+                attendee.create_bot({"meeting_url": "https://meet.google.com/abc-defg-hij"})
+
+    t = threading.Thread(target=other_path)
+    t.start()
+    time.sleep(0.05)
+    w.poll(NOW)
+    t.join()
+    assert len(attendee.created) == 1
 
 
 def test_without_reply_to_the_inviter_is_unknown_and_nothing_is_sent():
@@ -143,20 +224,29 @@ def test_without_reply_to_the_inviter_is_unknown_and_nothing_is_sent():
 
 def test_the_link_is_found_in_plain_text_or_the_subject_when_the_html_has_none():
     assert parse_invite(gmail_msg(html="<p>Join</p>", text="Join: meet.google.com/x https://meet.google.com/xyz-abcd-efg")).meeting_url == "https://meet.google.com/xyz-abcd-efg"
-    assert parse_invite(gmail_msg(html="<p>Join</p>", subject="Join https://meet.google.com/xyz-abcd-efg now")).meeting_url == "https://meet.google.com/xyz-abcd-efg"
+    assert parse_invite(gmail_msg(html="<p>Join</p>", subject="Invitation: join https://meet.google.com/xyz-abcd-efg now")).meeting_url == "https://meet.google.com/xyz-abcd-efg"
 
 
 def test_a_message_without_a_meet_link_is_not_an_invite():
     with pytest.raises(NotAnInvite, match="link"):
-        parse_invite(gmail_msg(html="<p>Your recording is ready</p>", subject="Recording ready"))
+        parse_invite(gmail_msg(html="<p>Join from the Meet app</p>", subject="Alex Member is inviting you to a video call"))
+
+
+RUNNING = {"start_time": (NOW - timedelta(minutes=5)).isoformat(), "end_time": (NOW + timedelta(minutes=55)).isoformat()}
 
 
 def test_calendar_sync_skips_an_event_whose_call_already_has_a_bot():
-    events = [{"id": "evt_now", "meeting_url": "https://meet.google.com/abc-defg-hij"}, {"id": "evt_other", "meeting_url": "https://meet.google.com/zzz-zzzz-zzz"}]
-    assert events_already_in_a_call(events, [{"state": "joining", "meeting_url": "https://meet.google.com/abc-defg-hij"}]) == {"evt_now"}
+    events = [{"id": "evt_now", "meeting_url": "https://meet.google.com/abc-defg-hij", **RUNNING}, {"id": "evt_other", "meeting_url": "https://meet.google.com/zzz-zzzz-zzz", **RUNNING}]
+    assert events_already_in_a_call(events, [{"state": "joining", "meeting_url": "https://meet.google.com/abc-defg-hij"}], NOW) == {"evt_now"}
 
 
 def test_a_scheduled_bot_for_a_later_occurrence_does_not_block_todays():
     # Every occurrence of a recurring meeting shares one Meet link.
-    events = [{"id": "evt_today", "meeting_url": "https://meet.google.com/abc-defg-hij"}]
-    assert events_already_in_a_call(events, [{"state": "scheduled", "meeting_url": "https://meet.google.com/abc-defg-hij"}]) == set()
+    events = [{"id": "evt_today", "meeting_url": "https://meet.google.com/abc-defg-hij", **RUNNING}]
+    assert events_already_in_a_call(events, [{"state": "scheduled", "meeting_url": "https://meet.google.com/abc-defg-hij"}], NOW) == set()
+
+
+def test_a_bot_in_todays_call_does_not_mark_next_weeks_occurrence_live():
+    # Incremental sync never revisits an unchanged event, so marking next week's occurrence now would leave it without a bot.
+    next_week = {"id": "evt_next", "meeting_url": "https://meet.google.com/abc-defg-hij", "start_time": (NOW + timedelta(days=7)).isoformat(), "end_time": (NOW + timedelta(days=7, hours=1)).isoformat()}
+    assert events_already_in_a_call([next_week], [{"state": "joined_recording", "meeting_url": "https://meet.google.com/abc-defg-hij"}], NOW) == set()

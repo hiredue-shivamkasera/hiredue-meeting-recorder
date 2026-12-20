@@ -17,14 +17,16 @@ class CalendarWatch:
         self._since: datetime | None = None
         self._seen: set[tuple[str, str]] = set()
 
-    def changed(self, now: datetime) -> bool:
-        """True when some event was created, edited or deleted since the previous call. The first call only sets the starting point: on startup the glue already runs a full sync."""
+    def check(self, now: datetime, on_change: Callable[[], None]) -> bool:
+        """Calls on_change when some event was created, edited or deleted since the last completed check, and returns whether it did. The look only counts once on_change returns: if it raises, the same edits are reported again next time. The first call only sets the starting point, because on startup the glue already runs a full sync."""
         if self._since is None:
             self._since = now
             return False
         items = self._list_changes(self._since - OVERLAP)
         current = {(i.get("id", ""), i.get("updated", "")) for i in items}
         fresh = current - self._seen
+        if fresh:
+            on_change()
         self._seen = current  # anything older than the overlap is no longer returned, so the set stays small
         self._since = now
         return bool(fresh)
