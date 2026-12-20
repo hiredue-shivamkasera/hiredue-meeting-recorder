@@ -1,4 +1,4 @@
-"""Folders the team files recordings into, stored in the glue's SQLite file next to the jobs. It knows nothing about who may see a recording: callers pass the set of bot ids the viewer can see and folders filter by it."""
+"""Folders the team files recordings into, stored in the glue's SQLite file next to the jobs. A recording can sit in any number of folders (table recording_folders). It knows nothing about who may see a recording: callers pass the set of bot ids the viewer can see and folders filter by it."""
 from __future__ import annotations
 
 import sqlite3
@@ -19,7 +19,15 @@ class FolderStore:
         self._lock = threading.Lock()
         with self._conn() as c:
             c.execute("CREATE TABLE IF NOT EXISTS folders (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, parent_id INTEGER REFERENCES folders(id), created_by TEXT, created_at TEXT NOT NULL)")
+            # v2's one-folder-per-recording table. Left in place, unread after the copy below, so a rollback to v2 still finds its folders.
             c.execute("CREATE TABLE IF NOT EXISTS recording_folder (bot_id TEXT PRIMARY KEY, folder_id INTEGER NOT NULL REFERENCES folders(id))")
+            c.execute("CREATE TABLE IF NOT EXISTS recording_folders (bot_id TEXT NOT NULL, folder_id INTEGER NOT NULL REFERENCES folders(id), added_by TEXT, added_at TEXT NOT NULL, PRIMARY KEY (bot_id, folder_id))")
+            c.execute("CREATE TABLE IF NOT EXISTS folder_migrations (name TEXT PRIMARY KEY, at TEXT NOT NULL)")
+            # Copied once, not on every start: a membership someone removed after the copy must not come back from the old table at the next restart.
+            if not c.execute("SELECT 1 FROM folder_migrations WHERE name = 'recording_folders'").fetchone():
+                now = datetime.now(timezone.utc).isoformat()
+                c.execute("INSERT OR IGNORE INTO recording_folders SELECT r.bot_id, r.folder_id, 'v2', ? FROM recording_folder r JOIN folders f ON f.id = r.folder_id", (now,))
+                c.execute("INSERT INTO folder_migrations VALUES ('recording_folders', ?)", (now,))
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
@@ -78,40 +86,75 @@ class FolderStore:
             if c.execute("SELECT 1 FROM folders WHERE parent_id = ?", (folder_id,)).fetchone():
                 raise FolderError("Move or delete the subfolders first")
             # Counts every recording, including ones the person deleting cannot see: emptiness is a fact about the folder, not about the viewer.
-            if c.execute("SELECT 1 FROM recording_folder WHERE folder_id = ?", (folder_id,)).fetchone():
+            if c.execute("SELECT 1 FROM recording_folders WHERE folder_id = ?", (folder_id,)).fetchone():
                 raise FolderError("Move the recordings out first")
             c.execute("DELETE FROM folders WHERE id = ?", (folder_id,))
 
-    def assign(self, bot_id: str, folder_id: int | None) -> None:
-        """Files a recording in one folder, replacing any previous folder; None takes it out of every folder."""
+    def add(self, bot_id: str, folder_id: int, by: str = "") -> None:
+        """Puts a recording in one more folder; adding it where it already is changes nothing."""
         with self._lock, self._conn() as c:
-            if folder_id is None:
-                c.execute("DELETE FROM recording_folder WHERE bot_id = ?", (bot_id,))
-                return
             self._require(c, folder_id)
-            c.execute("INSERT INTO recording_folder VALUES (?, ?) ON CONFLICT(bot_id) DO UPDATE SET folder_id = excluded.folder_id", (bot_id, folder_id))
+            c.execute("INSERT OR IGNORE INTO recording_folders VALUES (?, ?, ?, ?)", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
+
+    def remove(self, bot_id: str, folder_id: int) -> bool:
+        """Takes a recording out of one folder; False when it was not in it."""
+        with self._lock, self._conn() as c:
+            return c.execute("DELETE FROM recording_folders WHERE bot_id = ? AND folder_id = ?", (bot_id, folder_id)).rowcount > 0
+
+    def assign(self, bot_id: str, folder_id: int | None, by: str = "") -> None:
+        """v2's "Move to folder": replaces every folder the recording is in with this one; None takes it out of every folder."""
+        with self._lock, self._conn() as c:
+            if folder_id is not None:
+                self._require(c, folder_id)
+            c.execute("DELETE FROM recording_folders WHERE bot_id = ?", (bot_id,))
+            if folder_id is not None:
+                c.execute("INSERT INTO recording_folders VALUES (?, ?, ?, ?)", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
+
+    def _paths(self, c: sqlite3.Connection) -> dict[int, list[dict[str, Any]]]:
+        """Folder id to its path from the top level down to itself, each step {id, name}."""
+        rows = {r["id"]: dict(r) for r in c.execute("SELECT id, name, parent_id FROM folders")}
+        out: dict[int, list[dict[str, Any]]] = {}
+        for fid in rows:
+            path, cursor, seen = [], rows.get(fid), set()
+            while cursor and cursor["id"] not in seen:  # move() refuses cycles; the seen set only guards against a hand-edited database
+                seen.add(cursor["id"])
+                path.insert(0, {"id": cursor["id"], "name": cursor["name"]})
+                cursor = rows.get(cursor["parent_id"]) if cursor["parent_id"] is not None else None
+            out[fid] = path
+        return out
+
+    def folders_of(self, bot_id: str) -> list[dict[str, Any]]:
+        """Every folder the recording is in as {id, name, path}, path running from the top level down to the folder itself, sorted by path so "Clients / Acme" comes before "Hiring"."""
+        with self._conn() as c:
+            paths = self._paths(c)
+            ids = [r["folder_id"] for r in c.execute("SELECT folder_id FROM recording_folders WHERE bot_id = ?", (bot_id,))]
+        out = [{"id": fid, "name": paths[fid][-1]["name"], "path": paths[fid]} for fid in ids if fid in paths]
+        return sorted(out, key=lambda f: [p["name"].casefold() for p in f["path"]])
 
     def folder_of(self, bot_id: str) -> dict[str, Any] | None:
-        with self._conn() as c:
-            row = c.execute("SELECT f.* FROM folders f JOIN recording_folder r ON r.folder_id = f.id WHERE r.bot_id = ?", (bot_id,)).fetchone()
-        return dict(row) if row else None
+        """The first of folders_of, for pages that show a single folder."""
+        folders = self.folders_of(bot_id)
+        return folders[0] if folders else None
 
-    def assignments(self) -> dict[str, int]:
-        """bot_id to folder id for every filed recording; the library uses it to split rows by folder in one query."""
+    def memberships(self) -> dict[str, set[int]]:
+        """bot_id to the ids of every folder it is in, for each filed recording; list pages use it to split rows by folder in one query."""
+        out: dict[str, set[int]] = {}
         with self._conn() as c:
-            return {r["bot_id"]: r["folder_id"] for r in c.execute("SELECT bot_id, folder_id FROM recording_folder")}
+            for r in c.execute("SELECT bot_id, folder_id FROM recording_folders"):
+                out.setdefault(r["bot_id"], set()).add(r["folder_id"])
+        return out
 
     def recordings_in(self, folder_id: int, visible: set[str]) -> list[str]:
         """Bot ids filed directly in this folder that the viewer can see."""
         with self._conn() as c:
             self._require(c, folder_id)
-            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM recording_folder WHERE folder_id = ? ORDER BY bot_id", (folder_id,)) if r["bot_id"] in visible]
+            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM recording_folders WHERE folder_id = ? ORDER BY bot_id", (folder_id,)) if r["bot_id"] in visible]
 
     def tree(self, visible: set[str] | None = None) -> list[dict[str, Any]]:
         """Top-level folders sorted by name, each with 'children', 'count' (recordings directly inside that the viewer can see; every one when visible is None) and 'total' (every recording directly inside, seen or not, which is what decides whether it can be deleted)."""
         with self._conn() as c:
             rows = [dict(r) for r in c.execute("SELECT * FROM folders ORDER BY name COLLATE NOCASE")]
-            filed = [dict(r) for r in c.execute("SELECT bot_id, folder_id FROM recording_folder")]
+            filed = [dict(r) for r in c.execute("SELECT bot_id, folder_id FROM recording_folders")]
         nodes = {r["id"]: {**r, "children": [], "count": 0, "total": 0} for r in rows}
         for f in filed:
             if f["folder_id"] in nodes:

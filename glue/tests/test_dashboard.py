@@ -180,5 +180,5 @@ def test_has_video_file_agrees_between_list_and_detail():
         j = job("b1", "T", ["a@hiredue.com"])
         j["state"].update(st_extra)
         row = dashboard.recorded_meetings([j], "a@hiredue.com", ADMINS)[0]
-        detail = dashboard.recording_detail(j, can_manage=True, viewers=[], folder=None, series=[])
+        detail = dashboard.recording_detail(j, can_manage=True, viewers=[], folders=[], series=[])
         assert row["has_video_file"] == detail["has_video_file"] == expected

@@ -87,11 +87,12 @@ def clock_label(seconds: Any) -> str:
     return f"{s // 3600}:{(s % 3600) // 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
 
 
-def up_next(current: str, series_id: str, folder_id: int | None, rows: list[dict[str, Any]], filed: dict[str, int], limit: int = 8) -> list[dict[str, Any]]:
-    """Recordings to show beside the player: the same series first, then the same folder, then the newest. rows are recorded_meetings rows, newest first; filed maps bot_id to folder id. Each row gains 'reason'."""
+def up_next(current: str, series_id: str, folder_ids: int | set[int] | None, rows: list[dict[str, Any]], filed: dict[str, set[int]], limit: int = 8) -> list[dict[str, Any]]:
+    """Recordings to show beside the player: the same series first, then anything sharing a folder with this one, then the newest. rows are recorded_meetings rows, newest first; filed is FolderStore.memberships() (bot_id to its folder ids). Each row gains 'reason'."""
+    mine = set() if folder_ids is None else ({folder_ids} if isinstance(folder_ids, int) else set(folder_ids))
     out: list[dict[str, Any]] = []
     seen = {current}
-    for reason, keep in (("series", lambda r: bool(series_id) and r.get("series_id") == series_id), ("folder", lambda r: folder_id is not None and filed.get(r["bot_id"]) == folder_id), ("recent", lambda r: True)):
+    for reason, keep in (("series", lambda r: bool(series_id) and r.get("series_id") == series_id), ("folder", lambda r: bool(mine & _as_set(filed.get(r["bot_id"])))), ("recent", lambda r: True)):
         for r in rows:
             if len(out) >= limit:
                 return out
@@ -99,6 +100,10 @@ def up_next(current: str, series_id: str, folder_id: int | None, rows: list[dict
                 out.append({**r, "reason": reason})
                 seen.add(r["bot_id"])
     return out
+
+
+def _as_set(v: Any) -> set[int]:
+    return set() if v is None else ({v} if isinstance(v, int) else set(v))
 
 
 def folder_options(tree: list[dict[str, Any]]) -> list[dict[str, Any]]:

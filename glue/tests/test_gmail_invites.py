@@ -250,3 +250,93 @@ def test_a_bot_in_todays_call_does_not_mark_next_weeks_occurrence_live():
     # Incremental sync never revisits an unchanged event, so marking next week's occurrence now would leave it without a bot.
     next_week = {"id": "evt_next", "meeting_url": "https://meet.google.com/abc-defg-hij", "start_time": (NOW + timedelta(days=7)).isoformat(), "end_time": (NOW + timedelta(days=7, hours=1)).isoformat()}
     assert events_already_in_a_call([next_week], [{"state": "joined_recording", "meeting_url": "https://meet.google.com/abc-defg-hij"}], NOW) == set()
+
+
+class ScopeError(Exception):
+    """Shaped like googleapiclient's HttpError for a token without gmail.readonly."""
+
+    def __init__(self):
+        super().__init__('<HttpError 403 "Request had insufficient authentication scopes." reason ACCESS_TOKEN_SCOPE_INSUFFICIENT>')
+        self.resp = type("Resp", (), {"status": 403})()
+        self.content = b'{"error": {"code": 403, "errors": [{"reason": "insufficientPermissions"}], "status": "PERMISSION_DENIED"}}'
+
+
+class NoScopeGoogle(FakeGoogle):
+    def __init__(self, *msgs):
+        super().__init__(*msgs)
+        self.calls = 0
+        self.broken = True
+
+    def gmail_message_ids(self, query):
+        self.calls += 1
+        if self.broken:
+            raise ScopeError()
+        return super().gmail_message_ids(query)
+
+
+def test_a_token_without_gmail_readonly_pauses_the_watcher_for_an_hour_and_logs_once(tmp_path, caplog):
+    from recorder_glue import status
+
+    google = NoScopeGoogle(gmail_msg())
+    w, _ = watcher(tmp_path, google, FakeAttendee())
+    with caplog.at_level("WARNING", logger="recorder_glue.gmail_invites"):
+        assert w.poll(NOW) == 0  # no exception: the watch loop keeps running
+        assert w.poll(NOW + timedelta(minutes=1)) == 0
+        assert google.calls == 1  # backed off instead of asking every minute
+        assert w.poll(NOW + timedelta(minutes=61)) == 0 and google.calls == 2
+    assert len([r for r in caplog.records if r.levelname == "WARNING"]) == 1
+    check = status.check_gmail_watch(w)
+    assert not check["ok"] and "gmail.readonly" in check["detail"]
+    assert "google_oauth_bootstrap.py" in status.summarize({"gmail_invites": check}, NOW)["checks"]["gmail_invites"]["fix"]
+    google.broken = False
+    assert w.poll(NOW + timedelta(minutes=122)) == 0 and w.scope_error is None  # the message is two hours old by now
+    assert status.check_gmail_watch(w)["ok"]
+
+
+def test_other_gmail_errors_still_raise_so_the_loop_logs_them(tmp_path):
+    class Boom(FakeGoogle):
+        def gmail_message_ids(self, query):
+            raise RuntimeError("socket closed")
+
+    w, _ = watcher(tmp_path, Boom(), FakeAttendee())
+    with pytest.raises(RuntimeError):
+        w.poll(NOW)
+
+
+def test_health_says_when_the_watcher_is_off():
+    from recorder_glue import status
+
+    assert status.check_gmail_watch(None) == {"ok": True, "detail": "switched off (GMAIL_INVITE_WATCH=false)"}
+
+
+def test_watcher_is_on_by_default_and_founders_are_the_admins(monkeypatch):
+    from recorder_glue.config import Settings
+
+    monkeypatch.delenv("GMAIL_INVITE_WATCH", raising=False)
+    monkeypatch.delenv("ADMIN_EMAILS", raising=False)
+    s = Settings.from_env()
+    assert s.gmail_invite_watch
+    assert s.admin_emails == ("shivam.kasera@hiredue.com", "rishabh.bagaria@hiredue.com", "sanglap.kundu@hiredue.com")
+
+
+def test_dry_run_lists_what_it_would_do_without_sending_anything():
+    from recorder_glue.gmail_invites import dry_run
+
+    class Google(FakeGoogle):
+        def gmail_message_ids(self, query, max_results=50):
+            assert "newer_than:30d" in query
+            return list(self.msgs)
+
+    google = Google(gmail_msg("fresh"), gmail_msg("old", received=NOW - timedelta(days=3)), gmail_msg("outsider", reply_to="x@example.com"), gmail_msg("drive", subject="Shared with you"))
+    rows = {r["message_id"]: r["verdict"] for r in dry_run(google, 30, "hiredue.com", NOW)}
+    assert rows["fresh"].startswith("send a bot to https://meet.google.com/abc-defg-hij")
+    assert rows["old"].startswith("too old to act on now; on arrival it would send a bot")
+    assert rows["outsider"] == "skip: x@example.com is not a hiredue.com address"
+    assert rows["drive"].startswith("ignore: subject is not an invitation")
+
+
+def test_dry_run_cli_insists_on_the_flag():
+    from recorder_glue.gmail_invites import main
+
+    with pytest.raises(SystemExit):
+        main(["--days", "3"])

@@ -31,8 +31,31 @@ def _short_date(ymd: str) -> str:
 
 
 def has_video_file(st: dict[str, Any]) -> bool:
-    """False only when the glue knows there is no MP4. Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    """False only when the glue knows there is no playable MP4: Attendee had no file, or the thumbnailer found the blob missing or empty (video_missing). Recordings from before v2 have no blob_name yet and may well have one; the stream route finds out on first play."""
+    if st.get("video_missing"):
+        return False
     return bool(st.get("blob_name")) or "blob_name" not in st
+
+
+def youtube_url(st: dict[str, Any]) -> str:
+    """The YouTube link, only once YouTube reported the upload processed (before that it plays an error) and never after YouTube took it down (youtube_removed)."""
+    return f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") and not st.get("youtube_removed") else ""
+
+
+def thumb_url(bot_id: str, st: dict[str, Any]) -> str | None:
+    """The thumbnail route, with the time it was made as ?v= so a remade thumbnail is not served from the browser's cache. None until one exists."""
+    return f"/r/{bot_id}/thumb.jpg?v={st.get('thumb_v') or 0}" if st.get("thumb") else None
+
+
+STRIP_KEYS = ("interval_s", "cols", "rows", "count", "tile_w", "tile_h")
+
+
+def strip_info(bot_id: str, st: dict[str, Any]) -> dict[str, Any] | None:
+    """The filmstrip's layout for the watch page's timeline (thumbs.strip_plan) plus its URL; None until one exists."""
+    strip = st.get("strip")
+    if not strip:
+        return None
+    return {**{k: strip[k] for k in STRIP_KEYS}, "url": f"/r/{bot_id}/strip.jpg?v={st.get('thumb_v') or 0}"}
 
 
 def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
@@ -53,8 +76,11 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "date_label": _short_date(meta.get("date") or (j.get("created_at") or "")[:10]),
             "people": ", ".join(pretty_name(e) for e in people) or "—",
             "attended": ", ".join(st.get("attended") or []),
+            # Who was in the call when Meet said so, else who was invited: the names a card shows.
+            "people_names": list(st.get("attended") or []) or [(p.get("name") or pretty_name(p["email"])) for p in (st.get("event") or {}).get("people", [])],
             "doc": (st.get("doc") or {}).get("link", ""),
-            "video": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",  # a link only once YouTube reported the upload processed
+            "video": youtube_url(st),
+            "youtube_removed": bool(st.get("youtube_removed")),
             "status": j.get("status", ""),
             "error": (j.get("last_error") or "")[:160],
             "meeting_url": meta.get("meeting_url", ""),
@@ -63,6 +89,7 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "duration_s": st.get("duration_s"),
             "series_id": st.get("series_id") or "",
             "has_video_file": has_video_file(st),
+            "thumb_url": thumb_url(j["bot_id"], st),
             "can_manage": can_manage_recording(user, st, admins, email_domain),
             "start_time": meta.get("start_time") or "",
             "created_at": j.get("created_at") or "",
@@ -71,8 +98,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
     return out
 
 
-def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folder: dict[str, Any] | None, series: list[dict[str, Any]]) -> dict[str, Any]:
-    """Everything the watch page shows for one recording. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
+def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dict[str, Any]], folders: list[dict[str, Any]], series: list[dict[str, Any]]) -> dict[str, Any]:
+    """Everything the watch page shows for one recording. folders is FolderStore.folders_of (each with its path from the top level, for one breadcrumb per folder); 'folder' keeps the first of them for pages that show one. series is recorded_meetings rows (already filtered to what the viewer can see) from the same recurring meeting, this one excluded."""
     st = job.get("state") or {}
     meta = st.get("meta") or {}
     bot_id = job["bot_id"]
@@ -92,17 +119,23 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "links": {
             "stream": f"/r/{bot_id}/stream",
             "download": f"/r/{bot_id}/download",
-            # A YouTube link only once YouTube reported the upload processed; before that it plays an error.
-            "youtube": f"https://youtu.be/{st['video_id']}" if st.get("video_id") and st.get("video_confirmed") else "",
+            "youtube": youtube_url(st),
             "doc": (st.get("doc") or {}).get("link", ""),
             "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
             "meet": meta.get("meeting_url", ""),
             "calendar": (st.get("event") or {}).get("calendar_link", ""),
         },
         "has_video_file": has_video_file(st),
+        "video_missing": bool(st.get("video_missing")),
+        "youtube_url": youtube_url(st) or None,
+        "youtube_removed": bool(st.get("youtube_removed")),
+        "youtube_removed_reason": (st.get("youtube_removed") or {}).get("reason", ""),
+        "thumb_url": thumb_url(bot_id, st),
+        "strip": strip_info(bot_id, st),
         "actions": {name: (st.get("actions") or {}).get(name) or {"status": ""} for name in ("youtube", "doc", "drive_share")},
         "access": {"can_manage": can_manage, "viewers": viewers},
-        "folder": {"id": folder["id"], "name": folder["name"]} if folder else None,
+        "folder": {"id": folders[0]["id"], "name": folders[0]["name"]} if folders else None,
+        "folders": folders,
         "series": series,
         "emailed": st.get("emailed_text"),
     }
@@ -244,7 +277,7 @@ def last_recording(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...
         row = next(j for j in jobs if j["bot_id"] == m["bot_id"])
         st = row.get("state") or {}
         if m["status"] == "done":
-            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", st.get("video_confirmed")), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
+            parts = [p for p, ok in (("notes", st.get("notes_md")), ("YouTube", youtube_url(st)), ("Doc", st.get("doc")), ("Drive link", st.get("drive_file"))) if ok]
             verdict, lit = "delivered: " + ", ".join(parts) if parts else "delivered", False
         elif m["status"] == "failed":
             verdict, lit = "FAILED: " + (m["error"] or "see Health"), True
@@ -328,23 +361,38 @@ def record_now_request(meeting_url: str, user: str, bot_name: str, transcription
     return req, seed
 
 
-def schedule_request(form: dict[str, str], user: str, recorder_email: str) -> dict[str, Any]:
-    """Validates the schedule form. Returns kwargs for GoogleClients.create_event plus the record flag."""
-    title = (form.get("title") or "").strip()
+GUEST_EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
+
+
+def schedule_request(form: dict[str, Any], user: str, recorder_email: str, now: datetime | None = None) -> dict[str, Any]:
+    """Validates the schedule form (dashboard) or the calendar's New meeting dialog. Takes title; either start ('YYYY-MM-DDTHH:MM', India time, as a datetime-local input sends it) or date + time; duration or minutes (default 30); guests or attendees (comma, space or semicolon separated, or a JSON list); description; record. Returns kwargs for GoogleClients.create_event plus the record flag. Raises ValueError with a sentence for the person when something is wrong; with now given, a start more than five minutes ago is refused."""
+    title = str(form.get("title") or "").strip()
     if not title:
         raise ValueError("Give the meeting a title")
+    when = str(form.get("start") or "").strip().replace(" ", "T") or f"{form.get('date', '')}T{form.get('time', '')}"
     try:
-        start = datetime.strptime(f"{form.get('date', '')} {form.get('time', '')}", "%Y-%m-%d %H:%M").replace(tzinfo=IST)
+        start = datetime.strptime(when[:16], "%Y-%m-%dT%H:%M").replace(tzinfo=IST)
     except ValueError as e:
         raise ValueError("Pick a date and a start time") from e
-    minutes = int(form.get("minutes") or 30)
+    if now is not None and start < now - timedelta(minutes=5):
+        raise ValueError("That start time has already passed")
+    try:
+        minutes = int(form.get("duration") or form.get("minutes") or 30)
+    except (TypeError, ValueError) as e:
+        raise ValueError("Duration must be a whole number of minutes") from e
     if not 5 <= minutes <= 480:
         raise ValueError("Duration must be between 5 minutes and 8 hours")
-    raw = re.split(r"[,\s;]+", form.get("attendees") or "")
+    guests = form.get("guests") if form.get("guests") not in (None, "") else form.get("attendees")
+    text = " ".join(str(g) for g in guests) if isinstance(guests, list) else str(guests or "")
+    # Every address in the text, so "Asha <asha@x.com>, b@y.com" works as well as a bare list.
+    found = GUEST_EMAIL_RE.findall(text)
+    if text.strip() and not found:
+        raise ValueError(f"No email address in '{text.strip()[:80]}'")
     attendees = []
-    for a in [user, *raw]:
+    for a in [user, *found]:
         a = a.strip().lower()
-        if a and "@" in a and a != recorder_email and a not in attendees:
+        if a and a != recorder_email and a not in attendees:
             attendees.append(a)
-    record = (form.get("record") or "").lower() in ("on", "true", "yes", "1")
-    return {"summary": title, "start_iso": start.isoformat(), "end_iso": (start + timedelta(minutes=minutes)).isoformat(), "attendees": attendees, "description": (form.get("description") or "").strip(), "record": record}
+    rec = form.get("record")
+    record = rec if isinstance(rec, bool) else str(rec or "").lower() in ("on", "true", "yes", "1")
+    return {"summary": title, "start_iso": start.isoformat(), "end_iso": (start + timedelta(minutes=minutes)).isoformat(), "attendees": attendees, "description": str(form.get("description") or "").strip(), "record": record}

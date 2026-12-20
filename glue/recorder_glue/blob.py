@@ -1,4 +1,4 @@
-"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue; it never writes or deletes blobs."""
+"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue. The only blobs it writes are its own thumbnails under thumbs/; it never writes or deletes a recording."""
 from __future__ import annotations
 
 import re
@@ -7,12 +7,15 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
-from azure.storage.blob import BlobSasPermissions, generate_blob_sas
+from azure.core.exceptions import ResourceNotFoundError
+from azure.storage.blob import BlobClient, BlobSasPermissions, ContentSettings, generate_blob_sas
 
 # The video player keeps fetching byte ranges with the same URL for as long as the page is open, so the link has to outlive a long call watched with pauses.
 PLAYBACK_TTL = timedelta(hours=4)
 # Long enough for a slow download to start; the transfer itself keeps going after the link expires.
 DOWNLOAD_TTL = timedelta(minutes=15)
+# Thumbnail redirects are cached by the browser for IMAGE_CACHE_S, so the link they point at must outlive that.
+IMAGE_TTL = timedelta(hours=1)
 
 
 def blob_name_from_url(url: str | None, container: str) -> str | None:
@@ -71,7 +74,25 @@ class RecordingBlobs:
     def download_url(self, blob_name: str, filename: str, now: datetime | None = None) -> str:
         return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=content_disposition(filename))
 
-    def _signed(self, blob_name: str, ttl: timedelta, now: datetime | None, content_disposition: str | None = None) -> str:
+    def image_url(self, blob_name: str, now: datetime | None = None) -> str:
+        return self._signed(blob_name, IMAGE_TTL, now, content_type="image/jpeg")
+
+    def _client(self, blob_name: str) -> BlobClient:
+        return BlobClient(account_url=f"https://{self.account_name}.blob.core.windows.net", container_name=self.container, blob_name=blob_name, credential={"account_name": self.account_name, "account_key": self.account_key})
+
+    def size(self, blob_name: str) -> int | None:
+        """Bytes in the blob, or None when there is no such blob. Other storage errors raise."""
+        try:
+            return int(self._client(blob_name).get_blob_properties().size)
+        except ResourceNotFoundError:
+            return None
+
+    def upload(self, blob_name: str, path: str, content_type: str) -> None:
+        """Writes a local file to the container, replacing any blob of that name. Used for thumbnails only."""
+        with open(path, "rb") as f:
+            self._client(blob_name).upload_blob(f, overwrite=True, content_settings=ContentSettings(content_type=content_type, cache_control="private, max-age=86400"))
+
+    def _signed(self, blob_name: str, ttl: timedelta, now: datetime | None, content_disposition: str | None = None, content_type: str = "video/mp4") -> str:
         if not self.configured:
             raise RuntimeError("AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY are not set")
         now = now or datetime.now(timezone.utc)
@@ -84,7 +105,7 @@ class RecordingBlobs:
             # Five minutes back so a VM clock slightly ahead of Azure's does not produce a link that is not valid yet.
             start=now - timedelta(minutes=5),
             expiry=now + ttl,
-            content_type="video/mp4",
+            content_type=content_type,
             content_disposition=content_disposition,
         )
         return f"https://{self.account_name}.blob.core.windows.net/{self.container}/{quote(blob_name)}?{sas}"

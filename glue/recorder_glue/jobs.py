@@ -74,14 +74,21 @@ class JobStore:
                 out.setdefault(r["bot_id"], set()).add(r["email"])
         return out
 
-    def set_action(self, bot_id: str, action: str, **fields: Any) -> dict[str, Any]:
+    def _write(self, c: sqlite3.Connection, bot_id: str, state: dict[str, Any], touch: bool) -> None:
+        """touch=False leaves updated_at alone: background bookkeeping (thumbnails, the YouTube check) must not reorder lists sorted by it, such as the Health page's recent jobs."""
+        if touch:
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+        else:
+            c.execute("UPDATE jobs SET state = ? WHERE bot_id = ?", (json.dumps(state), bot_id))
+
+    def set_action(self, bot_id: str, action: str, *, touch: bool = True, **fields: Any) -> dict[str, Any]:
         """Merges fields into state['actions'][action] under the lock, so the web thread queuing an action and the worker finishing another never overwrite each other's entry."""
         with self._lock, self._conn() as c:
             row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
             state = json.loads(row["state"]) if row else {}
             actions = state.setdefault("actions", {})
             actions[action] = {**actions.get(action, {}), **fields}
-            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            self._write(c, bot_id, state, touch)
             return actions[action]
 
     def queue_action(self, bot_id: str, action: str, by: str, blocker: Callable[[dict[str, Any]], str | None]) -> tuple[dict[str, Any], bool]:
@@ -130,12 +137,28 @@ class JobStore:
         job = self.get(bot_id)
         return job["state"] if job else {}
 
-    def save_state(self, bot_id: str, **updates: Any) -> dict[str, Any]:
+    def save_state(self, bot_id: str, *, touch: bool = True, **updates: Any) -> dict[str, Any]:
         with self._lock, self._conn() as c:
             row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
             state = json.loads(row["state"]) if row else {}
             state.update(updates)
-            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            self._write(c, bot_id, state, touch)
+            return state
+
+    def light_state(self, bot_id: str) -> dict[str, Any] | None:
+        """The state without transcript and notes text, for access checks on routes that do not show them; None when there is no such job."""
+        with self._conn() as c:
+            row = c.execute("SELECT json_remove(state, '$.transcript_lines', '$.notes_md') AS state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+        return json.loads(row["state"]) if row else None
+
+    def drop_state(self, bot_id: str, *keys: str, touch: bool = True) -> dict[str, Any]:
+        """Removes keys from the state, for steps that must run again (a YouTube video that YouTube took down)."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            state = json.loads(row["state"]) if row else {}
+            for k in keys:
+                state.pop(k, None)
+            self._write(c, bot_id, state, touch)
             return state
 
     def mark(self, bot_id: str, status: str, error: str | None = None, bump_attempts: bool = False) -> None:

@@ -244,6 +244,8 @@ def action_blocker(state: dict[str, Any], action: str) -> str | None:
         return "nobody joined this call, so there is nothing to share"
     if action == "doc" and not state.get("notes_md"):
         return "the notes are not ready yet"
+    if action in ("youtube", "drive_share") and state.get("video_missing"):
+        return "this recording has no video file, only the transcript and notes"
     return None
 
 
@@ -257,13 +259,15 @@ def _now() -> str:
 
 
 class RecordingPipeline:
-    def __init__(self, settings: Settings, attendee: AttendeeClient, google: Google, jobs: JobStore, notes: NotesGenerator | None = None, download: Any = None):
+    def __init__(self, settings: Settings, attendee: AttendeeClient, google: Google, jobs: JobStore, notes: NotesGenerator | None = None, download: Any = None, blobs: Any = None):
+        """blobs (a RecordingBlobs) lets the run check the MP4's size when it first learns the blob name; without it the thumbnailer's check pass finds an empty file later."""
         self.s = settings
         self.attendee = attendee
         self.google = google
         self.jobs = jobs
         self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines))
         self.download = download or _download
+        self.blobs = blobs
         self.confirm_poll_seconds = 30
         self.confirm_max_seconds = 20 * 60
 
@@ -319,6 +323,7 @@ class RecordingPipeline:
                 updates["meta"] = _with_start(st["meta"], _ms_iso(started_ms))
             if known:
                 updates["blob_name"] = blob_name
+                updates |= self._video_check(bot_id, blob_name)
             else:
                 log.warning("bot %s: Attendee's recording URL is not in container %s; leaving blob_name unset so the website asks again", bot_id, self.s.azure_recording_container)
             st = self.jobs.save_state(bot_id, **updates)
@@ -330,6 +335,23 @@ class RecordingPipeline:
         if "notes_md" not in st:
             st = self.jobs.save_state(bot_id, notes_md=self.notes(st["meta"]["title"], st["meta"]["date"], st["transcript_lines"]), notes_version=notes_mod.NOTES_VERSION)
         return st
+
+    def _video_check(self, bot_id: str, blob_name: str | None) -> dict[str, Any]:
+        """video_missing when there is no file or the blob is absent or empty, else video_checked_at. Empty when storage cannot be asked; the thumbnailer's pass tries again."""
+        now = _now()
+        if blob_name is None:
+            return {"video_missing": True, "video_checked_at": now}
+        if not (self.blobs and self.blobs.configured):
+            return {}
+        try:
+            size = self.blobs.size(blob_name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("bot %s: could not check the MP4's size: %s", bot_id, e)
+            return {}
+        if not size:
+            log.warning("bot %s: MP4 %s is %s, marking video_missing", bot_id, blob_name, "absent" if size is None else "empty")
+            return {"video_missing": True, "video_checked_at": now}
+        return {"video_checked_at": now}
 
     def backfill_times(self, bot_id: str) -> dict[str, Any]:
         """For recordings processed before v2: fills meta.start_time, duration_s, recording_started_ms and video_shift_s from Attendee once, then marks times_backfilled so the next start does not ask again. Values Attendee cannot give are stored as None. Any Attendee error except a 404 on the recording raises and stores nothing."""
@@ -392,6 +414,11 @@ class RecordingPipeline:
     def _youtube(self, bot_id: str) -> None:
         st = self.jobs.state(bot_id)
         title, date, month, doc_title = self._names(st)
+        removed = st.get("youtube_removed") or {}
+        if removed and st.get("video_id") and removed.get("video_id", st["video_id"]) == st["video_id"]:
+            # YouTube took the old copy down (youtube_check.py): upload afresh, keeping the dead id for the record.
+            self.jobs.save_state(bot_id, removed_video_ids=[*(st.get("removed_video_ids") or []), st["video_id"]])
+            st = self.jobs.drop_state(bot_id, "video_id", "video_confirmed", "video_playlisted", "video_described")
         if "video_id" not in st:
             doc = st.get("doc")
             description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
@@ -405,13 +432,15 @@ class RecordingPipeline:
         self._describe_video(bot_id, st)
         st = self.jobs.state(bot_id)
         if "video_confirmed" not in st:
-            self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+            st = self.jobs.save_state(bot_id, video_confirmed=self._confirm_video(st["video_id"]))
+        if st.get("youtube_removed"):
+            self.jobs.save_state(bot_id, youtube_removed=None)
 
     def _doc(self, bot_id: str) -> None:
         st = self.jobs.state(bot_id)
         title, date, month, doc_title = self._names(st)
         people = st["event"]["people"]
-        youtube_url = f"https://youtu.be/{st['video_id']}" if st.get("video_id") else ""
+        youtube_url = f"https://youtu.be/{st['video_id']}" if st.get("video_id") and not st.get("youtube_removed") else ""
         if "doc" not in st:
             if not self.s.doc_template_id:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
@@ -435,7 +464,7 @@ class RecordingPipeline:
 
     def _describe_video(self, bot_id: str, st: dict[str, Any]) -> None:
         """Puts the Doc link in the YouTube description once both exist, whichever action finished second."""
-        if st.get("video_id") and st.get("doc") and not st.get("video_described"):
+        if st.get("video_id") and st.get("doc") and not st.get("video_described") and not st.get("youtube_removed"):
             _, date, _, doc_title = self._names(st)
             self.google.set_video_description(st["video_id"], video_description(doc_title, st["doc"]["id"], date))
             self.jobs.save_state(bot_id, video_described=True)

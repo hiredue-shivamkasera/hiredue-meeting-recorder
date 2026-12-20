@@ -470,3 +470,16 @@ def test_backfill_run_touches_only_done_recordings_that_need_it_and_waits_betwee
     assert backfill_all_times(jobs, p, sleep=sleeps.append, pause_s=1.0) == 1
     assert sorted(seen) == ["bot_a", "bot_b"] and sleeps == [1.0, 1.0]
     assert "times_backfilled" not in jobs.state("bot_a")  # a failed bot is left for the next start, not marked done
+
+
+def test_the_run_marks_an_empty_mp4_when_it_first_stores_the_blob_name(tmp_path):
+    class Blobs:
+        configured = True
+
+        def size(self, name):
+            return 0
+
+    p, att, g, jobs = make(tmp_path)
+    p.blobs = Blobs()
+    st = p.run("bot_1")
+    assert st["video_missing"] and st["video_checked_at"]
