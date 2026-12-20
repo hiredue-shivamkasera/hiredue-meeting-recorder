@@ -399,6 +399,7 @@ def _health(request: Request) -> dict[str, Any]:
         "disk": lambda: status_mod.check_disk(s.work_dir if os.path.exists(s.work_dir) else "/"),
         "recent_jobs": lambda: status_mod.check_recent_jobs(worker.jobs.recent(5)),
         "recording_now": recording_now,
+        "gmail_invites": lambda: status_mod.check_gmail_watch(getattr(worker, "gmail_invites", None)),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
 

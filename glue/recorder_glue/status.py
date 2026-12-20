@@ -111,6 +111,16 @@ def check_recent_jobs(jobs: list[dict[str, Any]]) -> dict[str, Any]:
     return (fail if failed else ok)(f"{failed} failed among the last {len(rows)}", rows=rows)
 
 
+def check_gmail_watch(watcher: Any) -> dict[str, Any]:
+    """The Meet "Add people" email watcher: off, waiting for its first read, reading, or paused because the token lacks gmail.readonly."""
+    if watcher is None:
+        return ok("switched off (GMAIL_INVITE_WATCH=false)")
+    if getattr(watcher, "scope_error", None):
+        return fail(f"paused: {watcher.scope_error}; invites sent from Meet's Add people are not acted on")
+    last = getattr(watcher, "last_read_at", None)
+    return ok(f"reading recorder@'s inbox every minute, last read {last.astimezone(IST).strftime('%H:%M IST')}" if last else "on, first read within a minute of start-up")
+
+
 def run_checks(deps: dict[str, CheckFn], timeout: float = 25.0) -> dict[str, dict[str, Any]]:
     """Runs every check in parallel; a check that raises or hangs becomes a failure with the reason."""
     out: dict[str, dict[str, Any]] = {}
@@ -136,6 +146,7 @@ LABELS = {
     "disk": "VM disk",
     "recent_jobs": "Recent recordings",
     "recording_now": "Recording right now",
+    "gmail_invites": "Meet email invites (Add people)",
 }
 
 
@@ -152,6 +163,7 @@ RECOVERY = {
     "upcoming": "Open the invite: add recorder@hiredue.com, make sure it has a Google Meet link, and switch recording on in the Meetings page.",
     "recent_jobs": "Open Meetings, find the failed row and press Retry; it reruns from the failed step.",
     "recording_now": "Informational.",
+    "gmail_invites": "Re-run scripts/google_oauth_bootstrap.py and sign in as recorder@ (it asks for gmail.readonly), then `scripts/render-env.sh` and redeploy the glue.",
 }
 
 

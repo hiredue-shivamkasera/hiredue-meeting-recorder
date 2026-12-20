@@ -4,10 +4,12 @@ Google does not document the format of Meet's invite email, so the parser trusts
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import html
 import logging
 import re
+import sys
 import threading
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -33,8 +35,28 @@ QUERY = "from:(" + " OR ".join(sorted(MEET_SENDERS)) + ') "meet.google.com" newe
 # A meeting counts as happening now from this long before its start to this long after its end: people join early and overrun.
 NOW_SLACK = timedelta(minutes=10)
 
+# How long to leave the inbox alone after Google says the token lacks gmail.readonly: nothing changes until someone mints a new token, so asking every minute only fills the log.
+SCOPE_BACKOFF = timedelta(hours=1)
+
 # An invite older than this is about a call that has most likely ended, and on the day the watcher is first switched on it keeps it from sending bots into last night's meetings.
 FRESH_FOR = timedelta(minutes=15)
+
+
+def missing_gmail_scope(error: BaseException) -> bool:
+    """True when Google refused a Gmail call because the account token was minted without gmail.readonly: a 403 saying insufficientPermissions or ACCESS_TOKEN_SCOPE_INSUFFICIENT."""
+    status = getattr(getattr(error, "resp", None), "status", None) or getattr(error, "status_code", None)
+    content = getattr(error, "content", b"") or b""
+    text = str(error) + (content.decode("utf-8", "replace") if isinstance(content, bytes) else str(content))
+    return str(status) == "403" and any(k in text for k in ("insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "insufficient authentication scopes"))
+
+
+def skip_reason(invite: "Invite", now: datetime, email_domain: str) -> str | None:
+    """Why a parsed invite must not get a bot, before Attendee or the dashboard switches are asked; None when it may."""
+    if now - invite.received_at > FRESH_FOR:
+        return f"invite from {invite.inviter} is {now - invite.received_at} old"
+    if not invite.inviter.endswith("@" + email_domain.lower()):
+        return f"{invite.inviter} is not a {email_domain} address"
+    return None
 
 
 class NotAnInvite(Exception):
@@ -141,14 +163,33 @@ class GmailInviteWatcher:
         self._domain = email_domain.lower()
         self._bot_name = bot_name
         self._model = transcription_model
+        # Set while the account token lacks gmail.readonly; the Health page shows it. None when the last read worked.
+        self.scope_error: str | None = None
+        self.last_read_at: datetime | None = None
+        self._retry_at: datetime | None = None
 
     def poll(self, now: datetime | None = None) -> int:
-        """Returns how many bots it sent."""
+        """Returns how many bots it sent. A token without gmail.readonly is logged once, shown on the Health page, and retried hourly instead of raising every minute."""
         now = now or datetime.now(timezone.utc)
+        if self._retry_at and now < self._retry_at:
+            return 0
         google = self._google()
+        try:
+            ids = google.gmail_message_ids(QUERY)
+        except Exception as e:
+            if not missing_gmail_scope(e):
+                raise
+            if self.scope_error is None:
+                log.warning("gmail invite watch paused: recorder@'s token lacks gmail.readonly (%s). Re-run scripts/google_oauth_bootstrap.py signed in as recorder@; retrying hourly.", str(e)[:200])
+            self.scope_error = "the account token lacks gmail.readonly"
+            self._retry_at = now + SCOPE_BACKOFF
+            return 0
+        if self.scope_error:
+            log.info("gmail invite watch can read the inbox again")
+        self.scope_error, self._retry_at, self.last_read_at = None, None, now
         sent = 0
         off: set[str] | None = None
-        for mid in google.gmail_message_ids(QUERY):
+        for mid in ids:
             key = f"gmail:{mid}"
             if self._jobs.seen_before(key):
                 continue
@@ -160,11 +201,9 @@ class GmailInviteWatcher:
             except Exception:
                 self._jobs.forget_seen(key)
                 raise
-            if now - invite.received_at > FRESH_FOR:
-                log.info("gmail %s skipped: invite from %s is %s old", mid, invite.inviter, now - invite.received_at)
-                continue
-            if not invite.inviter.endswith("@" + self._domain):
-                log.info("gmail %s skipped: %s is not a %s address", mid, invite.inviter, self._domain)
+            reason = skip_reason(invite, now, self._domain)
+            if reason:
+                log.info("gmail %s skipped: %s", mid, reason)
                 continue
             if off is None:
                 off = self._switched_off(now)
@@ -187,3 +226,53 @@ class GmailInviteWatcher:
             log.info("bot %s sent to %s, invited by email by %s", bot["id"], invite.meeting_url, invite.inviter)
             sent += 1
         return sent
+
+
+def dry_run(google: Any, days: int, email_domain: str, now: datetime | None = None) -> list[dict[str, Any]]:
+    """What the watcher would make of every Meet email in the last `days` days, without sending a bot or marking anything read. Each row: message_id, received_at, inviter, meeting_url, verdict. An invite that is only too old to act on today says what would have happened when it arrived."""
+    now = now or datetime.now(timezone.utc)
+    query = QUERY.replace("newer_than:1d", f"newer_than:{int(days)}d")
+    rows = []
+    for mid in google.gmail_message_ids(query, max_results=500):
+        try:
+            invite = parse_invite(google.gmail_message(mid))
+        except NotAnInvite as e:
+            rows.append({"message_id": mid, "received_at": None, "inviter": "", "meeting_url": "", "verdict": f"ignore: {e}"})
+            continue
+        stale = now - invite.received_at > FRESH_FOR
+        reason = skip_reason(invite, invite.received_at if stale else now, email_domain)
+        verdict = f"skip: {reason}" if reason else f"send a bot to {invite.meeting_url} (unless one is already in that call or the meeting is switched off)"
+        if stale and not reason:
+            verdict = "too old to act on now; on arrival it would " + verdict
+        rows.append({"message_id": mid, "received_at": invite.received_at.isoformat(), "inviter": invite.inviter, "meeting_url": invite.meeting_url, "verdict": verdict})
+    return rows
+
+
+def main(argv: list[str] | None = None) -> int:
+    """python -m recorder_glue.gmail_invites --dry-run --days 30: lists the Meet invite emails in recorder@'s inbox and what the watcher would do with each. Reads the same environment as the glue; creates no bots and writes nothing."""
+    parser = argparse.ArgumentParser(prog="python -m recorder_glue.gmail_invites", description=main.__doc__)
+    parser.add_argument("--dry-run", action="store_true", help="required: list what would happen, change nothing")
+    parser.add_argument("--days", type=int, default=30, help="how far back to look (default 30)")
+    args = parser.parse_args(argv)
+    if not args.dry_run:
+        parser.error("only --dry-run is supported; the live watcher runs inside the glue")
+    from .config import Settings
+    from .google_clients import GoogleClients
+
+    s = Settings.from_env()
+    google = GoogleClients(s.google_client_id, s.google_client_secret, s.google_refresh_token, s.google_youtube_refresh_token)
+    try:
+        rows = dry_run(google, args.days, s.email_domain)
+    except Exception as e:  # noqa: BLE001
+        if missing_gmail_scope(e):
+            print("recorder@'s token lacks gmail.readonly. Re-run scripts/google_oauth_bootstrap.py and sign in as recorder@.", file=sys.stderr)
+            return 2
+        raise
+    print(f"{len(rows)} Meet email(s) in the last {args.days} days (GMAIL_INVITE_WATCH={'on' if s.gmail_invite_watch else 'off'})")
+    for r in rows:
+        print(f"{r['received_at'] or '-'}  {r['message_id']}  {r['inviter'] or '-'}  {r['verdict']}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -298,9 +298,9 @@ class GoogleClients:
             log.warning("could not share %s with %s: %s", file_id, domain, e)
 
     # Gmail
-    def gmail_message_ids(self, query: str) -> list[str]:
+    def gmail_message_ids(self, query: str, max_results: int = 50) -> list[str]:
         """Ids of recorder@'s messages matching a Gmail search, newest first; first page only, which is plenty for a minute's mail. Needs gmail.readonly on the account token."""
-        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=50).execute()
+        body = self._svc("gmail", "v1").users().messages().list(userId="me", q=query, maxResults=max_results).execute()
         return [m["id"] for m in body.get("messages", [])]
 
     def gmail_message(self, message_id: str) -> dict[str, Any]:
