@@ -21,6 +21,8 @@ sed -e "s|^ATTENDEE_API_KEY=.*|ATTENDEE_API_KEY=$(g attendee_api_key)|" \
     -e "s|^DRIVE_ROOT_FOLDER_ID=.*|DRIVE_ROOT_FOLDER_ID=$(g drive_root_folder_id)|" \
     -e "s|^LITELLM_API_KEY=.*|LITELLM_API_KEY=$(g litellm_key)|" \
     -e "s|^DOC_TEMPLATE_ID=.*|DOC_TEMPLATE_ID=$(g doc_template_id)|" \
+    -e "s|^AZURE_STORAGE_ACCOUNT_NAME=.*|AZURE_STORAGE_ACCOUNT_NAME=$(g azure_storage_account_name)|" \
+    -e "s|^AZURE_STORAGE_ACCOUNT_KEY=.*|AZURE_STORAGE_ACCOUNT_KEY=$(g azure_storage_account_key)|" \
     "$OUT/.env.glue.example" > "$OUT/.env.glue"
 sed -e "s|^COGNITO_PASSWORD=.*|COGNITO_PASSWORD=$(jq -r '.cognito.backend_telemetry_password // empty' "$S")|" "$OUT/.env.telemetry.example" > "$OUT/.env.telemetry"
 g postgres_password > "$OUT/.pg_password"
