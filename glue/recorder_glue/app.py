@@ -51,6 +51,8 @@ class _JsonFormatter(logging.Formatter):
 _handler = logging.StreamHandler()
 _handler.setFormatter(_JsonFormatter())
 logging.basicConfig(level=logging.INFO, handlers=[_handler])
+logging.getLogger("azure.core.pipeline.policies.http_logging_policy").setLevel(logging.WARNING)  # the Blob SDK logs every request and its headers at INFO, which buried the glue's own lines once thumbnails started
+logging.getLogger("httpx").setLevel(logging.WARNING)  # same for every Attendee and Google API call
 log = logging.getLogger("recorder_glue")
 
 
