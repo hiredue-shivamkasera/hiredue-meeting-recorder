@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon, badge %}
+{% block title %}{{ r.meta.title }}{% endblock %}
+{% block width %}max-w-[1400px]{% endblock %}
+{% set playable = r.has_video_file and not r.skipped %}
+{% set here = "/r/" ~ r.bot_id %}
+{% set yt, doc, drive = r.actions.youtube, r.actions.doc, r.actions.drive_share %}
+{% macro initials(name) -%}{{ (name.split(' ')[0][:1] ~ (name.split(' ')[1][:1] if ' ' in name else name[1:2]))|upper }}{%- endmacro %}
+{% macro action(name, entry, link, todo_label, todo_icon, open_label, open_icon, running_label) -%}
+{%- if link %}<a class="btn btn-outline btn-sm" href="{{ link }}" target="_blank" rel="noopener">{{ icon(open_icon, 'h-3.5 w-3.5') }}{{ open_label }}</a>
+{%- elif entry.status == 'queued' %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('clock', 'h-3.5 w-3.5') }}Queued</button>
+{%- elif entry.status in ('running', 'done') %}<button class="btn btn-outline btn-sm" type="button" disabled aria-live="polite">{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}{{ running_label }}</button>
+{%- elif r.access.can_manage %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/{{ name }}" data-action-form class="inline-flex"><button class="btn {{ 'btn-destructive-outline' if entry.status == 'failed' else 'btn-outline' }} btn-sm" type="submit">{{ icon('retry' if entry.status == 'failed' else todo_icon, 'h-3.5 w-3.5') }}{{ 'Try again: ' ~ todo_label[0]|lower ~ todo_label[1:] if entry.status == 'failed' else todo_label }}</button></form>
+{%- endif -%}
+{%- endmacro %}
+
+{% block body %}
+<nav class="mb-4 flex min-w-0 items-center gap-1 text-sm text-muted-foreground" aria-label="Breadcrumb">
+  <a class="hover:text-foreground" href="{{ base }}/recordings">Recordings</a>
+  {% for f in trail %}{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<a class="truncate hover:text-foreground" href="{{ base }}/recordings?folder={{ f.id }}">{{ f.name }}</a>{% endfor %}
+  {{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<span class="truncate text-foreground" aria-current="page">{{ r.meta.title }}</span>
+</nav>
+
+<div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+  <div class="min-w-0">
+    <div class="player">
+      {% if playable %}
+      <video id="player" controls preload="metadata" playsinline src="{{ base }}{{ r.links.stream }}" data-player></video>
+      <div class="player-empty hidden" data-player-error>{{ icon('video-off', 'h-8 w-8') }}<p class="font-medium text-zinc-100">The video would not load</p><p class="max-w-sm text-sm text-zinc-400">The file may still be moving into storage, or the link expired. Reload the page; if it keeps happening, check Health.</p></div>
+      {% else %}
+      <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% else %}<p class="font-medium text-zinc-100">No video file for this recording</p><p class="max-w-sm text-sm text-zinc-400">Attendee has no MP4 for this call. The notes and transcript below still work.</p>{% endif %}</div>
+      {% endif %}
+    </div>
+
+    <div class="mt-4 flex flex-col gap-3">
+      <h1 class="text-xl font-semibold tracking-tight sm:text-2xl">{{ r.meta.title }}</h1>
+      <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
+        <span class="inline-flex items-center gap-1.5">{{ icon('calendar', 'h-4 w-4') }}{{ r.meta.date_label }}{% if start_label %}, {{ start_label }} IST{% endif %}</span>
+        {% if duration %}<span class="inline-flex items-center gap-1.5">{{ icon('clock', 'h-4 w-4') }}{{ duration }}</span>{% endif %}
+        {% if r.series_id %}<span class="tag">{{ icon('repeat', 'h-3 w-3') }}Repeating meeting{% if r.series %} · {{ r.series|length + 1 }} recorded{% endif %}</span>{% endif %}
+        {% if r.status == 'failed' %}{{ badge('Processing failed', 'destructive') }}{% elif r.status not in ('done', '') and not r.skipped %}{{ badge('Still processing', 'info') }}{% endif %}
+      </div>
+      {% if r.attended %}<div class="flex flex-wrap items-center gap-2" aria-label="Attended">
+        <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-zinc-50" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
+        <span class="text-sm text-muted-foreground">{{ r.attended[:3]|join(', ') }}{% if r.attended|length > 3 %} and {{ r.attended|length - 3 }} more{% endif %} attended</span>
+      </div>{% endif %}
+    </div>
+
+    <div id="actions" class="mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}">
+      <div class="flex flex-wrap items-center gap-2">
+        {% if playable %}<a class="btn btn-primary btn-sm" href="{{ base }}{{ r.links.download }}">{{ icon('download', 'h-3.5 w-3.5') }}Download</a>{% endif %}
+        {% if not r.skipped %}
+        {{ action('youtube', yt, r.links.youtube, 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube') }}
+        {{ action('drive_share', drive, '', 'Share outside HireDue', 'share', '', '', 'Uploading to Drive') if not r.links.drive }}
+        {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc') }}
+        {% if r.notes_md %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
+        {% endif %}
+        <span class="mx-1 hidden h-5 w-px bg-border sm:block" aria-hidden="true"></span>
+        <details class="menu menu-left">
+          <summary class="btn btn-outline btn-sm">{{ icon('folder-input', 'h-3.5 w-3.5') }}{{ r.folder.name if r.folder else 'Move to folder' }}</summary>
+          <form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/folder" class="menu-panel w-72 space-y-2 p-3">
+            <input type="hidden" name="back" value="{{ here }}">
+            <label class="label" for="move-folder">Folder</label>
+            <select class="select" name="folder_id" id="move-folder"><option value="">Unfiled</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if r.folder and r.folder.id == o.id else '' }}>{{ o.path }}</option>{% endfor %}</select>
+            <div class="flex items-center justify-between gap-2 pt-1"><a class="text-xs text-muted-foreground underline-offset-4 hover:text-foreground hover:underline" href="{{ base }}/recordings#new-folder">New folder</a><button class="btn btn-primary btn-sm" type="submit">Move</button></div>
+          </form>
+        </details>
+        <a class="btn btn-outline btn-sm" href="#access" data-dialog>{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="text-muted-foreground">{{ r.access.viewers|length }}</span></a>
+      </div>
+      {% if r.links.drive %}<div class="mt-3 flex flex-col gap-2 border-t pt-3 sm:flex-row sm:items-center">
+        <span class="flex shrink-0 items-center gap-2 text-sm font-medium">{{ icon('share', 'h-4 w-4 text-muted-foreground') }}Share link</span>
+        <div class="flex min-w-0 flex-1 gap-2"><input class="input h-8 min-w-0 text-xs" readonly value="{{ r.links.drive }}" aria-label="Drive link anyone can open" onclick="this.select()"><button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy</span></button><a class="btn btn-ghost btn-sm btn-icon" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open in Drive" aria-label="Open in Drive">{{ icon('external', 'h-3.5 w-3.5') }}</a></div>
+        <span class="text-xs text-muted-foreground sm:max-w-[12rem]">Anyone with this link can watch, inside or outside HireDue.</span>
+      </div>{% endif %}
+      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Drive share link'), ('doc', 'Google Doc')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-red-50 px-3 py-2 text-xs text-red-700">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}</span></p>{% endif %}{% endfor %}
+      {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
+      {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
+      {% if r.emailed %}<p class="mt-3 text-xs text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}
+    </div>
+
+    <section class="card mt-6" aria-label="Notes and transcript">
+      <div class="flex items-center justify-between gap-3 border-b px-4 sm:px-6" role="tablist" aria-label="Notes and transcript" data-tabs>
+        <div class="flex gap-6">
+          <button class="tab" role="tab" id="tab-notes" aria-controls="panel-notes" aria-selected="true" type="button">Notes</button>
+          <button class="tab" role="tab" id="tab-transcript" aria-controls="panel-transcript" aria-selected="false" type="button">Transcript{% if transcript %}<span class="ml-1.5 text-xs font-normal text-muted-foreground">{{ transcript|length }} lines</span>{% endif %}</button>
+        </div>
+      </div>
+      <div id="panel-notes" role="tabpanel" aria-labelledby="tab-notes" class="p-4 sm:p-6">
+        {% if r.notes_md %}<div class="mb-4 flex justify-end"><button class="btn btn-outline btn-sm" type="button" data-copy-from="notes-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy notes</span></button></div>
+        <article class="prose-notes">{{ notes }}</article>
+        <script type="application/json" id="notes-src">{{ r.notes_md|tojson }}</script>
+        {% elif r.skipped %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="text-sm text-muted-foreground">Nobody joined, so there was nothing to write down.</p></div>
+        {% elif r.status == 'failed' %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="max-w-md text-sm text-muted-foreground">Processing stopped before the notes were written: {{ r.error or 'no reason recorded' }}.</p><form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/retry" class="mt-4"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-destructive-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Retry from the failed step</button></form></div>
+        {% else %}<div class="empty py-8"><p class="font-medium">Notes are on the way</p><p class="text-sm text-muted-foreground">They are written a few minutes after the transcript is ready. Reload in a minute.</p></div>{% endif %}
+      </div>
+      <div id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="p-4 sm:p-6" data-transcript>
+        {% if transcript %}<div class="mb-4 flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-muted-foreground">{% if playable %}Click a time to jump the video there.{% else %}Times are from the start of the recording.{% endif %}</p><button class="btn btn-outline btn-sm" type="button" data-copy-from="transcript-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy transcript</span></button></div>
+        <ol class="transcript" data-transcript-list>
+          {% for line in transcript %}<li class="tline{{ ' turn' if line.first else '' }}" {% if line.t is not none %}data-t="{{ line.t }}"{% endif %}>
+            {% if line.t is not none %}<button type="button" class="tstamp" data-seek="{{ line.t }}" {% if not playable %}disabled{% endif %} aria-label="Play from {{ line.stamp }}">{{ line.stamp }}</button>{% else %}<span class="tstamp"></span>{% endif %}
+            <div class="min-w-0">{% if line.first %}<div class="tspeaker">{{ line.speaker }}</div>{% endif %}<p>{{ line.text }}</p></div>
+          </li>{% endfor %}
+        </ol>
+        <script type="application/json" id="transcript-src">{{ r.transcript_lines|join('\n')|tojson }}</script>
+        {% else %}<div class="empty py-8"><p class="font-medium">No transcript</p><p class="text-sm text-muted-foreground">{% if r.skipped %}Nobody spoke in this call.{% else %}The transcript appears here a few minutes after the call ends.{% endif %}</p></div>{% endif %}
+      </div>
+    </section>
+  </div>
+
+  <aside class="min-w-0" aria-labelledby="up-next-title">
+    <h2 id="up-next-title" class="mb-3 text-sm font-semibold">Up next</h2>
+    {% if up_next %}
+    <div class="flex flex-col gap-1">
+      {% for n in up_next %}{% if loop.first or n.reason != loop.previtem.reason %}<p class="{{ '' if loop.first else 'mt-3' }} px-2 pb-1 text-xs font-medium text-muted-foreground">{{ {'series': 'Earlier in this series', 'folder': 'In ' ~ (r.folder.name if r.folder else 'this folder'), 'recent': 'Recent'}[n.reason] }}</p>{% endif %}
+      <a class="next-card" href="{{ base }}/r/{{ n.bot_id }}">
+        <span class="next-thumb">{{ icon('play', 'h-4 w-4') }}{% if n.clock %}<span class="next-clock">{{ n.clock }}</span>{% endif %}</span>
+        <span class="min-w-0"><span class="line-clamp-2 text-sm font-medium leading-snug">{{ n.title }}</span><span class="mt-1 block text-xs text-muted-foreground">{{ n.date_label }}{% if n.duration %} · {{ n.duration }}{% endif %}</span><span class="block truncate text-xs text-muted-foreground">{{ n.attended or n.people }}</span></span>
+      </a>{% endfor %}
+    </div>
+    {% else %}<div class="rounded-lg border border-dashed p-6 text-center text-sm text-muted-foreground">Nothing else to watch yet. Other recordings you can open show up here.</div>{% endif %}
+  </aside>
+</div>
+
+<dialog id="access" class="dialog sheet" aria-labelledby="access-title">
+  <div class="flex h-full flex-col">
+    <div class="flex items-start justify-between gap-4 border-b p-6"><div><h2 id="access-title" class="text-lg font-semibold">Who can watch</h2><p class="mt-1 text-sm text-muted-foreground">Founders and HireDue people on the invite always can. Add anyone else at HireDue who needs it.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    {% if r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access" class="space-y-2 border-b p-6" data-access-add>
+      <input type="hidden" name="back" value="{{ here }}#access">
+      <label class="label" for="access-email">Add by email</label>
+      <div class="flex gap-2"><input class="input" type="email" id="access-email" name="email" required placeholder="name@hiredue.com" autocomplete="off"><button class="btn btn-primary" type="submit">Add</button></div>
+      <p class="text-xs text-muted-foreground">They can watch, download and read the notes. Only @hiredue.com addresses can sign in.</p>
+    </form>{% endif %}
+    <ul class="flex-1 divide-y overflow-y-auto">
+      {% for v in r.access.viewers %}<li class="flex items-center gap-3 px-6 py-3">
+        <span class="avatar">{{ v.email[:2]|upper }}</span>
+        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">{{ v.email }}{% if v.email == user %} <span class="font-normal text-muted-foreground">(you)</span>{% endif %}</div><div class="text-xs text-muted-foreground">{% if v.source == 'founder' %}Founder{% elif v.source == 'invite' %}From the invite{% else %}Added{% if v.added_by %} by {{ v.added_by.split('@')[0] }}{% endif %}{% endif %}</div></div>
+        {% if v.removable and r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access/remove"><input type="hidden" name="email" value="{{ v.email }}"><input type="hidden" name="back" value="{{ here }}#access"><button class="btn btn-ghost btn-sm" type="submit" aria-label="Remove {{ v.email }}">Remove</button></form>
+        {% elif not v.removable %}<span class="text-xs text-muted-foreground" title="Comes from the invite or the founders list">{{ icon('lock', 'h-3.5 w-3.5') }}</span>{% endif %}
+      </li>{% endfor %}
+    </ul>
+    {% if not r.access.can_manage %}<p class="border-t p-6 text-xs text-muted-foreground">Only founders and the people on the invite can change who has access.</p>{% endif %}
+  </div>
+</dialog>
+{% endblock %}

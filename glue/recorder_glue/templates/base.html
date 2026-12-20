@@ -1,3 +1,5 @@
+{% from "_icons.html" import icon %}
+{% set nav_items = [("dashboard", "/", "Dashboard", "dashboard"), ("recordings", "/recordings", "Recordings", "library"), ("calendar", "/calendar", "Calendar", "calendar"), ("meetings", "/meetings", "Meetings", "calendar-clock"), ("status", "/status", "Health", "activity")] %}
 <!doctype html>
 <html lang="en" class="h-full">
 <head>
@@ -9,6 +11,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ static_base }}/app.css?v={{ static_v }}">
+<script src="{{ static_base }}/app.js?v={{ static_v }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 <body class="min-h-full">
@@ -20,25 +23,25 @@
       <button type="button" class="collapse-btn ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-accent-foreground" title="Collapse sidebar" aria-label="Collapse sidebar" onclick="var r=document.documentElement,c=r.getAttribute('data-sidebar')==='collapsed';if(c)r.removeAttribute('data-sidebar');else r.setAttribute('data-sidebar','collapsed');try{localStorage.setItem('sidebar',c?'open':'collapsed')}catch(e){}"><svg class="chev h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m11 17-5-5 5-5"/><path d="m18 17-5-5 5-5"/></svg></button>
     </div>
     <nav class="flex flex-1 flex-col gap-1 p-2" aria-label="Main">
-      <a href="{{ base }}/" class="side-link {{ 'active' if page == 'dashboard' else '' }}" title="Dashboard"><svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg><span class="side-label">Dashboard</span></a>
-      <a href="{{ base }}/meetings" class="side-link {{ 'active' if page == 'meetings' else '' }}" title="Meetings"><svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/></svg><span class="side-label">Meetings</span></a>
-      <a href="{{ base }}/status" class="side-link {{ 'active' if page == 'status' else '' }}" title="Health"><span class="relative flex shrink-0"><svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"/></svg>{% if health %}<span class="health-dot-mini dot absolute -right-1 -top-1 hidden h-1.5 w-1.5 {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}"></span>{% endif %}</span><span class="side-label">Health</span>{% if health %}<span class="side-label ml-auto dot {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}" title="{{ health.verdict }}"></span>{% endif %}</a>
+      {% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="side-link {{ 'active' if page == key else '' }}" title="{{ label }}"{% if page == key %} aria-current="page"{% endif %}>{% if key == 'status' %}<span class="relative flex shrink-0">{{ icon(ic, 'h-4 w-4') }}{% if health %}<span class="health-dot-mini dot absolute -right-1 -top-1 hidden h-1.5 w-1.5 {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}"></span>{% endif %}</span><span class="side-label">{{ label }}</span>{% if health %}<span class="side-label ml-auto dot {{ 'bg-emerald-500' if health.ready else 'bg-red-500' }}" title="{{ health.verdict }}"></span>{% endif %}{% else %}{{ icon(ic, 'h-4 w-4 shrink-0') }}<span class="side-label">{{ label }}</span>{% endif %}</a>
+      {% endfor %}
     </nav>
     <div class="shrink-0 border-t p-2"><div class="flex items-center gap-3 rounded-md px-2 py-1.5" title="{{ user }}"><span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase">{{ user[:2] }}</span><div class="side-label min-w-0"><div class="truncate text-sm font-medium">{{ user.split('@')[0] }}</div><div class="truncate text-xs text-muted-foreground">{{ user }}</div></div></div></div>
   </aside>
   <div class="content flex min-w-0 flex-1 flex-col">
-    <header class="sticky top-0 z-10 flex h-14 items-center gap-4 border-b bg-background px-4 md:hidden">
-      <a href="{{ base }}/" class="flex items-center gap-2 font-semibold"><span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-white"></span></span></a>
-      <nav class="flex items-center gap-4" aria-label="Main"><a class="nav-link {{ 'active' if page == 'dashboard' else '' }}" href="{{ base }}/">Dashboard</a><a class="nav-link {{ 'active' if page == 'meetings' else '' }}" href="{{ base }}/meetings">Meetings</a><a class="nav-link {{ 'active' if page == 'status' else '' }}" href="{{ base }}/status">Health</a></nav>
+    <header class="sticky top-0 z-10 flex h-14 items-center gap-3 border-b bg-background px-4 md:hidden">
+      <a href="{{ base }}/" class="flex items-center gap-2 text-sm font-semibold"><span class="flex h-6 w-6 items-center justify-center rounded-md bg-primary text-primary-foreground"><span class="h-2.5 w-2.5 rounded-full bg-white"></span></span>Meeting recorder</a>
       <span class="ml-auto flex h-8 w-8 items-center justify-center rounded-full bg-muted text-xs font-medium uppercase" title="{{ user }}">{{ user[:2] }}</span>
     </header>
+    <nav class="tabbar md:hidden" aria-label="Main">{% for key, href, label, ic in nav_items %}<a href="{{ base }}{{ href }}" class="{{ 'active' if page == key else '' }}"{% if page == key %} aria-current="page"{% endif %}>{{ icon(ic, 'h-5 w-5') }}<span>{{ label }}</span></a>{% endfor %}</nav>
     <main class="flex-1 px-4 py-6 sm:px-8 sm:py-8">
-      <div class="mx-auto max-w-6xl">
+      <div class="mx-auto {% block width %}max-w-6xl{% endblock %}">
 {% if flash %}<div class="alert {{ 'alert-bad' if flash_bad else '' }} mb-6" role="status">{% if flash_bad %}<svg class="h-4 w-4 mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M12 8v4"/><path d="M12 16h.01"/></svg>{% else %}<svg class="h-4 w-4 mt-0.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg>{% endif %}<div>{{ flash }}</div></div>{% endif %}
 {% block body %}{% endblock %}
       </div>
     </main>
-    <footer class="border-t px-4 py-4 text-xs text-muted-foreground sm:px-8">A meeting is recorded when recorder@hiredue.com is on the invite, the invite has a Google Meet link, the title does not contain [no-rec], and it is not switched off here. The bot joins at the start time and waits for the first person; Google Meet drops a lone participant after about 12 minutes, so be there within 10.</footer>
+    <footer class="border-t px-4 pb-24 pt-4 md:pb-4 text-xs text-muted-foreground sm:px-8">A meeting is recorded when recorder@hiredue.com is on the invite, the invite has a Google Meet link, the title does not contain [no-rec], and it is not switched off here. The bot joins at the start time and waits for the first person; Google Meet drops a lone participant after about 12 minutes, so be there within 10.</footer>
   </div>
 </div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
 </body></html>

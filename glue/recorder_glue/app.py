@@ -30,7 +30,7 @@ from .jobs import JobStore
 from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
-from . import access, dashboard
+from . import access, dashboard, views
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import FolderError, FolderStore
@@ -235,14 +235,17 @@ app.mount("/assets", StaticFiles(directory=os.path.join(os.path.dirname(__file__
 
 
 def _static_version() -> str:
-    """Short hash of the compiled stylesheet, appended to its URL so browsers fetch a new file after every deploy instead of reusing a cached one."""
+    """Short hash of the compiled stylesheet and the page script, appended to their URLs so browsers fetch new files after every deploy instead of reusing cached ones."""
     import hashlib
 
-    try:
-        with open(os.path.join(os.path.dirname(__file__), "static", "app.css"), "rb") as f:
-            return hashlib.sha1(f.read()).hexdigest()[:10]
-    except OSError:
-        return "0"
+    h = hashlib.sha1()
+    for name in ("app.css", "app.js"):
+        try:
+            with open(os.path.join(os.path.dirname(__file__), "static", name), "rb") as f:
+                h.update(f.read())
+        except OSError:
+            h.update(b"missing " + name.encode())
+    return h.hexdigest()[:10]
 
 
 STATIC_VERSION = _static_version()
@@ -400,6 +403,8 @@ def meetings(request: Request):
     recorded = dashboard.recorded_meetings(worker.jobs.recent(2000), user, s.admin_emails, s.email_domain, worker.jobs.all_viewers())
     rows = dashboard.filter_meetings(dashboard.all_meetings(recorded, upcoming), now=now, **filters)
     people = sorted({n.strip() for r in recorded + upcoming for n in (r.get("attended") or r.get("people") or "").split(",") if n.strip() and n.strip() != "—"})
+    # Fold a repeating meeting's later occurrences into its next one; recorded rows stay one per call because each has its own notes.
+    rows = dashboard.group_series([r for r in rows if r["kind"] == "upcoming"]) + [r for r in rows if r["kind"] == "recorded"]
     return _render(request, "meetings.html", page="meetings", user=user, health=_health(request), rows=rows, filters=filters, people=people, total=len(recorded) + len(upcoming), statuses=dashboard.STATUS_FILTERS, ranges=list(dashboard.RANGE_FILTERS), clock=now.astimezone(dashboard.IST).strftime("%H:%M IST"))
 
 
@@ -417,6 +422,7 @@ def home(request: Request):
         request, "dashboard.html", page="dashboard", user=user, health=health,
         now_list=dashboard.happening_now(worker.attendee.active_bots()),
         upcoming=upcoming,
+        groups=dashboard.group_series(upcoming),
         next_up=next((m for m in upcoming if m["start_sort"] > now.astimezone(dashboard.IST).isoformat()), None),  # always the next scheduled one; a call in progress shows on the board's NOW row
         last=dashboard.last_recording(jobs, user, s.admin_emails, now, s.email_domain, worker.jobs.all_viewers()),
         today=now.astimezone(dashboard.IST).strftime("%Y-%m-%d"),
@@ -424,12 +430,25 @@ def home(request: Request):
     )
 
 
-def _back(request: Request, ok: str = "", err: str = "") -> RedirectResponse:
+def _back(request: Request, ok: str = "", err: str = "", path: str = "/") -> RedirectResponse:
+    """303 to a page on this site with the message in ?ok= or ?err=; a #fragment in path is kept after the query so a dialog can reopen."""
     s: Settings = request.app.state.settings
     from urllib.parse import urlencode
 
+    path, _, fragment = path.partition("#")
     q = urlencode({"ok": ok} if ok else {"err": err})
-    return RedirectResponse(f"{s.public_base_url}/?{q}", status_code=303)
+    return RedirectResponse(f"{s.public_base_url}{path}{'&' if '?' in path else '?'}{q}" + (f"#{fragment}" if fragment else ""), status_code=303)
+
+
+def _safe_path(value: Any, default: str) -> str:
+    """A path on this site from a form's 'back' field. Anything else, such as https://evil or //evil, becomes default so the field cannot send people off the site."""
+    v = str(value or "")
+    return v if v.startswith("/") and not v.startswith("//") and "\\" not in v else default
+
+
+def _from_form(request: Request) -> bool:
+    """A browser form post without JavaScript. It wants a redirect with a message; fetch() calls get JSON."""
+    return "text/html" in request.headers.get("accept", "") and "application/json" not in request.headers.get("content-type", "")
 
 
 @app.post("/record-now")
@@ -479,17 +498,18 @@ async def email_notes(bot_id: str, request: Request):
     user = _user(request)
     _viewable(request, user, bot_id)
     form = await request.form()
+    back = _safe_path(form.get("back"), "/")
     st = worker.jobs.state(bot_id)
     manager = _access(request).can_manage(user, bot_id)
     if not st.get("notes_md"):
-        return _back(request, err="That recording has no notes yet.")
+        return _back(request, err="That recording has no notes yet.", path=back)
     people = (st.get("event") or {}).get("people", [])
     extra = [a.strip().lower() for a in str(form.get("to", "")).replace(";", ",").split(",") if "@" in a]
     invited = {p["email"] for p in people}
     outside = [a for a in extra if a not in invited and not a.endswith("@" + s.email_domain)]
     if outside and not manager:
         # People added on the Access panel may watch and pass the notes around HireDue; sending them outside is for founders and the people on the invite.
-        return _back(request, err=f"Only people on the invite can email the notes outside HireDue ({', '.join(outside)}).")
+        return _back(request, err=f"Only people on the invite can email the notes outside HireDue ({', '.join(outside)}).", path=back)
     to = []
     for e in [user, *(p["email"] for p in people), *extra]:
         if e and e not in to:
@@ -509,22 +529,23 @@ async def email_notes(bot_id: str, request: Request):
     try:
         worker.google.send_rich_email(s.email_from, "HireDue Meeting Recorder", to, f"Meeting Notes - {title}", html_body, text_body, {"hiredue-logo": logo})
     except Exception as e:  # noqa: BLE001
-        return _back(request, err=f"Could not send: {e}")
+        return _back(request, err=f"Could not send: {e}", path=back)
     worker.jobs.save_state(bot_id, emailed_text={"to": to, "at": datetime.now(timezone.utc).isoformat(), "by": user})
-    return _back(request, ok=f"Notes emailed to {', '.join(to)}.")
+    return _back(request, ok=f"Notes emailed to {', '.join(to)}.", path=back)
 
 
 @app.post("/recordings/{bot_id}/retry")
-def retry_recording(bot_id: str, request: Request):
+async def retry_recording(bot_id: str, request: Request):
     """The Retry control on a failed arrivals row: rerun the pipeline from the step that failed."""
     worker: Worker = request.app.state.worker
     user = _user(request)
     _viewable(request, user, bot_id)
+    back = _safe_path((await request.form()).get("back"), "/")
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
     log.info("retry of %s requested by %s", bot_id, user)
-    return _back(request, ok="Retrying from the failed step. Reload in a minute.")
+    return _back(request, ok="Retrying from the failed step. Reload in a minute.", path=back)
 
 
 # Recording pages and their data. Caddy sends /api/* to Attendee, so the glue's JSON lives under /data/. Every route answers 404 when the person may not open the recording, whether or not it exists.
@@ -647,42 +668,68 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=_folders(request).folder_of(bot_id), series=series)
 
 
+async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
+    """Runs work(body) for both callers of a /data/ route: fetch() gets its JSON result or an HTTP error; a plain form post gets a redirect back with ok or with the refusal's reason."""
+    body = await _payload(request)
+    if not _from_form(request):
+        return work(body)
+    back = _safe_path(body.get("back"), default_back)
+    try:
+        work(body)
+    except HTTPException as e:
+        if e.status_code != 400:
+            raise
+        return _back(request, err=str(e.detail), path=back)
+    return _back(request, ok=ok, path=back)
+
+
 @app.post("/data/recordings/{bot_id}/access")
 async def add_viewer(bot_id: str, request: Request):
     user = _user(request)
     _manageable(request, user, bot_id)
-    body = await _payload(request)
-    try:
-        _access(request).add(bot_id, str(body.get("email", "")), by=user)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return {"viewers": _access(request).panel(bot_id)}
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            _access(request).add(bot_id, str(body.get("email", "")), by=user)
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"viewers": _access(request).panel(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}#access", "Access updated.", work)
 
 
 @app.delete("/data/recordings/{bot_id}/access")
+@app.post("/data/recordings/{bot_id}/access/remove")  # the same, for an HTML form, which cannot send DELETE
 async def remove_viewer(bot_id: str, request: Request):
     user = _user(request)
     _manageable(request, user, bot_id)
-    email = request.query_params.get("email") or str((await _payload(request)).get("email", ""))
-    try:
-        _access(request).remove(bot_id, email)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return {"viewers": _access(request).panel(bot_id)}
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            _access(request).remove(bot_id, request.query_params.get("email") or str(body.get("email", "")))
+        except ValueError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from e
+        return {"viewers": _access(request).panel(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}#access", "Access removed.", work)
 
 
 @app.post("/data/recordings/{bot_id}/folder")
 async def file_recording(bot_id: str, request: Request):
     """Body {"folder_id": n} files the recording there; {"folder_id": null} or an empty value takes it out of every folder."""
     _viewable(request, _user(request), bot_id)
-    raw = (await _payload(request)).get("folder_id")
-    try:
-        _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
-    except KeyError as e:
-        raise HTTPException(status_code=404, detail="no such folder") from e
-    except (TypeError, ValueError) as e:
-        raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
-    return {"folder": _folders(request).folder_of(bot_id)}
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        raw = body.get("folder_id")
+        try:
+            _folders(request).assign(bot_id, int(raw) if raw not in (None, "") else None)
+        except KeyError as e:
+            raise HTTPException(status_code=404, detail="no such folder") from e
+        except (TypeError, ValueError) as e:
+            raise HTTPException(status_code=400, detail="folder_id must be a number or null") from e
+        return {"folder": _folders(request).folder_of(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}", "Moved.", work)
 
 
 def _folder_call(fn, *args):
@@ -713,28 +760,46 @@ def list_folders(request: Request) -> dict[str, Any]:
 @app.post("/data/folders")
 async def create_folder(request: Request):
     user = _user(request)
-    body = await _payload(request)
-    return JSONResponse(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user), status_code=201)
+    made: dict[str, Any] = {}
+
+    def work(body: dict[str, Any]) -> JSONResponse:
+        made.update(_folder_call(_folders(request).create, str(body.get("name", "")), _int_or_none(body.get("parent_id")), user))
+        return JSONResponse(made, status_code=201)
+
+    answer = await _form_or_json(request, "/recordings", "Folder created.", work)
+    # A form post lands in the new folder, so the next thing the person sees is where they will file recordings.
+    if made and _from_form(request) and isinstance(answer, RedirectResponse):
+        return _back(request, ok=f"Created {made['name']}.", path=f"/recordings?folder={made['id']}")
+    return answer
 
 
 @app.patch("/data/folders/{folder_id}")
+@app.post("/data/folders/{folder_id}")  # the same, for an HTML form, which cannot send PATCH
 async def update_folder(folder_id: int, request: Request):
-    """Body may carry name (rename) and/or parent_id (move; null means top level)."""
+    """Body may carry name (rename) and/or parent_id (move; null or empty means top level)."""
     _user(request)
-    body = await _payload(request)
-    fs = _folders(request)
-    if "name" in body:
-        _folder_call(fs.rename, folder_id, str(body["name"]))
-    if "parent_id" in body:
-        _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
-    return _folder_call(fs.get, folder_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        fs = _folders(request)
+        if "name" in body:
+            _folder_call(fs.rename, folder_id, str(body["name"]))
+        if "parent_id" in body:
+            _folder_call(fs.move, folder_id, _int_or_none(body["parent_id"]))
+        return _folder_call(fs.get, folder_id)
+
+    return await _form_or_json(request, f"/recordings?folder={folder_id}", "Folder saved.", work)
 
 
 @app.delete("/data/folders/{folder_id}")
-def delete_folder(folder_id: int, request: Request):
+@app.post("/data/folders/{folder_id}/delete")  # the same, for an HTML form, which cannot send DELETE
+async def delete_folder(folder_id: int, request: Request):
     _user(request)
-    _folder_call(_folders(request).delete, folder_id)
-    return {"deleted": folder_id}
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        _folder_call(_folders(request).delete, folder_id)
+        return {"deleted": folder_id}
+
+    return await _form_or_json(request, "/recordings", "Folder deleted.", work)
 
 
 @app.get("/data/folders/{folder_id}/recordings")
@@ -742,6 +807,118 @@ def folder_recordings(folder_id: int, request: Request) -> list[dict[str, Any]]:
     rows = _visible(request, _user(request))
     inside = set(_folder_call(_folders(request).recordings_in, folder_id, {r["bot_id"] for r in rows}))
     return [r for r in rows if r["bot_id"] in inside]
+
+
+# Pages built on the routes above: the library, the watch page and the calendar.
+
+
+def _clock(now: datetime) -> str:
+    return now.astimezone(dashboard.IST).strftime("%H:%M IST")
+
+
+def _library_row(r: dict[str, Any], filed: dict[str, int], paths: dict[int, str], series_size: dict[str, int]) -> dict[str, Any]:
+    return {**r, "folder_id": filed.get(r["bot_id"]), "folder_path": paths.get(filed.get(r["bot_id"]), ""), "duration": views.duration_label(r.get("duration_s")), "series_size": series_size.get(r["series_id"], 0) if r["series_id"] else 0}
+
+
+@app.get("/recordings")
+def library(request: Request):
+    """Folder tree on the left, the recordings the person can open on the right. ?folder= is a folder id or 'unfiled'; ?q= searches title, people and date."""
+    user = _user(request)
+    qp = request.query_params
+    rows = _visible(request, user)
+    fs = _folders(request)
+    filed = fs.assignments()
+    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
+    paths = {o["id"]: o["path"] for o in options}
+    series_size: dict[str, int] = {}
+    for r in rows:
+        if r["series_id"]:
+            series_size[r["series_id"]] = series_size.get(r["series_id"], 0) + 1
+    selected, current, subfolders = qp.get("folder", ""), None, []
+    if selected == "unfiled":
+        shown = [r for r in rows if r["bot_id"] not in filed]
+    elif selected:
+        current = next((o for o in options if str(o["id"]) == selected), None)
+        if current is None:
+            raise HTTPException(status_code=404, detail="no such folder")
+        shown = [r for r in rows if filed.get(r["bot_id"]) == current["id"]]
+        subfolders = [o for o in options if o["parent_id"] == current["id"]]
+    else:
+        shown = rows
+    q = qp.get("q", "").strip()
+    if q:
+        shown = [r for r in shown if q.lower() in " ".join((r["title"], r["attended"], r["people"], r["date"], r["date_label"])).lower()]
+    return _render(
+        request, "library.html", page="recordings", user=user, health=None,
+        rows=[_library_row(r, filed, paths, series_size) for r in shown], folders=options, current=current, selected=selected, subfolders=subfolders,
+        trail=views.folder_trail(options, current["id"]) if current else [], q=q, total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed),
+        clock=_clock(datetime.now(timezone.utc)),
+    )
+
+
+@app.get("/r/{bot_id}")
+def watch(bot_id: str, request: Request):
+    """The watch page: player, actions, notes and transcript, and what to watch next."""
+    user = _user(request)
+    job = _viewable(request, user, bot_id)
+    acc, fs = _access(request), _folders(request)
+    rows = _visible(request, user)
+    series_id = job["state"].get("series_id") or ""
+    folder = fs.folder_of(bot_id)
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folder=folder, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    options = views.folder_options(fs.tree({r["bot_id"] for r in rows}))
+    nxt = [{**r, "duration": views.duration_label(r.get("duration_s")), "clock": views.clock_label(r.get("duration_s"))} for r in views.up_next(bot_id, series_id, folder["id"] if folder else None, rows, fs.assignments())]
+    return _render(
+        request, "watch.html", page="recordings", user=user, health=None, r=detail,
+        transcript=views.transcript_rows(detail["transcript_lines"]), notes=views.notes_html(detail["notes_md"]), duration=views.duration_label(detail["duration_s"]),
+        start_label=(dashboard._ist(detail["meta"]["start_time"]).strftime("%H:%M") if dashboard._ist(detail["meta"]["start_time"]) else ""),
+        up_next=nxt, folders=options, trail=views.folder_trail(options, folder["id"] if folder else None),
+        busy=any(a.get("status") in ("queued", "running") for a in detail["actions"].values()),
+    )
+
+
+@app.get("/calendar")
+def calendar_page(request: Request):
+    """Week (default) or month of meetings the recorder attended, in IST. ?all=1 adds scheduled and missed meetings; ?d=YYYY-MM-DD picks the week or month."""
+    s: Settings = request.app.state.settings
+    worker: Worker = request.app.state.worker
+    user = _user(request)
+    qp = request.query_params
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(dashboard.IST).date()
+    view = "month" if qp.get("view") == "month" else "week"
+    show_all = qp.get("all") == "1"
+    try:
+        anchor = datetime.strptime(qp.get("d", ""), "%Y-%m-%d").date()
+    except ValueError:
+        anchor = today
+    if view == "week":
+        start = anchor - timedelta(days=anchor.weekday())
+        end, prev, nxt = start + timedelta(days=7), start - timedelta(days=7), start + timedelta(days=7)
+        label = f"{start.day} {start.strftime('%b')} – {(end - timedelta(days=1)).day} {(end - timedelta(days=1)).strftime('%b %Y')}"
+    else:
+        first = anchor.replace(day=1)
+        start = first - timedelta(days=first.weekday())
+        nxt = (first + timedelta(days=32)).replace(day=1)
+        end = nxt + timedelta(days=(7 - nxt.weekday()) % 7)
+        prev = (first - timedelta(days=1)).replace(day=1)
+        label = first.strftime("%B %Y")
+    events = list(worker.attendee.calendar_events(s.attendee_calendar_id)) if show_all else []
+    items = dashboard.calendar_items(worker.jobs.recent(5000), events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=worker.jobs.all_viewers())
+    agenda: list[dict[str, Any]] = []
+    for it in items:
+        day = datetime.fromisoformat(it["start"]).date()
+        if not agenda or agenda[-1]["date"] != day:
+            agenda.append({"date": day, "label": f"{day.strftime('%a')} {day.day} {day.strftime('%b')}", "today": day == today, "blocks": []})
+        agenda[-1]["blocks"].append({**it, "time": datetime.fromisoformat(it["start"]).strftime("%H:%M"), "end_time": datetime.fromisoformat(it["end"]).strftime("%H:%M")})
+    return _render(
+        request, "calendar.html", page="calendar", user=user, health=None, view=view, show_all=show_all, label=label,
+        anchor=anchor.isoformat(), prev=prev.isoformat(), next=nxt.isoformat(), today=today.isoformat(), is_current=start <= today < end,
+        week=views.week_grid(items, start, now.astimezone(dashboard.IST)) if view == "week" else None,
+        month=views.month_grid(items, anchor, today) if view == "month" else None,
+        agenda=agenda, counts={k: sum(1 for i in items if i["kind"] == k) for k in ("recorded", "scheduled", "missed")},
+        clock=_clock(now),
+    )
 
 
 @app.post("/events/{event_key}/record")

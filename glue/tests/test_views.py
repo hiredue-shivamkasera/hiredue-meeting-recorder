@@ -69,4 +69,4 @@ def test_month_grid_covers_whole_weeks_and_counts_overflow():
     weeks = views.month_grid([block(d + timedelta(hours=i), 30) for i in range(5)], date(2026, 12, 1), today=date(2026, 12, 20))
     assert weeks[0][0]["date"] == date(2026, 11, 30) and all(len(w) == 7 for w in weeks) and weeks[-1][-1]["date"] == date(2027, 1, 3)
     cell = next(c for w in weeks for c in w if c["date"] == date(2026, 12, 3))
-    assert len(cell["items"]) == 3 and cell["more"] == 2
+    assert len(cell["blocks"]) == 3 and cell["more"] == 2

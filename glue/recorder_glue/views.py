@@ -163,6 +163,6 @@ def month_grid(items: list[dict[str, Any]], month: date, today: date, per_day: i
         if d.weekday() == 0:
             weeks.append([])
         mine = [{**it, "time": _parse(it["start"]).strftime("%H:%M")} for it in items if _parse(it["start"]).date() == d]
-        weeks[-1].append({"date": d, "iso": d.isoformat(), "day": d.day, "in_month": d.month == month.month, "today": d == today, "items": mine[:per_day], "more": max(0, len(mine) - per_day)})
+        weeks[-1].append({"date": d, "iso": d.isoformat(), "day": d.day, "in_month": d.month == month.month, "today": d == today, "blocks": mine[:per_day], "more": max(0, len(mine) - per_day)})
         d += timedelta(days=1)
     return weeks
