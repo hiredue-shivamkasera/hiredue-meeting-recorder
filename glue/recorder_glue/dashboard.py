@@ -65,6 +65,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "has_video_file": has_video_file(st),
             "can_manage": can_manage_recording(user, st, admins, email_domain),
             "start_time": meta.get("start_time") or "",
+            "created_at": j.get("created_at") or "",
+            "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
         })
     return out
 

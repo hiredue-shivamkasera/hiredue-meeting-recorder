@@ -360,3 +360,35 @@ def test_blob_name_is_cached_as_none_when_attendee_has_no_file(tmp_path):
     att.recording = lambda bot_id: {"url": None}
     p, att, g, jobs = make(tmp_path, att=att)
     assert p.run("bot_1")["blob_name"] is None
+
+
+class EpochAttendee(FakeAttendee):
+    """Attendee as it really answers: epoch times on utterances, the recording's own start in start_timestamp_ms."""
+
+    def __init__(self):
+        super().__init__()
+        self.transcript_calls = 0
+
+    def recording(self, bot_id):
+        self.recording_calls += 1
+        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1792164590856}
+
+    def transcript(self, bot_id):
+        self.transcript_calls += 1
+        return [{"speaker_name": "Shivam", "timestamp_ms": 1792164590856 + 42_000, "duration_ms": 1, "transcription": {"transcript": "chalo shuru karein"}}]
+
+
+def test_new_recording_stores_where_the_transcript_starts_in_the_video(tmp_path):
+    # Without this, clicking 00:00:00 in the transcript plays the silent first 42 seconds instead of the first sentence.
+    p, att, g, jobs = make(tmp_path, att=EpochAttendee())
+    st = p.run("bot_1")
+    assert st["transcript_lines"] == ["[00:00:00] Shivam: chalo shuru karein"] and st["recording_started_ms"] == 1792164590856 and st["video_shift_s"] == 42.0
+    assert att.recording_calls == 1
+
+
+def test_old_recording_gets_its_video_shift_once(tmp_path):
+    p, att, g, jobs = make(tmp_path, att=EpochAttendee())
+    jobs.seed("bot_old", meta={"title": "Old"}, transcript_lines=["[00:00:00] Shivam: hi"])
+    assert p.backfill_video_shift("bot_old")["video_shift_s"] == 42.0
+    p.backfill_video_shift("bot_old")
+    assert att.transcript_calls == 1

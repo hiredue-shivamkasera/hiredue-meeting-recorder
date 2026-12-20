@@ -314,3 +314,183 @@ def test_panel_viewers_can_email_notes_only_inside_hiredue(tmp_path):
     assert sent == [["c@hiredue.com", "a@hiredue.com", "guest@example.com", "d@hiredue.com"]]
     client.post("/recordings/bot_1/email", data={"to": "partner@vc.example"}, headers=as_user("a@hiredue.com"), follow_redirects=False)
     assert sent[-1][-1] == "partner@vc.example"
+
+
+HTML = {"Accept": "text/html"}
+
+
+def test_watch_page_shows_player_actions_notes_and_transcript_to_a_viewer(tmp_path):
+    client, worker = seeded(tmp_path)
+    page = client.get("/r/bot_1", headers=as_user("a@hiredue.com"))
+    assert page.status_code == 200
+    html = page.text
+    assert 'src="https://meetings.hiredue.com/r/bot_1/stream"' in html and 'preload="metadata"' in html
+    assert "Upload to YouTube" in html and "Create Google Doc" in html and "Share outside HireDue" in html and "Email notes" in html
+    assert "<h2>Summary</h2>" in html and 'data-seek="1"' in html and "Copy transcript" in html and "Copy notes" in html
+    assert 'id="access"' in html and "From the invite" in html and "Add by email" in html
+
+
+def test_watch_page_is_404_for_a_stranger_and_read_only_for_an_added_viewer(tmp_path):
+    # 404 like every other recording route, so the page does not confirm the id exists.
+    client, worker = seeded(tmp_path)
+    assert client.get("/r/bot_1", headers=as_user("stranger@hiredue.com")).status_code == 404
+    client.post("/data/recordings/bot_1/access", json={"email": "c@hiredue.com"}, headers=as_user("a@hiredue.com"))
+    html = client.get("/r/bot_1", headers=as_user("c@hiredue.com")).text
+    assert "Weekly sync" in html and "Upload to YouTube" not in html and "Add by email" not in html and "/r/bot_1/download" in html
+
+
+def test_watch_page_shows_running_and_failed_actions(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.set_action("bot_1", "youtube", status="running", error=None, by="a@hiredue.com", at="now")
+    worker.jobs.set_action("bot_1", "doc", status="failed", error="HttpError 403: template not shared", by="a@hiredue.com", at="now")
+    html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
+    assert "Uploading to YouTube" in html and 'data-busy="1"' in html
+    assert "Google Doc failed." in html and "template not shared" in html and "Try again" in html
+
+
+def test_watch_page_without_a_video_file_says_so(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.save_state("bot_1", blob_name=None)
+    html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
+    assert "No video file for this recording" in html and "<video" not in html and "Copy notes" in html
+
+
+def test_library_lists_only_what_the_viewer_can_open_and_filters_by_folder(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_9", meta={"title": "Board prep", "date": "2026-12-01"}, event={"people": [{"email": "z@hiredue.com"}]}, attended=["Z"])
+    me = as_user("a@hiredue.com")
+    html = client.get("/recordings", headers=me).text
+    assert 'href="https://meetings.hiredue.com/r/bot_1"' in html and "Board prep" not in html and "30 min" in html
+    folder = client.post("/data/folders", json={"name": "Sales"}, headers=me).json()
+    client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=me)
+    assert "Weekly sync" in client.get(f"/recordings?folder={folder['id']}", headers=me).text
+    assert "Weekly sync" not in client.get("/recordings?folder=unfiled", headers=me).text
+    assert "Weekly sync" not in client.get("/recordings?q=board", headers=me).text
+    assert client.get("/recordings?folder=999", headers=me).status_code == 404
+    assert "Weekly sync" not in client.get("/recordings", headers=as_user("stranger@hiredue.com")).text
+
+
+def test_calendar_week_shows_recorded_calls_as_links_to_the_watch_page(tmp_path):
+    client, worker = seeded(tmp_path)
+    html = client.get("/calendar?d=2026-12-18", headers=as_user("a@hiredue.com")).text
+    assert "14 Dec – 20 Dec 2026" in html and 'href="https://meetings.hiredue.com/r/bot_1"' in html and "Weekly sync" in html
+    assert "Weekly sync" in client.get("/calendar?view=month&d=2026-12-01", headers=as_user("a@hiredue.com")).text
+    assert "Weekly sync" not in client.get("/calendar?d=2026-12-18", headers=as_user("stranger@hiredue.com")).text
+
+
+def test_plain_html_forms_get_redirects_with_a_message(tmp_path):
+    # Every folder and access control is a plain form, so the site works with JavaScript off.
+    client, worker = seeded(tmp_path)
+    me = {**as_user("a@hiredue.com"), **HTML}
+    r = client.post("/data/folders", data={"name": "Hiring"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and "/recordings?folder=" in r.headers["location"]
+    fid = r.headers["location"].split("folder=")[1].split("&")[0]
+    r = client.post(f"/data/folders/{fid}", data={"name": "Hiring 2027", "back": f"/recordings?folder={fid}"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and "ok=" in r.headers["location"]
+    r = client.post("/data/recordings/bot_1/folder", data={"folder_id": fid, "back": "//evil.example/x"}, headers=me, follow_redirects=False)
+    assert r.headers["location"].startswith("https://meetings.hiredue.com/r/bot_1?ok=")  # an off-site back value falls back to the recording
+    r = client.post(f"/data/folders/{fid}/delete", data={"back": "/recordings"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and "err=" in r.headers["location"]  # not empty: the recording is filed there
+    r = client.post("/data/recordings/bot_1/access", data={"email": "not-an-email", "back": "/r/bot_1#access"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and "err=" in r.headers["location"] and r.headers["location"].endswith("#access")
+    client.post("/data/recordings/bot_1/access", data={"email": "c@hiredue.com"}, headers=me)
+    r = client.post("/data/recordings/bot_1/access/remove", data={"email": "c@hiredue.com"}, headers=me, follow_redirects=False)
+    assert r.status_code == 303 and client.get("/r/bot_1", headers=as_user("c@hiredue.com")).status_code == 404
+
+
+def test_upcoming_lists_fold_a_series_into_one_row(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    client, worker = make_client(tmp_path)
+    base = datetime.now(timezone.utc) + timedelta(hours=2)
+
+    class FakeAttendee:
+        def calendar_events(self, cal):
+            for i in range(3):
+                t = (base + timedelta(days=i)).isoformat()
+                yield {"id": f"evt_{i}", "platform_uuid": f"g{i}", "name": "Daily standup", "start_time": t, "end_time": t, "meeting_url": "https://meet.google.com/a", "attendees": [{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com"}], "bots": [], "raw": {"recurringEventId": "s1", "organizer": {"email": "a@hiredue.com"}, "attendees": [{"email": "a@hiredue.com"}]}}
+
+        def active_bots(self):
+            return []
+
+    worker.attendee = FakeAttendee()
+    monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
+    for path in ("/", "/meetings"):
+        html = client.get(path, headers=as_user("a@hiredue.com")).text
+        # Desktop table and phone list each print the series once (plus the Next up card on the dashboard); unfolded it would be six or more.
+        assert html.count(">Daily standup<") <= 3 and html.count("+2 more") == 2 and ">Daily</span>" in html.replace("</svg>", ""), path
+
+
+def test_watch_page_seeks_to_video_time_and_backfills_old_recordings(tmp_path):
+    client, worker = seeded(tmp_path)
+    client.get("/r/bot_1", headers=as_user("a@hiredue.com"))
+    assert ("video_shift", "bot_1") in worker.queued  # an old recording learns its shift in the background
+    worker.jobs.save_state("bot_1", video_shift_s=42.0)
+    html = client.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
+    assert 'data-seek="43"' in html and ">0:43<" in html
+
+
+def test_pages_carry_a_csp_and_no_inline_script(tmp_path):
+    # The CSP only protects if the pages themselves need nothing inline; the JSON data blocks are not executed, so they are allowed.
+    import re
+
+    client, worker = seeded(tmp_path)
+    for path in ("/r/bot_1", "/recordings", "/calendar"):
+        r = client.get(path, headers=as_user("a@hiredue.com"))
+        csp = r.headers["content-security-policy"]
+        assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert not re.search(r"<script(?![^>]*(src=|application/json))", r.text), path
+        assert not re.search(r"\son[a-z]+=\"", r.text), path
+
+
+def test_job_listing_leaves_out_transcripts_but_keeps_has_notes(tmp_path):
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_2", meta={"title": "No notes yet"})
+    rows = {r["bot_id"]: r["state"] for r in worker.jobs.listing()}
+    assert "transcript_lines" not in rows["bot_1"] and rows["bot_1"]["notes_md"] and rows["bot_1"]["meta"]["title"] == "Weekly sync"
+    assert not rows["bot_2"]["notes_md"]
+
+
+def test_library_orders_by_when_the_meeting_happened(tmp_path):
+    # Starting an action rewrites the job row; an old call must not jump to the top because someone uploaded it today.
+    client, worker = seeded(tmp_path)
+    worker.jobs.seed("bot_new", meta={"title": "Newest call", "date": "2026-12-19", "start_time": "2026-12-19T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    worker.jobs.seed("bot_old", meta={"title": "Oldest call", "date": "2026-11-01", "start_time": "2026-11-01T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
+    html = client.get("/recordings", headers=as_user("a@hiredue.com")).text
+    assert html.index("Newest call") < html.index("Weekly sync") < html.index("Oldest call")
+
+
+def test_calendar_survives_dates_at_the_edge_of_time(tmp_path):
+    client, worker = seeded(tmp_path)
+    for q in ("d=9999-12-31", "d=9999-12-31&view=month", "d=0001-01-01&view=month", "d=nonsense"):
+        assert client.get(f"/calendar?{q}", headers=as_user("a@hiredue.com")).status_code == 200, q
+
+
+def test_calendar_with_scheduled_meetings_asks_attendee_once_a_minute(tmp_path):
+    client, worker = seeded(tmp_path)
+    calls = []
+
+    def events(cal, since=None):
+        calls.append(1)
+        return [{"id": "e1", "name": "Planning", "start_time": "2026-12-16T05:00:00Z", "end_time": "2026-12-16T06:00:00Z", "attendees": [{"email": "recorder@hiredue.com"}, {"email": "a@hiredue.com"}], "raw": {"organizer": {"email": "a@hiredue.com"}}}]
+
+    worker.attendee.calendar_events = events
+    for d in ("2026-12-16", "2026-12-23"):
+        html = client.get(f"/calendar?all=1&d={d}", headers=as_user("a@hiredue.com")).text
+    assert len(calls) == 1 and "Planning" not in html  # the second week does not show the first week's meeting
+    assert "Planning" in client.get("/calendar?all=1&d=2026-12-16", headers=as_user("a@hiredue.com")).text
+
+
+def test_a_refused_form_post_always_lands_on_a_page(tmp_path):
+    client, worker = seeded(tmp_path)
+    r = client.post("/data/folders/999", data={"name": "x"}, headers={**as_user("a@hiredue.com"), **HTML}, follow_redirects=False)
+    assert r.status_code == 303 and r.headers["location"].startswith("https://meetings.hiredue.com/recordings?err=")
+
+
+def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
+    # Otherwise the folder looks empty, Delete is offered, and the server refuses it with no visible reason.
+    client, worker = seeded(tmp_path)
+    folder = client.post("/data/folders", json={"name": "Sales"}, headers=as_user("a@hiredue.com")).json()
+    client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=as_user("a@hiredue.com"))
+    html = client.get("/recordings", headers=as_user("c@hiredue.com")).text
+    assert "1 recording you can&#39;t see" in html or "1 recording you can't see" in html

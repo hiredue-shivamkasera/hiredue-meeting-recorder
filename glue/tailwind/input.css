@@ -2,7 +2,12 @@
 @tailwind components;
 @tailwind utilities;
 
-@layer base { body { @apply bg-zinc-50 text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-zinc-900 text-white; } }
+@layer base {
+  body { @apply bg-zinc-50 text-foreground antialiased; font-feature-settings: "cv11", "ss01", "tnum"; } ::selection { @apply bg-zinc-900 text-white; }
+  html { scrollbar-color: hsl(240 5.9% 82%) transparent; } * { scrollbar-width: thin; }
+  :where(a, summary, button, [role=tab]):focus-visible { outline: 2px solid hsl(240 5.9% 10%); outline-offset: 2px; border-radius: 4px; }
+  summary { list-style: none; } summary::-webkit-details-marker { display: none; }
+}
   @layer components {
     .card { @apply rounded-lg border border-border bg-card text-card-foreground shadow-sm; }
     .card-header { @apply flex flex-col space-y-1.5 p-6; } .card-title { @apply text-base font-semibold leading-none tracking-tight; } .card-desc { @apply text-sm text-muted-foreground; } .card-content { @apply p-6 pt-0; }
@@ -25,4 +30,55 @@
     html[data-sidebar=collapsed] .sidebar > div:first-child { @apply justify-center px-0; } html[data-sidebar=collapsed] .sidebar > div:first-child a { @apply hidden; }
     .select { @apply flex h-9 w-full items-center rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring; }
     .rowcard { @apply rounded-lg border p-4; }
+  
+    /* v2 pages: library, watch, calendar. Floating layers (menus, dialogs) take shadcn's popover shadow; everything at rest keeps shadow-sm. */
+    .btn-icon { @apply aspect-square px-0; }
+    .tabbar { @apply fixed inset-x-0 bottom-0 z-20 grid grid-cols-5 border-t bg-background; padding-bottom: env(safe-area-inset-bottom); }
+    .tabbar a { @apply flex flex-col items-center gap-1 py-2 text-[11px] font-medium text-muted-foreground; } .tabbar a.active { @apply text-foreground; }
+    .chip { @apply inline-flex items-center rounded-md border border-zinc-200 px-1.5 py-0.5 text-[11px] font-medium leading-4 text-zinc-600; } .chip-link { @apply transition-colors hover:bg-muted hover:text-foreground; }
+    .tag { @apply inline-flex items-center gap-1 whitespace-nowrap rounded-md border border-zinc-200 bg-background px-1.5 py-0.5 text-xs font-medium text-zinc-700; }
+    .menu { @apply relative inline-block; } .menu > summary { @apply cursor-pointer; } .menu[open] > summary { @apply bg-accent text-accent-foreground; }
+    .menu-panel { @apply absolute right-0 z-30 mt-1 rounded-md border bg-background p-1 text-left shadow-md; } .menu-left .menu-panel { @apply left-0 right-auto; }
+    .menu-item { @apply flex items-center gap-2 rounded-sm px-2 py-1.5 text-sm transition-colors hover:bg-accent; } .menu-sep { @apply -mx-1 my-1 h-px bg-border; }
+    .tree-row { @apply relative; padding-left: calc(var(--depth, 0) * 0.875rem); } .tree-row .tree-link { @apply pr-9; }
+    .tree-link { @apply flex items-center gap-2 rounded-md px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground; } .tree-link.active, .tree-row.active .tree-link { @apply bg-accent font-medium text-foreground; }
+    .tree-link .count { @apply ml-auto pl-2 text-xs font-normal tabular-nums text-muted-foreground; }
+    .tree-edit { @apply absolute right-1 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-muted-foreground opacity-0 transition-colors hover:bg-background hover:text-foreground focus-visible:opacity-100; }
+    .tree-row:hover .tree-edit, .tree-row.active .tree-edit { @apply opacity-100; } .tree-row:hover .count, .tree-row.active .count { @apply invisible; }
+    .empty { @apply flex flex-col items-center justify-center gap-1 px-6 py-14 text-center; } .empty-icon { @apply mb-3 flex h-10 w-10 items-center justify-center rounded-full bg-muted text-muted-foreground; }
+    .dialog { @apply w-[min(28rem,calc(100vw-2rem))] rounded-lg border bg-background p-6 text-foreground shadow-lg; } .dialog::backdrop { background: rgb(9 9 11 / 0.4); }
+    dialog.dialog:target:not([open]) { @apply fixed inset-0 z-50 m-auto block h-fit; }
+    .sheet { @apply mr-0 h-dvh max-h-dvh w-[min(26rem,100vw)] max-w-full rounded-none border-y-0 border-r-0 p-0; } dialog.sheet:target:not([open]) { @apply left-auto right-0 m-0 h-dvh; }
+    .dialog-close { @apply -mr-2 -mt-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground; }
+    .player { @apply relative aspect-video w-full overflow-hidden rounded-lg bg-zinc-950; } .player video { @apply h-full w-full; }
+    .player-empty { @apply absolute inset-0 flex flex-col items-center justify-center gap-2 p-6 text-center text-zinc-500; } .player-empty.hidden { display: none; }
+    .avatar { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-zinc-200 text-xs font-medium text-zinc-700; }
+    .tab { @apply relative -mb-px border-b-2 border-transparent py-3 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .tab[aria-selected=true] { @apply border-primary text-foreground; }
+    .prose-notes { @apply max-w-3xl text-sm leading-6; } .prose-notes h2 { @apply mb-2 mt-6 text-sm font-semibold first:mt-0; } .prose-notes h3 { @apply mb-1 mt-4 text-sm font-semibold; }
+    .prose-notes ul { @apply list-disc space-y-1.5 pl-5 marker:text-zinc-400; } .prose-notes ol { @apply list-decimal space-y-1.5 pl-5; } .prose-notes p { @apply my-2; } .prose-notes strong { @apply font-semibold; } .prose-notes a { @apply underline underline-offset-4; }
+    .transcript { @apply -mx-2 max-h-[36rem] overflow-y-auto; scroll-padding: 4rem; }
+    .tline { @apply grid grid-cols-[3.75rem_minmax(0,1fr)] gap-3 rounded-md px-2 py-1 transition-colors; } .tline.turn { @apply mt-2 first:mt-0; } .tline p { @apply text-sm leading-6; }
+    .tline.current { @apply bg-muted; } .tline.current .tstamp { @apply font-semibold text-foreground; }
+    .tstamp { @apply h-fit pt-1 text-left text-xs tabular-nums text-muted-foreground; } button.tstamp:not(:disabled) { @apply cursor-pointer hover:text-foreground hover:underline underline-offset-4; }
+    .tspeaker { @apply text-xs font-semibold leading-6; }
+    .next-card { @apply flex gap-3 rounded-lg p-2 transition-colors hover:bg-accent; }
+    .next-thumb { @apply relative flex h-[4.5rem] w-32 shrink-0 items-center justify-center rounded-md bg-zinc-900 text-zinc-400; } .next-clock { @apply absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[11px] font-medium leading-4 text-white; }
+    .segmented { @apply inline-flex rounded-md bg-muted p-0.5; } .segmented a { @apply rounded-sm px-3 py-1 text-sm font-medium text-muted-foreground transition-colors hover:text-foreground; } .segmented a.active { @apply bg-background text-foreground shadow-sm; }
+    .legend { @apply inline-block h-3 w-3 shrink-0 rounded-sm; } .legend.ev-missed { @apply border-amber-500 bg-amber-200; } .legend.ev-scheduled { @apply border-zinc-500; }
+    .bar { @apply h-8 w-1.5 shrink-0 rounded-full; } .bar-recorded { @apply bg-zinc-900; } .bar-scheduled { @apply border border-dashed border-zinc-500; } .bar-missed { @apply bg-amber-500; }
+    .ev { @apply block overflow-hidden rounded-md px-2 py-1 text-xs leading-4 transition-colors; } .ev-line { @apply flex min-w-0 items-baseline gap-1; } .ev-kind { @apply shrink-0 font-semibold; } .ev-title { @apply block min-w-0 truncate font-medium; } .ev-time { @apply block truncate opacity-80; }
+    .ev-recorded { @apply bg-zinc-900 text-white hover:bg-zinc-700; } .ev-scheduled { @apply border border-dashed border-zinc-400 bg-background text-zinc-700 hover:bg-zinc-50; } .ev-missed { @apply border border-amber-300 bg-amber-100 text-amber-950 hover:bg-amber-200; }
+    .ev-abs { @apply absolute z-[1]; } .ev-short { @apply flex items-center gap-1 py-0; } .ev-short .ev-time { @apply hidden; } .ev-short .ev-line { @apply w-full; }
+    .ev-chip { @apply flex flex-row-reverse justify-end gap-1 px-1.5 py-0.5; } .ev-chip .ev-time { @apply shrink-0; } .ev-chip .ev-line { @apply min-w-0; }
+    .week-head, .week-body { @apply grid grid-cols-[3.5rem_repeat(7,minmax(0,1fr))]; } .week-head { @apply border-b; }
+    .week-day { @apply flex flex-col items-center gap-0.5 py-2; } .week-num { @apply flex h-8 w-8 items-center justify-center rounded-full text-base font-semibold; } .week-day.today .week-num { @apply bg-primary text-primary-foreground; }
+    .week-scroll { @apply max-h-[40rem] overflow-y-auto pt-2; } .week-body { @apply relative; }
+    .week-gutter { @apply relative; } .week-gutter span { @apply absolute right-2 -translate-y-1/2 text-[11px] tabular-nums text-muted-foreground; }
+    .week-col { @apply relative border-l border-border; background-image: repeating-linear-gradient(to bottom, hsl(240 5.9% 92%) 0 1px, transparent 1px var(--hour)); } .week-col.today { @apply bg-zinc-50; }
+    /* Google Calendar's red now-line, kept because everyone reads it at a glance; it is a clock, not a status. */
+    .now-line { @apply pointer-events-none absolute inset-x-0 z-[2] border-t-2 border-red-500; } .now-line span { @apply absolute -left-1 -top-[5px] h-2 w-2 rounded-full bg-red-500; }
+    .month { @apply grid grid-cols-7; } .month-cell { @apply min-h-[7.5rem] border-b border-r p-1.5; } .month-cell:nth-child(7n) { @apply border-r-0; } .month-cell.out { @apply bg-zinc-50/70; } .month-cell.out .month-num { @apply text-muted-foreground; }
+    .month-num { @apply inline-flex h-7 w-7 items-center justify-center rounded-full text-sm transition-colors hover:bg-accent; } .month-cell.today .month-num { @apply bg-primary text-primary-foreground; }
+    details.series[open] .chev { @apply rotate-90; } details.series .chev { @apply transition-transform; }
+    .toast { @apply pointer-events-none fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-md bg-zinc-900 px-3 py-2 text-sm text-white opacity-0 shadow-md transition-opacity md:bottom-6; } .toast.show { @apply opacity-100; }
   }

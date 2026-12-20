@@ -1,7 +1,7 @@
 Metadata-Version: 2.4
 Name: recorder-glue
 Version: 0.1.0
-Summary: Turns Attendee meeting-bot webhooks into YouTube uploads, Google Docs and emails
+Summary: Turns Attendee meeting-bot recordings into notes and transcripts on meetings.hiredue.com, with YouTube, Google Doc and Drive copies on demand
 Requires-Python: >=3.12
 Requires-Dist: fastapi>=0.115
 Requires-Dist: uvicorn[standard]>=0.30
@@ -13,6 +13,7 @@ Requires-Dist: markdown>=3.7
 Requires-Dist: jinja2>=3.1
 Requires-Dist: PyJWT[crypto]>=2.9
 Requires-Dist: python-multipart>=0.0.9
+Requires-Dist: azure-storage-blob>=12.20
 Provides-Extra: test
 Requires-Dist: pytest>=8; extra == "test"
 Requires-Dist: pytest-asyncio>=0.24; extra == "test"

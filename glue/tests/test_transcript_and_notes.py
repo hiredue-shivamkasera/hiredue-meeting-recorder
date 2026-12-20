@@ -32,3 +32,29 @@ def test_format_lines_makes_epoch_timestamps_relative():
         {"timestamp_ms": 1792130164000, "speaker_name": "Sneha", "transcription": {"transcript": "Hi"}},
     ]
     assert format_lines(utterances) == ["[00:00:00] Shivam Kasera: Hello", "[00:01:05] Sneha: Hi"]
+
+
+def test_video_shift_is_the_quiet_time_before_the_first_utterance():
+    # The transcript's 00:00:00 is the first person speaking; the video starts when recording started, so seeking needs the gap.
+    from recorder_glue.transcript import video_shift_seconds
+
+    start = 1792164590856  # bot_WkbtfxB5Ttflciv1: recording started 15:29:50Z
+    assert video_shift_seconds([{"timestamp_ms": start + 184_000, "transcription": {"transcript": "hi"}}], start) == 184.0
+
+
+def test_video_shift_corrects_caption_times_that_arrive_five_and_a_half_hours_early():
+    # Seen on bots WkbtfxB5 and GO2rhmMD: Meet caption times come back as IST wall-clock read as UTC, 19,800,000 ms before the recording's own clock.
+    from recorder_glue.transcript import video_shift_seconds
+
+    start = 1792164590856
+    assert video_shift_seconds([{"timestamp_ms": 1792144974813, "transcription": {"transcript": "hi"}}], start) == 183.957
+
+
+def test_video_shift_is_unknown_without_a_start_or_with_an_impossible_gap():
+    from recorder_glue.transcript import video_shift_seconds
+
+    u = [{"timestamp_ms": 1792164590856, "transcription": {"transcript": "hi"}}]
+    assert video_shift_seconds(u, None) is None
+    assert video_shift_seconds([], 1792164590856) is None
+    assert video_shift_seconds(u, 1792164590856 + 9 * 3600_000) is None  # neither reading lands inside a call
+    assert video_shift_seconds([{"timestamp_ms": 5000, "transcription": {"transcript": "hi"}}], 1792164590856) == 0.0  # offsets already relative to the recording: the printed times are video times

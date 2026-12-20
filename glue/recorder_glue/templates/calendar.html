@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon, badge %}
+{% block title %}Calendar{% endblock %}
+{% block width %}max-w-7xl{% endblock %}
+{% macro href(d=anchor, v=view, a=show_all) -%}{{ base }}/calendar?view={{ v }}&d={{ d }}{{ '&all=1' if a else '' }}{%- endmacro %}
+{% macro kind_word(k) -%}{{ {'recorded': 'Recorded', 'scheduled': 'Scheduled', 'missed': 'Missed'}[k] }}{%- endmacro %}
+{% macro event_block(b, cls, style='') -%}
+{%- set inner -%}<span class="ev-line">{% if b.kind != 'recorded' %}<span class="ev-kind">{{ kind_word(b.kind) }}</span>{% endif %}<span class="ev-title">{{ b.title }}</span></span><span class="ev-time">{{ b.time }}{% if b.end_time %} – {{ b.end_time }}{% endif %}</span>{%- endset -%}
+{%- if b.url %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ base }}{{ b.url }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}{% if b.end_time %} to {{ b.end_time }}{% endif %}. Open the recording.">{{ inner }}</a>
+{%- elif b.meeting_url and b.kind == 'scheduled' %}<a class="ev ev-{{ b.kind }} {{ cls }}" href="{{ b.meeting_url }}" target="_blank" rel="noopener" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. Scheduled; opens the Meet link.">{{ inner }}</a>
+{%- else %}<div class="ev ev-{{ b.kind }} {{ cls }}" style="{{ style }}" title="{{ b.title }}, {{ b.time }}. {{ kind_word(b.kind) }}{% if b.kind == 'missed' %}: the call ended with no recording{% endif %}.">{{ inner }}</div>{% endif -%}
+{%- endmacro %}
+
+{% block body %}
+<div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+  <div><h1 class="text-2xl font-semibold tracking-tight">Calendar</h1><p class="text-sm text-muted-foreground">{% if show_all %}Every meeting with recorder@hiredue.com on the invite, recorded or not.{% else %}Meetings the recorder was in. Click one to watch it.{% endif %} Times in IST.</p></div>
+  <p class="text-xs text-muted-foreground">{{ clock }}</p>
+</div>
+
+<div class="card">
+  <div class="flex flex-col gap-3 border-b p-4 lg:flex-row lg:items-center lg:justify-between">
+    <div class="flex items-center gap-2">
+      <a class="btn btn-outline btn-sm {{ 'opacity-60' if is_current else '' }}" href="{{ href(today) }}">Today</a>
+      <div class="flex"><a class="btn btn-outline btn-sm btn-icon rounded-r-none" href="{{ href(prev) }}" aria-label="Previous {{ view }}" title="Previous {{ view }}">{{ icon('chevron-left') }}</a><a class="btn btn-outline btn-sm btn-icon -ml-px rounded-l-none" href="{{ href(next) }}" aria-label="Next {{ view }}" title="Next {{ view }}">{{ icon('chevron-right') }}</a></div>
+      <h2 class="ml-1 text-base font-semibold tracking-tight">{{ label }}</h2>
+    </div>
+    <div class="flex flex-wrap items-center gap-x-5 gap-y-3">
+      <a class="flex items-center gap-2 text-sm font-medium" href="{{ href(a=not show_all) }}" role="switch" aria-checked="{{ 'true' if show_all else 'false' }}"><span class="switch" data-state="{{ 'checked' if show_all else 'unchecked' }}" aria-hidden="true"><span class="switch-thumb"></span></span>Show scheduled and missed</a>
+      <div class="segmented" role="group" aria-label="View"><a href="{{ href(v='week') }}" class="{{ 'active' if view == 'week' else '' }}" {% if view == 'week' %}aria-current="true"{% endif %}>Week</a><a href="{{ href(v='month') }}" class="{{ 'active' if view == 'month' else '' }}" {% if view == 'month' %}aria-current="true"{% endif %}>Month</a></div>
+    </div>
+  </div>
+  <div class="flex flex-wrap items-center gap-x-4 gap-y-1 border-b px-4 py-2 text-xs text-muted-foreground">
+    <span class="flex items-center gap-1.5"><span class="legend ev-recorded"></span>Recorded · {{ counts.recorded }}</span>
+    {% if show_all %}<span class="flex items-center gap-1.5"><span class="legend ev-scheduled"></span>Scheduled · {{ counts.scheduled }}</span><span class="flex items-center gap-1.5"><span class="legend ev-missed"></span>Missed · {{ counts.missed }}</span>{% endif %}
+  </div>
+
+  {% if week %}
+  <div class="hidden md:block">
+    <div class="week-head" style="--cols: 7">
+      <div></div>
+      {% for d in week.days %}<div class="week-day {{ 'today' if d.today else '' }}"><span class="text-xs font-medium text-muted-foreground">{{ d.dow }}</span><span class="week-num">{{ d.day }}</span></div>{% endfor %}
+    </div>
+    <div class="week-scroll" data-week-scroll>
+      <div class="week-body" style="height: {{ week.height }}px; --hour: {{ week.hour_px }}px">
+        <div class="week-gutter">{% for h in week.hours %}<span style="top: {{ loop.index0 * week.hour_px }}px">{{ '%02d:00'|format(h) }}</span>{% endfor %}</div>
+        {% for d in week.days %}<div class="week-col {{ 'today' if d.today else '' }}" aria-label="{{ d.dow }} {{ d.day }}">
+          {% for b in d.blocks %}{{ event_block(b, 'ev-abs' ~ (' ev-short' if b.height < 40 else ''), 'top: ' ~ b.top ~ 'px; height: ' ~ b.height ~ 'px; left: calc(' ~ (100 * b.lane / b.lanes)|round(3) ~ '% + 2px); width: calc(' ~ (100 / b.lanes)|round(3) ~ '% - 4px);') }}{% endfor %}
+          {% if week.now_col == loop.index0 and week.now_top is not none %}<div class="now-line" style="top: {{ week.now_top }}px" data-now-line data-first="{{ week.first }}" data-hour="{{ week.hour_px }}"><span></span></div>{% endif %}
+        </div>{% endfor %}
+      </div>
+    </div>
+  </div>
+  {% else %}
+  <div class="hidden md:block">
+    <div class="grid grid-cols-7 border-b text-xs font-medium text-muted-foreground">{% for d in ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun') %}<div class="px-3 py-2">{{ d }}</div>{% endfor %}</div>
+    <div class="month">
+      {% for w in month %}{% for c in w %}<div class="month-cell {{ '' if c.in_month else 'out' }} {{ 'today' if c.today else '' }}">
+        <a class="month-num" href="{{ href(c.iso, 'week') }}" aria-label="Week of {{ c.date.strftime('%-d %B') }}">{{ c.day }}</a>
+        <div class="mt-1 flex flex-col gap-1">{% for b in c.blocks %}{{ event_block(b, 'ev-chip') }}{% endfor %}{% if c.more %}<a class="px-1.5 text-xs font-medium text-muted-foreground hover:text-foreground" href="{{ href(c.iso, 'week') }}">+{{ c.more }} more</a>{% endif %}</div>
+      </div>{% endfor %}{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="md:hidden">
+    {% for day in agenda %}<div class="border-b last:border-0">
+      <div class="flex items-center gap-2 bg-muted/60 px-4 py-2 text-xs font-medium text-muted-foreground">{{ day.label }}{% if day.today %}<span class="rounded-md bg-primary px-1.5 py-0.5 text-[11px] text-primary-foreground">Today</span>{% endif %}</div>
+      <ul class="divide-y">{% for b in day.blocks %}<li>{% if b.url %}<a class="flex items-center gap-3 px-4 py-3 hover:bg-muted/50" href="{{ base }}{{ b.url }}">{% else %}<div class="flex items-center gap-3 px-4 py-3">{% endif %}
+        <span class="bar bar-{{ b.kind }}" aria-hidden="true"></span>
+        <span class="min-w-0 flex-1"><span class="block truncate text-sm font-medium">{{ b.title }}</span><span class="block text-xs text-muted-foreground">{{ b.time }} – {{ b.end_time }}</span></span>
+        {% if b.kind == 'recorded' %}{{ icon('chevron-right', 'h-4 w-4 text-muted-foreground') }}{% elif b.kind == 'missed' %}{{ badge('Missed', 'warning') }}{% else %}{{ badge('Scheduled', 'outline') }}{% endif %}
+      {% if b.url %}</a>{% else %}</div>{% endif %}</li>{% endfor %}</ul>
+    </div>{% else %}<div class="empty"><span class="empty-icon">{{ icon('calendar', 'h-5 w-5') }}</span><p class="font-medium">Nothing {{ 'on the calendar' if show_all else 'recorded' }} this {{ view }}</p><p class="text-sm text-muted-foreground">Use the arrows to look at another {{ view }}.</p></div>{% endfor %}
+  </div>
+  {% if not agenda %}<p class="hidden border-t px-4 py-3 text-center text-xs text-muted-foreground md:block">Nothing {{ 'on the calendar' if show_all else 'recorded' }} this {{ view }}.{% if not show_all %} Switch on “Show scheduled and missed” to see meetings the recorder did not attend.{% endif %}</p>{% endif %}
+</div>
+{% endblock %}
