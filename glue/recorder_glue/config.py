@@ -40,8 +40,6 @@ class Settings:
     initial_wait_seconds: int = 1200
     alone_grace_seconds: int = 300
     docker_socket: str = "/var/run/docker.sock"
-    access_aud: str = ""
-    access_team_domain: str = "hiredue.cloudflareaccess.com"
     admin_emails: tuple[str, ...] = FOUNDERS
     public_base_url: str = "https://meetings.hiredue.com"
     azure_storage_account_name: str = ""
@@ -51,6 +49,12 @@ class Settings:
     canary_at: str = "07:00"  # India time, HH:MM
     attendee_commit: str = ""  # the pinned Attendee commit, quoted in the daily check's failure email when set
     embed_origins: tuple[str, ...] = ("https://admin.hiredue.com",)  # sites allowed to show these pages in a frame (the admin panel's Meeting recorder section)
+    admin_url: str = "https://admin.hiredue.com"  # the one place people sign in; these pages live at admin_url + /meeting-recorder
+    admin_cognito_region: str = "ap-south-1"
+    admin_cognito_pool_id: str = "ap-south-1_LRq66WSxj"  # the admin panel's user pool, which signs people in with Google
+    admin_cognito_client_id: str = ""  # the admin web app's client id, the audience of its ID tokens; empty refuses every sign-in
+    session_secret: str = ""  # signs the session cookie; empty refuses every sign-in
+    google_groups_sa_key_file: str = ""  # Google credential file (in production a Workload Identity Federation config for the VM's Azure managed identity, not a key) for the service account with the Workspace Groups Reader role, behind the Access dialog's group picker
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -85,8 +89,6 @@ class Settings:
             initial_wait_seconds=int(e("INITIAL_WAIT_SECONDS", "1200")),
             alone_grace_seconds=int(e("ALONE_GRACE_SECONDS", "300")),
             docker_socket=e("DOCKER_SOCKET", "/var/run/docker.sock"),
-            access_aud=e("ACCESS_AUD", ""),
-            access_team_domain=e("ACCESS_TEAM_DOMAIN", "hiredue.cloudflareaccess.com"),
             admin_emails=tuple(x.strip().lower() for x in e("ADMIN_EMAILS", ",".join(FOUNDERS)).split(",") if x.strip()),
             public_base_url=e("PUBLIC_BASE_URL", "https://meetings.hiredue.com").rstrip("/"),
             azure_storage_account_name=e("AZURE_STORAGE_ACCOUNT_NAME", ""),
@@ -96,4 +98,10 @@ class Settings:
             canary_at=e("CANARY_AT", "07:00"),
             attendee_commit=e("ATTENDEE_COMMIT", ""),
             embed_origins=tuple(x.strip().rstrip("/") for x in e("EMBED_ORIGINS", "https://admin.hiredue.com").split(",") if x.strip()),
+            admin_url=e("ADMIN_URL", "https://admin.hiredue.com").rstrip("/"),
+            admin_cognito_region=e("ADMIN_COGNITO_REGION", "ap-south-1"),
+            admin_cognito_pool_id=e("ADMIN_COGNITO_POOL_ID", "ap-south-1_LRq66WSxj"),
+            admin_cognito_client_id=e("ADMIN_COGNITO_CLIENT_ID", ""),
+            session_secret=e("SESSION_SECRET", ""),
+            google_groups_sa_key_file=e("GOOGLE_GROUPS_SA_KEY_FILE", ""),
         )

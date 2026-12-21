@@ -1,5 +1,5 @@
 """The multi-folder JSON routes the v3 watch page and Directories use."""
-from test_app import as_user, seeded
+from test_app import as_user, get_followed, seeded
 
 HTML = {"Accept": "text/html", "Content-Type": "application/x-www-form-urlencoded"}
 
@@ -89,5 +89,5 @@ def test_one_recording_in_two_folders_shows_in_both(tmp_path):
     for name in ("A", "B"):
         assert [r["bot_id"] for r in client.get(f"/data/folders/{f[name]['id']}/recordings", headers=me).json()] == ["bot_1"]
     assert {n["name"]: n["count"] for n in client.get("/data/folders", headers=me).json()["tree"]} == {"A": 1, "B": 1}
-    assert "Weekly sync" in client.get(f"/recordings?folder={f['B']['id']}", headers=me).text
+    assert "Weekly sync" in get_followed(client, f"/recordings?folder={f['B']['id']}", me).text
     assert client.delete(f"/data/folders/{f['A']['id']}", headers=me).status_code == 400

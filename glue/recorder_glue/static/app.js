@@ -4,6 +4,15 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
+  // A 401 from this site means the session ran out (8 hours) or was signed out from the admin panel: go through the sign-in page, which gets a fresh token from the panel and comes back here. Other sites' answers (Blob storage) are left to their callers.
+  var nativeFetch = window.fetch.bind(window);
+  window.fetch = function (input, init) {
+    return nativeFetch(input, init).then(function (r) {
+      if (r.status === 401 && r.url.indexOf(location.origin + "/") === 0) location.replace("/auth/embed?next=" + encodeURIComponent(location.pathname + location.search));
+      return r;
+    });
+  };
+
   function toast(text) {
     var t = $("#toast");
     if (!t) return;
@@ -502,6 +511,49 @@
       fetch(form.action, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ email: input.value }) }).then(function (r) {
         if (r.ok) { location.assign(location.pathname + "?ok=" + encodeURIComponent(input.value.trim().toLowerCase() + " can now watch this recording.") + "#access"); return; }
         return r.json().then(function (d) { msg.textContent = d.detail || "Could not add that person."; input.focus(); });
+      }, function () { msg.textContent = "Network error. Try again."; });
+    });
+  });
+
+  // Access panel, Share with a group: the organisation's Google groups come live from /data/groups (cached ten minutes on the server), so groups made in Google Workspace appear without a release. If they cannot be loaded the picker says so and the rest of the dialog still works.
+  $$("[data-access-group]").forEach(function (form) {
+    var select = form.querySelector("select[name=group]");
+    var button = form.querySelector("button[type=submit]");
+    var msg = form.querySelector("[data-access-group-msg]");
+    var taken = (form.getAttribute("data-shared") || "").split(" ").filter(Boolean);
+    fetch(form.getAttribute("data-groups-src"), { headers: { Accept: "application/json" }, credentials: "same-origin" }).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (groups) {
+      var left = groups.filter(function (g) { return taken.indexOf(g.email) === -1; });
+      select.textContent = "";
+      var first = document.createElement("option");
+      first.value = "";
+      first.textContent = left.length ? "Choose a group" : (groups.length ? "Every group already has access" : "No groups in Google Workspace");
+      select.appendChild(first);
+      left.forEach(function (g) {
+        var o = document.createElement("option");
+        o.value = g.email;
+        o.textContent = g.name && g.name !== g.email ? g.name + " (" + g.email + ")" : g.email;
+        select.appendChild(o);
+      });
+      select.disabled = !left.length;
+      button.disabled = !left.length;
+    }).catch(function () {
+      select.textContent = "";
+      var o = document.createElement("option");
+      o.textContent = "Groups could not be loaded";
+      select.appendChild(o);
+      msg.textContent = "Google groups could not be loaded right now. You can still add people by email.";
+    });
+    form.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (!select.value) return;
+      var label = select.options[select.selectedIndex].textContent;
+      msg.textContent = "";
+      fetch(form.action, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ group: select.value }) }).then(function (r) {
+        if (r.ok) { location.assign(location.pathname + "?ok=" + encodeURIComponent("Everyone in " + label + " can now watch this recording.") + "#access"); return; }
+        return r.json().then(function (d) { msg.textContent = d.detail || "Could not share with that group."; });
       }, function () { msg.textContent = "Network error. Try again."; });
     });
   });

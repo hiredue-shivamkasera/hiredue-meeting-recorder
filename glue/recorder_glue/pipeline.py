@@ -473,7 +473,8 @@ class RecordingPipeline:
         return meta["title"], meta["date"], meta["month"], f"{meta['date']} {meta['title']}"
 
     def watch_url(self, bot_id: str) -> str:
-        return f"{self.s.public_base_url}/r/{bot_id}"
+        """The link people get in the Doc and the video description: the watch page inside admin.hiredue.com, where they sign in."""
+        return f"{self.s.admin_url}/meeting-recorder/r/{bot_id}"
 
     def _youtube(self, bot_id: str) -> None:
         st = self.jobs.state(bot_id)

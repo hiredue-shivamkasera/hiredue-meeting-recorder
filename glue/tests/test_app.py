@@ -7,6 +7,7 @@ from recorder_glue import app as app_mod
 from recorder_glue import signature
 
 SECRET = base64.b64encode(b"s" * 32).decode()
+SESSION_SECRET = "test-session-secret"
 
 
 class StubWorker:
@@ -33,7 +34,7 @@ class StubWorker:
 
 
 def make_client(tmp_path):
-    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path), "AZURE_STORAGE_ACCOUNT_NAME": "stmeetrec", "AZURE_STORAGE_ACCOUNT_KEY": "a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U=", "ADMIN_EMAILS": "shivam.kasera@hiredue.com"})
+    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path), "AZURE_STORAGE_ACCOUNT_NAME": "stmeetrec", "AZURE_STORAGE_ACCOUNT_KEY": "a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U=", "ADMIN_EMAILS": "shivam.kasera@hiredue.com", "SESSION_SECRET": SESSION_SECRET})
     app = app_mod.app
     from recorder_glue.config import Settings
 
@@ -42,6 +43,8 @@ def make_client(tmp_path):
     from recorder_glue.folders import FolderStore
 
     app.state.folders = FolderStore(str(tmp_path / "j.sqlite3"))
+    app.state.verifier = None
+    app.state.groups = None
     return TestClient(app), app.state.worker
 
 
@@ -134,20 +137,37 @@ def test_home_is_meetings_and_shows_upcoming_and_recorded(tmp_path, monkeypatch)
     worker.attendee = FakeAttendee()
     worker.jobs.seed("bot_1", meta={"title": "Old sync", "date": "2026-10-10"}, event={"people": [{"email": "a@hiredue.com", "name": "A"}]}, video_id="v1", video_confirmed="succeeded", doc={"link": "https://docs/d1"})
     worker.jobs.mark("bot_1", "done")
-    me = {"Cf-Access-Authenticated-User-Email": "a@hiredue.com"}
+    me = as_user("a@hiredue.com")
     r = client.get("/", headers=me, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "https://meetings.hiredue.com/meetings"
     meetings = client.get("/meetings", headers=me).text
     assert "Standup" in meetings and "Will record" in meetings and 'name="back" value="/meetings?tab=upcoming"' in meetings
     assert "Old sync" in meetings and "https://docs/d1" in meetings and "https://youtu.be/v1" in meetings and "Uploaded to YouTube" in meetings
     assert 'href="#send-recorder"' in meetings and 'action="https://meetings.hiredue.com/record-now"' in meetings
-    other = client.get("/meetings", headers={"Cf-Access-Authenticated-User-Email": "stranger@hiredue.com"}).text
+    other = client.get("/meetings", headers=as_user("stranger@hiredue.com")).text
     assert "Old sync" not in other and "Standup" not in other
     assert client.get("/").status_code == 401
 
 
-def as_user(email):
-    return {"Cf-Access-Authenticated-User-Email": email}
+def as_user(email, groups=()):
+    """Request headers for a signed-in person: the session cookie the sign-in page would have set after the admin panel's token was checked."""
+    import time
+
+    from recorder_glue import signin
+
+    person = signin.Person(email=email.lower(), groups=frozenset(groups), issued_at=int(time.time()))
+    return {"Cookie": f"{signin.COOKIE}={signin.session_value(SESSION_SECRET, person)}"}
+
+
+def get_followed(client, path, headers):
+    """GET that follows redirects by hand: httpx drops a hand-set Cookie header on a redirect, and as_user's session lives in one."""
+    from urllib.parse import urlsplit
+
+    r = client.get(path, headers=headers, follow_redirects=False)
+    while r.status_code in (301, 302, 303, 307, 308):
+        u = urlsplit(r.headers["location"])
+        r = client.get(u.path + (f"?{u.query}" if u.query else ""), headers=headers, follow_redirects=False)
+    return r
 
 
 class RecordingAttendee:
@@ -359,15 +379,15 @@ def test_library_lists_only_what_the_viewer_can_open_and_filters_by_folder(tmp_p
     client, worker = seeded(tmp_path)
     worker.jobs.seed("bot_9", meta={"title": "Board prep", "date": "2026-12-01"}, event={"people": [{"email": "z@hiredue.com"}]}, attended=["Z"])
     me = as_user("a@hiredue.com")
-    html = client.get("/recordings", headers=me).text
+    html = get_followed(client, "/recordings", me).text
     assert 'href="https://meetings.hiredue.com/r/bot_1"' in html and "Board prep" not in html and "30 min" in html
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=me).json()
     client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=me)
-    assert "Weekly sync" in client.get(f"/recordings?folder={folder['id']}", headers=me).text
-    assert "Weekly sync" not in client.get("/recordings?folder=unfiled", headers=me).text
-    assert "Weekly sync" not in client.get("/recordings?q=board", headers=me).text
-    assert client.get("/recordings?folder=999", headers=me).status_code == 404
-    assert "Weekly sync" not in client.get("/recordings", headers=as_user("stranger@hiredue.com")).text
+    assert "Weekly sync" in get_followed(client, f"/recordings?folder={folder['id']}", me).text
+    assert "Weekly sync" not in get_followed(client, "/recordings?folder=unfiled", me).text
+    assert "Weekly sync" not in get_followed(client, "/recordings?q=board", me).text
+    assert get_followed(client, "/recordings?folder=999", me).status_code == 404
+    assert "Weekly sync" not in get_followed(client, "/recordings", as_user("stranger@hiredue.com")).text
 
 
 def test_calendar_week_shows_recorded_calls_as_links_to_the_watch_page(tmp_path):
@@ -436,7 +456,7 @@ def test_pages_carry_a_csp_and_no_inline_script(tmp_path):
 
     client, worker = seeded(tmp_path)
     for path in ("/r/bot_1", "/recordings", "/calendar"):
-        r = client.get(path, headers=as_user("a@hiredue.com"))
+        r = get_followed(client, path, as_user("a@hiredue.com"))
         csp = r.headers["content-security-policy"]
         assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors https://admin.hiredue.com" in csp
         assert not re.search(r"<script(?![^>]*(src=|application/json))", r.text), path
@@ -456,7 +476,7 @@ def test_library_orders_by_when_the_meeting_happened(tmp_path):
     client, worker = seeded(tmp_path)
     worker.jobs.seed("bot_new", meta={"title": "Newest call", "date": "2026-12-19", "start_time": "2026-12-19T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
     worker.jobs.seed("bot_old", meta={"title": "Oldest call", "date": "2026-11-01", "start_time": "2026-11-01T05:00:00Z"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
-    html = client.get("/recordings", headers=as_user("a@hiredue.com")).text
+    html = get_followed(client, "/recordings", as_user("a@hiredue.com")).text
     assert html.index("Newest call") < html.index("Weekly sync") < html.index("Oldest call")
 
 
@@ -492,6 +512,6 @@ def test_folder_dialog_says_when_it_holds_recordings_you_cannot_see(tmp_path):
     client, worker = seeded(tmp_path)
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=as_user("a@hiredue.com")).json()
     client.post("/data/recordings/bot_1/folder", json={"folder_id": folder["id"]}, headers=as_user("a@hiredue.com"))
-    html = client.get("/recordings", headers=as_user("c@hiredue.com")).text
+    html = get_followed(client, "/recordings", as_user("c@hiredue.com")).text
     assert "It holds recordings you can&#39;t see" in html or "It holds recordings you can't see" in html
     assert "1 recording you can" not in html  # someone without access learns that the folder is not empty, not how much it holds

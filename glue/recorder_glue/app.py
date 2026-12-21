@@ -32,13 +32,14 @@ from .jobs import JobStore
 from . import pipeline as pipeline_mod
 from .pipeline import RecordingPipeline
 from . import status as status_mod
-from . import access, dashboard, views, youtube_check
+from . import access, dashboard, signin, views, youtube_check
 from . import glossary as glossary_mod
 from . import notes as notes_mod
 from . import library as library_mod  # app.library is the /recordings page handler
 from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import COLORS as FOLDER_COLORS, FolderError, FolderStore
+from .groups import GroupDirectory
 from .imagecache import ImageCache
 from .thumbs import Thumbnailer, serve_type
 from . import uploads as uploads_mod
@@ -384,6 +385,10 @@ async def lifespan(app: FastAPI):
     app.state.settings = settings
     app.state.worker = Worker(settings)
     app.state.folders = FolderStore(settings.db_path)
+    app.state.verifier = None
+    app.state.groups = GroupDirectory.from_key_file(settings.google_groups_sa_key_file)
+    if not settings.session_secret or not settings.admin_cognito_client_id:
+        log.error("sign-in is switched off until SESSION_SECRET and ADMIN_COGNITO_CLIENT_ID are both set; every page will refuse")
     app.state.worker.start()
     threading.Thread(target=health_loop, args=(settings, app.state.worker), name="glue-health", daemon=True).start()
     yield
@@ -398,7 +403,7 @@ def _static_version() -> str:
     import hashlib
 
     h = hashlib.sha1()
-    for name in ("app.css", "app.js", "boot.js"):
+    for name in ("app.css", "app.js", "boot.js", "auth.js"):
         try:
             with open(os.path.join(os.path.dirname(__file__), "static", name), "rb") as f:
                 h.update(f.read())
@@ -425,9 +430,57 @@ def cross_site(method: str, origin: str | None, fetch_site: str | None, own_orig
 
 
 @app.middleware("http")
+async def require_session(request: Request, call_next):
+    """Deny by default: every route needs a signed-in session except PUBLIC_PATHS and PUBLIC_PREFIXES. A page opened on its own (not in the admin panel's frame) goes to the same page inside admin.hiredue.com, the one place people sign in."""
+    path = request.url.path
+    if path in PUBLIC_PATHS or path.startswith(PUBLIC_PREFIXES):
+        return await call_next(request)
+    s: Settings = request.app.state.settings
+    is_page = request.method in ("GET", "HEAD") and PAGE_PATH.fullmatch(path) is not None
+    here = path + (f"?{request.url.query}" if request.url.query else "")
+    if is_page and request.headers.get("sec-fetch-dest") == "document":
+        return RedirectResponse(admin_page_url(s, here), status_code=302)
+    person = signin.read_session(s.session_secret, request.cookies.get(signin.COOKIE))
+    if person is not None:
+        request.state.person = person
+        return await call_next(request)
+    mode = request.headers.get("sec-fetch-mode")
+    if mode == "navigate" or (mode is None and is_page and "text/html" in request.headers.get("accept", "")):
+        # A form post has no page of its own to come back to; the page it was sent from does.
+        back = here if request.method in ("GET", "HEAD") else _same_site_path(request.headers.get("referer"), s.public_base_url)
+        response: Response = RedirectResponse(f"{s.public_base_url}/auth/embed?next={quote(back, safe='')}", status_code=302 if request.method in ("GET", "HEAD") else 303)
+    else:
+        response = JSONResponse({"detail": "Not signed in. Open the meeting recorder from admin.hiredue.com."}, status_code=401)
+    # The sign-in page skips the token exchange while this cookie looks recent; a session that failed here must not be skipped again, or the two would bounce forever.
+    response.delete_cookie(signin.COMPANION, path="/", secure=True, samesite="lax")
+    return response
+
+
+# Reached without a session: the sign-in handshake itself, the files it and every page load, Attendee's signed webhook (it sends no cookie) and the liveness check. Prefetch rules name URL patterns only.
+PUBLIC_PATHS = frozenset({"/health", "/attendee/webhook", "/speculation-rules.json"})
+PUBLIC_PREFIXES = ("/auth/", "/assets/")
+# The HTML pages a person opens: these, and only these, are sent to admin.hiredue.com when opened outside the frame. Downloads, video, images and /data/ are left alone.
+PAGE_PATH = __import__("re").compile(r"/(?:meetings|calendar|directories(?:/[^/]+)?|status|vocabulary|recordings|r/[^/]+)?")
+
+
+def admin_page_url(s: Settings, path: str) -> str:
+    """Where a person sees this site's path: inside the admin panel's Meeting recorder section."""
+    return f"{s.admin_url}/meeting-recorder{path}"
+
+
+def _same_site_path(url: str | None, own_base: str) -> str:
+    """The path and query of a URL on this site, or /meetings for anything else."""
+    if url:
+        parts, own = urlsplit(url), urlsplit(own_base)
+        if parts.netloc == own.netloc:
+            return signin.safe_next(parts.path + (f"?{parts.query}" if parts.query else ""))
+    return "/meetings"
+
+
+@app.middleware("http")
 async def refuse_cross_site_writes(request: Request, call_next):
-    """Cloudflare Access's cookie rides along on a form another site submits, so without this any page a HireDue person opens could queue uploads or add viewers as them. The Attendee webhook is server-to-server and signed, so it is exempt."""
-    if request.url.path != "/attendee/webhook":
+    """The session cookie rides along on a form another hiredue.com site submits (SameSite=Lax treats every hiredue.com host as the same site), so without this a page there could queue uploads or add viewers as the person. The Attendee webhook is server-to-server and signed, and sign-out is harmless and is sent by admin.hiredue.com, so both are exempt."""
+    if request.url.path not in ("/attendee/webhook", "/auth/logout"):
         own = urlsplit(request.app.state.settings.public_base_url)
         if cross_site(request.method, request.headers.get("origin"), request.headers.get("sec-fetch-site"), f"{own.scheme}://{own.netloc}"):
             return JSONResponse({"detail": "cross-site request refused"}, status_code=403)
@@ -443,7 +496,8 @@ async def asset_cache_headers(request: Request, call_next):
     elif "text/html" in response.headers.get("content-type", ""):
         # no-cache, not no-store: every normal load still asks the server, but Back and Forward can restore the page from the browser's back/forward cache instantly (no-store keeps pages out of it). private keeps Cloudflare and any proxy from storing a person's page.
         # The watch page is no-store on purpose: it holds the transcript and notes, so Back after a Cloudflare sign-out or a revoked share must not show it from the browser's cache.
-        response.headers["Cache-Control"] = "no-store" if WATCH_PAGE.fullmatch(request.url.path) else "private, no-cache"
+        # The sign-in page is the same for everyone with the same next, so the admin panel's frame can reuse it for ten minutes.
+        response.headers["Cache-Control"] = "no-store" if WATCH_PAGE.fullmatch(request.url.path) else "public, max-age=600" if request.url.path == "/auth/embed" else "private, no-cache"
         response.headers["Content-Security-Policy"] = csp_for(request.app.state.settings)
         response.headers["Speculation-Rules"] = f'"{request.app.state.settings.public_base_url}{SPECULATION_PATH}?v={SPECULATION_VERSION}"'
     return response
@@ -468,8 +522,8 @@ WATCH_PAGE = __import__("re").compile(r"/r/[^/]+")
 
 
 def speculation_rules(prefix: str) -> dict[str, Any]:
-    """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, every prefix Caddy sends to Attendee, the old /glue alias), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi (sign-out), links opening a tab or a download, and same-page #links."""
-    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health", "/health/*", "/static/*", "/glue/*", "/assets/*", "/status", "/status/*", "/jobs", "/cdn-cgi/*"]
+    """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, every prefix Caddy sends to Attendee, the old /glue alias), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi, the sign-in pages (/auth/*), links opening a tab or a download, and same-page #links."""
+    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health", "/health/*", "/static/*", "/glue/*", "/assets/*", "/status", "/status/*", "/jobs", "/cdn-cgi/*", "/auth/*"]
     where = [{"href_matches": prefix + "/*"}, *({"not": {"href_matches": prefix + p}} for p in skip), {"not": {"selector_matches": "[target=_blank], [download], [href^='#'], [data-no-prefetch]"}}]
     return {"prefetch": [{"source": "document", "where": {"and": where}, "eagerness": "moderate"}]}
 
@@ -523,6 +577,67 @@ CSP = "; ".join((
 @app.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+def _verifier(request: Request) -> signin.TokenVerifier:
+    """Built on first use from the settings, so a test can put its own (with a local key set) on app.state.verifier."""
+    if getattr(request.app.state, "verifier", None) is None:
+        s: Settings = request.app.state.settings
+        request.app.state.verifier = signin.TokenVerifier(s.admin_cognito_region, s.admin_cognito_pool_id, s.admin_cognito_client_id, s.email_domain)
+    return request.app.state.verifier
+
+
+def _own_origin(s: Settings) -> str:
+    own = urlsplit(s.public_base_url)
+    return f"{own.scheme}://{own.netloc}"
+
+
+@app.get("/auth/embed")
+def auth_embed(request: Request):
+    """The sign-in handshake the admin panel loads in its frame: asks the panel for its Google sign-in token, swaps it for a session (POST /auth/session) and moves on to next. Opened on its own, it sends the person to the same page inside admin.hiredue.com (auth.js)."""
+    s: Settings = request.app.state.settings
+    nxt = signin.safe_next(request.query_params.get("next"))
+    return templates.TemplateResponse(request, "auth.html", {"static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "next": nxt, "admin_url": s.admin_url, "embed_origins": " ".join(s.embed_origins)})
+
+
+@app.post("/auth/session")
+async def auth_session(request: Request):
+    """Swaps the admin panel's Cognito ID token for this site's session cookie. Only the sign-in page on this site may call it, so another site cannot plant its own session here."""
+    s: Settings = request.app.state.settings
+    if (request.headers.get("origin") or "").rstrip("/") != _own_origin(s):
+        return JSONResponse({"reason": "Sign-in must come from the meeting recorder's own page."}, status_code=403)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    token = body.get("token") if isinstance(body, dict) else None
+    if not isinstance(token, str) or not token:
+        return JSONResponse({"reason": "No sign-in token was sent."}, status_code=401)
+    try:
+        person = await run_in_threadpool(_verifier(request).verify, token)
+        value = signin.session_value(s.session_secret, person)
+    except signin.SignInRefused as e:
+        return JSONResponse({"reason": e.reason}, status_code=e.status)
+    log.info("signed in %s through the admin panel (%d groups)", person.email, len(person.groups))
+    response = Response(status_code=204)
+    # Lives as long as the session inside it: the admin token's expiry plus a few minutes, never more than SESSION_TTL_S.
+    max_age = max(0, person.until - int(time.time()))
+    response.set_cookie(signin.COOKIE, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
+    response.set_cookie(signin.COMPANION, signin.companion_value(person), max_age=max_age, path="/", secure=True, httponly=False, samesite="lax")
+    return response
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request) -> Response:
+    """Called by admin.hiredue.com when someone signs out there; clears both cookies and needs no session. Only the recorder itself and the sites allowed to frame it may sign people out, so no other site can log someone out as a nuisance."""
+    s: Settings = request.app.state.settings
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin != _own_origin(s) and origin not in s.embed_origins:
+        return JSONResponse({"reason": "Sign-out must come from the meeting recorder or the admin panel."}, status_code=403)
+    response = Response(status_code=204)
+    response.delete_cookie(signin.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
+    response.delete_cookie(signin.COMPANION, path="/", secure=True, samesite="lax")
+    return response
 
 
 @app.post("/attendee/webhook")
@@ -585,9 +700,22 @@ def sync_now(request: Request) -> dict[str, str]:
 templates = Jinja2Templates(directory=os.path.join(os.path.dirname(__file__), "templates"))
 
 
+def _person(request: Request) -> signin.Person:
+    """The signed-in person require_session found; every route but the public ones has one."""
+    person = getattr(request.state, "person", None)
+    if person is None:
+        raise HTTPException(status_code=401, detail="Not signed in. Open the meeting recorder from admin.hiredue.com.")
+    return person
+
+
 def _user(request: Request) -> str:
-    s: Settings = request.app.state.settings
-    return access.user_email(request, s.access_aud, s.access_team_domain)
+    return _person(request).email
+
+
+def _groups(request: Request) -> frozenset[str]:
+    """The person's Google groups at sign-in, for recordings shared with a group. No person means no groups, which can only ever grant less; who the person is still comes from _user."""
+    person = getattr(request.state, "person", None)
+    return person.groups if person is not None else frozenset()
 
 
 def _founder(request: Request) -> str:
@@ -670,7 +798,7 @@ def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
     with timed(request, "render"):
-        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "founder": str(ctx.get("user") or "") in s.admin_emails, "upload_accept": uploads_mod.ACCEPT, "embed_origins": " ".join(s.embed_origins), **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "founder": str(ctx.get("user") or "") in s.admin_emails, "upload_accept": uploads_mod.ACCEPT, "embed_origins": " ".join(s.embed_origins), "admin_url": s.admin_url, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -870,7 +998,7 @@ async def email_notes(bot_id: str, request: Request):
             return _back(request, err=str(e.detail), path=back)
         raise
     st = worker.jobs.state(bot_id)
-    manager = _access(request).can_manage(user, bot_id)
+    manager = _access(request).can_manage(user, bot_id, _groups(request))
     if not st.get("notes_md"):
         return _back(request, err="That recording has no notes yet.", path=back)
     people = (st.get("event") or {}).get("people", [])
@@ -1042,6 +1170,27 @@ def _access(request: Request) -> RecordingAccess:
     return RecordingAccess(request.app.state.worker.jobs, s.admin_emails, s.email_domain)
 
 
+def _group_directory(request: Request) -> GroupDirectory | None:
+    return getattr(request.app.state, "groups", None)
+
+
+def _panel(request: Request, bot_id: str) -> list[dict[str, Any]]:
+    """The Access panel's rows, with each shared group's name from the Directory list (its address when the list cannot be loaded)."""
+    directory = _group_directory(request)
+    return _access(request).panel(bot_id, directory.names() if directory is not None else {})
+
+
+@app.get("/data/groups")
+def list_groups(request: Request):
+    """The organisation's Google groups for the Access dialog's 'Share with a group' picker: [{email, name}], read live from Google and cached for ten minutes. 503 when they could not be loaded, so the picker can say so instead of showing an empty list."""
+    _user(request)
+    directory = _group_directory(request)
+    found = directory.list() if directory is not None else None
+    if found is None:
+        return JSONResponse({"detail": "Google groups could not be loaded right now."}, status_code=503)
+    return found
+
+
 def _folders(request: Request) -> FolderStore:
     return request.app.state.folders
 
@@ -1052,7 +1201,7 @@ def _blobs(request: Request) -> RecordingBlobs:
 
 
 def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
-    if not _access(request).can_view(user, bot_id):
+    if not _access(request).can_view(user, bot_id, _groups(request)):
         raise HTTPException(status_code=404, detail="no such recording")
     return request.app.state.worker.jobs.get(bot_id)
 
@@ -1060,7 +1209,7 @@ def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
 def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
     """Every route that changes a recording or copies it somewhere goes through here: 404 for someone who cannot open it, 403 for a viewer who may not manage it, 409 when it is deleted (a founder must restore it first)."""
     job = _viewable(request, user, bot_id)
-    if not _access(request).can_manage(user, bot_id):
+    if not _access(request).can_manage(user, bot_id, _groups(request)):
         raise HTTPException(status_code=403, detail="only founders and people on the invite can do this")
     _not_deleted(job)
     return job
@@ -1077,12 +1226,13 @@ def _visible(request: Request, user: str) -> list[dict[str, Any]]:
     jobs = request.app.state.worker.jobs
 
     def compute() -> list[dict[str, Any]]:
-        rows = dashboard.recorded_meetings(jobs.memo("listing", lambda: jobs.listing(5000)), user, s.admin_emails, s.email_domain, jobs.memo("grants", jobs.all_viewers))
+        rows = dashboard.recorded_meetings(jobs.memo("listing", lambda: jobs.listing(5000)), user, s.admin_emails, s.email_domain, jobs.memo("grants", jobs.all_viewers), groups)
         # Newest meeting first by when it happened, not by when its job row last changed: pressing Upload to YouTube on an old call must not move it to the top.
         return sorted(rows, key=lambda r: dashboard._ist(r["start_time"] or r["created_at"]) or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
 
+    groups = _groups(request)
     with timed(request, "listing"):
-        return jobs.memo(f"visible:{user}", compute)
+        return jobs.memo(f"visible:{user}:{','.join(sorted(groups))}", compute)
 
 
 def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1233,7 +1383,7 @@ def _image(request: Request, bot_id: str, which: str) -> Response:
     user = _user(request)
     jobs = request.app.state.worker.jobs
     info = jobs.image_info(bot_id)
-    if info is None or info["purged_at"] or (info["deleted_at"] and user not in s.admin_emails) or not access.can_view_recording(user, {"event": {"people": info["people"]}}, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
+    if info is None or info["purged_at"] or (info["deleted_at"] and user not in s.admin_emails) or not access.can_view_recording(user, {"event": {"people": info["people"]}}, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain, _groups(request)):
         raise HTTPException(status_code=404, detail="no such recording")
     name = info["thumb"] if which == "thumb" else info["strip"]
     if not name:
@@ -1301,7 +1451,7 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     acc = _access(request)
     series_id = job["state"].get("series_id")
     series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
-    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), everyone=acc.everyone(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id, _groups(request)), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
 
 
 async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
@@ -1331,11 +1481,15 @@ async def add_viewer(bot_id: str, request: Request):
     _manageable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
+        """Body {"email": person} or {"group": group address} (the 'Share with a group' picker)."""
         try:
-            _access(request).add(bot_id, str(body.get("email", "")), by=user)
+            if body.get("group"):
+                _access(request).add_group(bot_id, str(body["group"]), by=user)
+            else:
+                _access(request).add(bot_id, str(body.get("email", "")), by=user)
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {"viewers": _access(request).panel(bot_id)}
+        return {"viewers": _panel(request, bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}#access", "Access updated.", work)
 
@@ -1349,7 +1503,7 @@ async def set_everyone(bot_id: str, request: Request):
     def work(body: dict[str, Any]) -> dict[str, Any]:
         on = body.get("on")
         _access(request).set_everyone(bot_id, on is True or str(on).lower() in ("1", "true", "on"), by=user)
-        return {"everyone": _access(request).everyone(bot_id) is not None, "viewers": _access(request).panel(bot_id)}
+        return {"everyone": _access(request).everyone(bot_id) is not None, "viewers": _panel(request, bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}#access", "Access updated.", work)
 
@@ -1361,11 +1515,15 @@ async def remove_viewer(bot_id: str, request: Request):
     _manageable(request, user, bot_id)
 
     def work(body: dict[str, Any]) -> dict[str, Any]:
+        group = request.query_params.get("group") or str(body.get("group", ""))
         try:
-            _access(request).remove(bot_id, request.query_params.get("email") or str(body.get("email", "")))
+            if group:
+                _access(request).remove_group(bot_id, group)
+            else:
+                _access(request).remove(bot_id, request.query_params.get("email") or str(body.get("email", "")))
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
-        return {"viewers": _access(request).panel(bot_id)}
+        return {"viewers": _panel(request, bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}#access", "Access removed.", work)
 
@@ -1736,7 +1894,7 @@ def watch(bot_id: str, request: Request):
     options = _folder_options(request, rows)
     in_folders = fs.folders_of(bot_id)
     mine = {f["id"] for f in in_folders}
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), everyone=acc.everyone(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id, _groups(request)), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")
@@ -1809,7 +1967,7 @@ def calendar_page(request: Request):
         listing = worker.jobs.memo("listing", lambda: worker.jobs.listing(5000))
         grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
         hidden = worker.jobs.memo("deleted_events", worker.jobs.deleted_event_ids) if show_all else frozenset()
-    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants, hidden_events=hidden, canary_ids=_canary_ids(worker) if show_all else frozenset(), no_rec_tag=s.no_rec_tag)
+    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants, hidden_events=hidden, canary_ids=_canary_ids(worker) if show_all else frozenset(), no_rec_tag=s.no_rec_tag, groups=_groups(request))
     with timed(request, "colors"):
         _paint(request, items, user)
     agenda: list[dict[str, Any]] = []

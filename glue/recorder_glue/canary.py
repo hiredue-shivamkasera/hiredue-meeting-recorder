@@ -458,7 +458,7 @@ class CanaryRunner:
         if not to:
             return
         try:
-            body = failure_email(run, self.store.last_pass(), self.attendee_commit, getattr(self.s, "public_base_url", ""), self.clock())
+            body = failure_email(run, self.store.last_pass(), self.attendee_commit, getattr(self.s, "admin_url", "") + "/meeting-recorder", self.clock())
             self.google().send_email(self.s.email_from, to, EMAIL_SUBJECT, body, plain=True)
         except Exception:  # noqa: BLE001
             log.exception("recorder canary: the failure email could not be sent")

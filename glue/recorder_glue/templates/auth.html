@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en" class="h-full" data-admin-url="{{ admin_url }}" data-embed-origins="{{ embed_origins }}" data-next="{{ next }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signing in · Meeting recorder</title>
+<link rel="stylesheet" href="{{ static_base }}/app.css?v={{ static_v }}">
+<script src="{{ static_base }}/boot.js?v={{ static_v }}"></script>
+<script src="{{ static_base }}/auth.js?v={{ static_v }}" defer></script>
+</head>
+<body class="min-h-full">
+<main class="empty">
+  <p class="font-medium" id="auth-title">Signing you in</p>
+  <p class="max-w-md text-sm text-muted-foreground" id="auth-message" role="status">Waiting for admin.hiredue.com.</p>
+</main>
+</body>
+</html>

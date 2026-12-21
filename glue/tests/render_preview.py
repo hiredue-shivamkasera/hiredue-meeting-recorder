@@ -8,12 +8,13 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 DB = "/tmp/preview.sqlite3"
-os.environ.update({"DB_PATH": DB, "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com"})
+os.environ.update({"DB_PATH": DB, "WORK_DIR": "/tmp", "ATTENDEE_WEBHOOK_SECRET": "", "PUBLIC_BASE_URL": "https://meetings.hiredue.com", "SESSION_SECRET": "preview", "ADMIN_URL": ""})  # no ADMIN_URL, so boot.js leaves the preview files open on their own instead of sending them to the admin panel
 if os.path.exists(DB):
     os.remove(DB)
 from fastapi.testclient import TestClient  # noqa: E402
 
 from recorder_glue import app as app_mod  # noqa: E402
+from recorder_glue import signin  # noqa: E402
 from recorder_glue import status as status_mod  # noqa: E402
 from recorder_glue.config import Settings  # noqa: E402
 from recorder_glue.folders import FolderStore  # noqa: E402
@@ -332,11 +333,15 @@ def rewrite(text):
     return re.sub(r'https://meetings\.hiredue\.com/data/cards\?folder=all&amp;q=&amp;offset=24', "./cards-2.html", text)
 
 
-r = TestClient(app).get("/data/cards?folder=all&q=&offset=24", headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"]})
+def signed_in(email):
+    return {"Cookie": f"{signin.COOKIE}={signin.session_value('preview', signin.Person(email, frozenset(), int(datetime.now(timezone.utc).timestamp())))}"}
+
+
+r = TestClient(app).get("/data/cards?folder=all&q=&offset=24", headers=signed_in(TEAM["shivam"]))
 open(f"{OUT}/cards-2.html", "w").write(rewrite(r.text))
 for name, (path, h, *who) in pages.items():
     app_mod._health = lambda request, h=h or health_ok: h
-    r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": who[0] if who else TEAM["shivam"], "Accept": "text/html"})
+    r = TestClient(app).get(path, headers={**signed_in(who[0] if who else TEAM["shivam"]), "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
     html = rewrite(r.text)
     html = html.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/prod1/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
