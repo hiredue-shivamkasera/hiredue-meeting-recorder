@@ -52,4 +52,51 @@ The browser gets a write link for one blob under `uploads/`, valid three hours. 
 
 ## Inside the admin panel
 
-admin.hiredue.com/meeting-recorder shows these same pages in a frame (admin panel repo `hiredue-dev/hiredue-crm`). This app stays where it is: the CSP `frame-ancestors` lists `EMBED_ORIGINS` (default `https://admin.hiredue.com`), a framed page hides its own sidebar, tab bar and footer (`html[data-embed]`, set by `boot.js` before paint), and `app.js` posts `{type: "meeting-recorder:page", path, title}` to the parent after each load and each `replaceState`, so the admin address bar follows. Sign-in stays Cloudflare Access.
+admin.hiredue.com/meeting-recorder shows these same pages in a frame (admin panel repo `hiredue-dev/hiredue-crm`). This app stays where it is: the CSP `frame-ancestors` lists `EMBED_ORIGINS` (default `https://admin.hiredue.com`), a framed page hides its own sidebar, tab bar and footer (`html[data-embed]`, set by `boot.js` before paint), and `app.js` posts `{type: "meeting-recorder:page", path, title}` to the parent after each load and each `replaceState`, so the admin address bar follows.
+
+### Sign-in
+
+People sign in once, at admin.hiredue.com, with Google (the admin Cognito pool `ap-south-1_LRq66WSxj`). Nobody signs in at meetings.hiredue.com, and Cloudflare Access no longer guards the glue: it covers only Attendee's own prefixes (`/accounts /admin /projects /schema /version`). The glue refuses every request without its own session.
+
+```mermaid
+sequenceDiagram
+    participant Admin as admin.hiredue.com/meeting-recorder
+    participant Embed as meetings.hiredue.com/auth/embed (frame)
+    participant Glue as recorder-glue
+    Admin->>Embed: iframe src /auth/embed?next=/r/bot_x
+    Embed->>Admin: postMessage meeting-recorder:auth-needed
+    Admin->>Embed: postMessage meeting-recorder:token (Cognito ID token)
+    Embed->>Glue: POST /auth/session {token}
+    alt token accepted
+        Glue-->>Embed: 204 + mr_session cookie (8 hours)
+        Embed->>Glue: GET /r/bot_x with the cookie
+    else token refused
+        Glue-->>Embed: 401 or 403 {reason}
+        Embed->>Admin: postMessage meeting-recorder:auth-failed {reason}
+    end
+```
+
+- `POST /auth/session` checks the token's signature against the pool's keys, the issuer, the audience (`ADMIN_COGNITO_CLIENT_ID`), `token_use` = `id`, expiry, an @hiredue.com email, and that `hiredue_access` is `*` or contains `meetings`. It accepts calls only from the recorder's own origin. It sets `mr_session` (HttpOnly, signed with `SESSION_SECRET`: email, Google groups from `cognito:groups`, issue time) and `mr_who` (readable: email and issue time).
+- The sign-in page reuses a session younger than 50 minutes for the same email and otherwise exchanges the token again, so a change to someone's Google groups reaches the recorder within the hour.
+- A page request without a session goes to `/auth/embed?next=<path>`; a data request gets 401, and `app.js` then reloads through `/auth/embed`.
+- A page opened on its own (`Sec-Fetch-Dest: document`, or `boot.js` for browsers that do not send it) goes to `ADMIN_URL/meeting-recorder/<path>`, so old meetings.hiredue.com links still work. Links the recorder sends out (Doc header, video description, the daily check's email) already point there.
+- Signing out of the admin panel posts to `/auth/logout`, which clears both cookies.
+- Public without a session: `/auth/*`, `/assets/*`, `/health`, `/speculation-rules.json` and `/attendee/webhook` (Attendee sends no cookie; the body is HMAC-signed).
+
+### Sharing with a Google group
+
+The watch page's Access dialog has "Share with a group". The list comes live from the Admin SDK Directory API (`GET /data/groups`, cached ten minutes), read by a service account that holds the Workspace "Groups Reader" admin role. A group grant is stored in `recording_access` as `group:<group email>`, and a person can open the recording when that group is in their `cognito:groups` at sign-in. If the key is missing or Google refuses, the picker says so and the rest of the dialog works.
+
+### Settings
+
+| Variable | Production value |
+|---|---|
+| `ADMIN_URL` | `https://admin.hiredue.com` (default) |
+| `ADMIN_COGNITO_REGION` | `ap-south-1` (default) |
+| `ADMIN_COGNITO_POOL_ID` | `ap-south-1_LRq66WSxj` (default) |
+| `ADMIN_COGNITO_CLIENT_ID` | The admin web app's client id in that pool. Empty refuses every sign-in |
+| `SESSION_SECRET` | A long random string (`openssl rand -hex 32`), from `.secrets/secrets.json` → `meeting_recorder.session_secret`. Empty refuses every sign-in; changing it signs everyone out |
+| `GOOGLE_GROUPS_SA_KEY_FILE` | `/data/google-groups-reader.json`, the service account's JSON key, copied into the glue's volume |
+| `EMBED_ORIGINS` | `https://admin.hiredue.com` (default) |
+
+`ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` are gone.
