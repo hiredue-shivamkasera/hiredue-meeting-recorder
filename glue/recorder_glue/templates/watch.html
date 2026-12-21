@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
-{% from "_cards.html" import folder_picker %}
+{% from "_cards.html" import folder_picker, delete_dialog, purge_dialog %}
 {% block title %}{{ r.meta.title }}{% endblock %}
 {% block width %}max-w-[1400px]{% endblock %}
 {% set playable = look.has_video and not r.skipped %}
@@ -22,7 +22,10 @@
 {%- endmacro %}
 
 {% block body %}
-
+{% if r.deleted %}<div class="mb-4 flex flex-col gap-3 rounded-lg border border-warn-line bg-warn px-4 py-3 text-sm text-warn-foreground sm:flex-row sm:items-center sm:justify-between" role="status" data-deleted-banner>
+  <p class="flex items-start gap-2">{{ icon('trash', 'mt-0.5 h-4 w-4 shrink-0') }}<span>Deleted by {{ r.deleted.by_name }} on {{ r.deleted.at_label }}. It will be removed for good on {{ r.deleted.purge_label }}. Only founders can see it.</span></p>
+  <div class="flex shrink-0 gap-2">{% if not r.deleted.purging %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/restore"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form>{% endif %}<a class="btn btn-destructive-outline btn-sm" href="#purge-{{ r.bot_id }}" data-dialog>{{ icon('trash', 'h-3.5 w-3.5') }}Delete now</a></div>
+</div>{% endif %}
 
 <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_21rem]">
   <div class="min-w-0">
@@ -71,11 +74,11 @@
         {% for t in crumbs %}<nav aria-label="In folder {{ t|map(attribute='name')|join(' / ') }}"><ol class="crumbs">
           <li>{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories">Directories</a></li>
           {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}{% if loop.last and colors_by_id.get(f.id) %}<span class="cdot fc-{{ colors_by_id[f.id] }}" aria-hidden="true"></span>{% endif %}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
-        </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a><span aria-hidden="true">·</span><a class="font-medium text-foreground" href="#folder-picker" data-dialog>Add to a folder</a></p>{% endfor %}
+        </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a>{% if not r.deleted %}<span aria-hidden="true">·</span><a class="font-medium text-foreground" href="#folder-picker" data-dialog>Add to a folder</a>{% endif %}</p>{% endfor %}
       </div>
     </div>
 
-    <div id="actions" class="act-bar mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
+    {% if not r.deleted %}<div id="actions" class="act-bar mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
       <div class="act-row">
         {% if playable %}<a class="btn btn-primary btn-sm act-dl" href="{{ base }}{{ r.links.download }}" title="Download the MP4" aria-label="Download the MP4">{{ icon('download', 'h-3.5 w-3.5') }}<span class="act-label">Download</span></a>{% endif %}
         {% if not r.skipped %}
@@ -90,13 +93,14 @@
         <a class="btn btn-ghost btn-xs" href="#folder-picker" data-dialog title="Folders this recording is in">{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="act-count">{{ in_folders|length }}</span>{% endif %}</a>
         {% if r.links.drive %}<a class="btn btn-ghost btn-xs" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open the Drive copy in a new tab">{{ icon('external', 'h-3.5 w-3.5') }}Open on Drive</a>{% endif %}
         <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ r.access.viewers|length }}</span></a>
+        {% if founder %}<a class="btn btn-ghost btn-xs text-danger-foreground" href="#delete-recording" data-dialog title="Hide it now; founders can restore it for 30 days">{{ icon('trash', 'h-3.5 w-3.5') }}Delete recording…</a>{% endif %}
       </div>
       {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc'), ('notes', 'Regenerating the notes')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-xs text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
       {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-warn px-3 py-2 text-xs text-warn-foreground">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Drive</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
       {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
       {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
       {% if r.emailed %}<p class="mt-3 text-xs text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}
-    </div>
+    </div>{% endif %}
 
     <section class="card mt-6" aria-label="Notes and transcript">
       <div class="flex items-center justify-between gap-3 border-b px-4 sm:px-6" role="tablist" aria-label="Notes and transcript" data-tabs>
@@ -109,13 +113,13 @@
         {% set regen = r.actions.notes %}
         {% if r.notes_md %}<div class="mb-4 flex flex-wrap items-center justify-between gap-2"><p class="text-xs text-muted-foreground">{% if regen.status in ('queued', 'running') %}Rewriting the notes with the current vocabulary…{% elif r.regenerated_after_doc %}Regenerated after the Google Doc was made; the Doc still has the earlier notes.{% else %}Written by AI, spelling names from the {% if staff %}<a class="underline underline-offset-4 hover:text-foreground" href="{{ base }}/vocabulary">vocabulary</a>{% else %}vocabulary{% endif %}.{% endif %}</p>
           <div class="ml-auto flex items-center gap-2">
-            {% if r.access.can_manage and r.transcript_lines %}{% if regen.status in ('queued', 'running') %}<button class="btn btn-ghost btn-sm" type="button" disabled>{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}Regenerating…</button>{% else %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/notes" data-action-form class="inline-flex"><button class="btn btn-ghost btn-sm" type="submit" title="Fixes the transcript and rewrites these notes with the current Vocabulary list. Nothing is uploaded{% if r.links.doc %}, and the Google Doc keeps its text{% endif %}.">{{ icon('retry', 'h-3.5 w-3.5') }}Regenerate notes</button></form>{% endif %}{% endif %}
+            {% if r.access.can_manage and r.transcript_lines and not r.deleted %}{% if regen.status in ('queued', 'running') %}<button class="btn btn-ghost btn-sm" type="button" disabled>{{ icon('loader', 'h-3.5 w-3.5 motion-safe:animate-spin') }}Regenerating…</button>{% else %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/actions/notes" data-action-form class="inline-flex"><button class="btn btn-ghost btn-sm" type="submit" title="Fixes the transcript and rewrites these notes with the current Vocabulary list. Nothing is uploaded{% if r.links.doc %}, and the Google Doc keeps its text{% endif %}.">{{ icon('retry', 'h-3.5 w-3.5') }}Regenerate notes</button></form>{% endif %}{% endif %}
             <button class="btn btn-outline btn-sm" type="button" data-copy-from="notes-src">{{ icon('copy', 'h-3.5 w-3.5') }}<span data-copy-label>Copy notes</span></button>
           </div></div>
         <div class="scroll-box -mx-2 px-2"><article class="prose-notes">{{ notes }}</article></div>
         <script type="application/json" id="notes-src">{{ r.notes_md|tojson }}</script>
         {% elif r.skipped %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="text-sm text-muted-foreground">Nobody joined, so there was nothing to write down.</p></div>
-        {% elif r.status == 'failed' %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="max-w-md text-sm text-muted-foreground">Processing stopped before the notes were written: {{ r.error or 'no reason recorded' }}.</p>{% if r.access.can_manage %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/retry" class="mt-4"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-destructive-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Retry from the failed step</button></form>{% endif %}</div>
+        {% elif r.status == 'failed' %}<div class="empty py-8"><p class="font-medium">No notes</p><p class="max-w-md text-sm text-muted-foreground">Processing stopped before the notes were written: {{ r.error or 'no reason recorded' }}.</p>{% if r.access.can_manage and not r.deleted %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/retry" class="mt-4"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-destructive-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Retry from the failed step</button></form>{% endif %}</div>
         {% else %}<div class="empty py-8"><p class="font-medium">Notes are on the way</p><p class="text-sm text-muted-foreground">They are written a few minutes after the transcript is ready. Reload in a minute.</p></div>{% endif %}
       </div>
       <div id="panel-transcript" role="tabpanel" aria-labelledby="tab-transcript" class="p-4 sm:p-6" data-transcript data-transcript-panel>
@@ -167,4 +171,6 @@
   </div>
 </dialog>
 {{ folder_picker(folders, base, r.bot_id, in_folders, here, color_folder) }}
+{% if founder and not r.deleted %}{{ delete_dialog(base, '/meetings', r.bot_id, r.meta.title, r.copies) }}{% endif %}
+{% if founder and r.deleted %}{{ purge_dialog(base, {'bot_id': r.bot_id, 'title': r.meta.title, 'deleted': r.deleted, 'copies': r.copies}) }}{% endif %}
 {% endblock %}

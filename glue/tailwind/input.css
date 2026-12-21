@@ -241,6 +241,9 @@
     .usage-tile { @apply flex min-w-0 flex-col gap-1 rounded-lg border p-4; } .usage-value { @apply mt-1 text-2xl font-semibold tracking-tight; } .usage-of { @apply text-sm font-normal text-muted-foreground; } .usage-sub { @apply text-xs leading-5 text-muted-foreground; }
     .spark { @apply mt-2 block h-8 w-full text-soft; } .spark-base { stroke: hsl(var(--border)); stroke-width: 1; vector-effect: non-scaling-stroke; } .spark-empty { @apply flex items-center text-xs text-muted-foreground; }
     .meter { @apply mt-3 h-2 w-full overflow-hidden rounded-full bg-muted; } .meter-fill { @apply h-full rounded-full bg-soft; } .meter-ok { @apply bg-emerald-500; } .meter-warn { @apply bg-amber-500; } .meter-bad { @apply bg-red-500; }
+    /* v8 Daily Meet check: the last 14 runs as 8px dots, oldest first, in the status dot shades; the title carries the word and the row's badge the verdict. Recently deleted rows on Directories. */
+    .run-dots { @apply mt-2 flex flex-wrap items-center gap-1; } .run-dot { @apply inline-block h-2 w-2 rounded-full; } .run-dot-pass { @apply bg-emerald-500; } .run-dot-fail { @apply bg-red-500; } .run-dot-none { @apply bg-muted-foreground/40; }
+    .del-row { @apply flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:px-6; } .del-thumb { @apply flex h-[72px] w-32 shrink-0 items-center justify-center overflow-hidden rounded-md bg-zinc-900 text-zinc-400; } .del-thumb img { @apply h-full w-full object-cover; }
   }
 
 /* Outside @layer on purpose: templates build these class names from the stored colour (fc-{{ color }}), so Tailwind's content scan never sees them and would drop them from a layer. */

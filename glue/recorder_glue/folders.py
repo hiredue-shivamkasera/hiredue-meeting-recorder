@@ -170,6 +170,13 @@ class FolderStore:
             if folder_id is not None:
                 c.execute("INSERT INTO recording_folders VALUES (?, ?, ?, ?)", (bot_id, folder_id, by, datetime.now(timezone.utc).isoformat()))
 
+    def forget(self, bot_id: str) -> None:
+        """Takes a purged recording out of every folder and drops its colour pick (deletion.py)."""
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM recording_folders WHERE bot_id = ?", (bot_id,))
+            c.execute("DELETE FROM recording_color WHERE bot_id = ?", (bot_id,))
+            c.execute("DELETE FROM recording_folder WHERE bot_id = ?", (bot_id,))
+
     def _paths(self, c: sqlite3.Connection) -> dict[int, list[dict[str, Any]]]:
         """Folder id to its path from the top level down to itself, each step {id, name}."""
         rows = {r["id"]: dict(r) for r in c.execute("SELECT id, name, parent_id FROM folders")}

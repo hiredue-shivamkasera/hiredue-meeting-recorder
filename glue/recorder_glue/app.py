@@ -45,6 +45,10 @@ from . import uploads as uploads_mod
 from . import usage as usage_mod
 from .uploads import UploadProcessor, UploadStore, is_upload
 from .usage import UsageSampler
+from . import canary as canary_mod
+from .canary import CanaryRunner, CanaryStore
+from . import deletion as deletion_mod
+from .deletion import Purger
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -98,6 +102,10 @@ class Worker:
         self.uploads = UploadProcessor(jobs=self.jobs, blobs=self.blobs, settings=settings, pipeline=self.pipeline, busy=self.bot_in_a_call, store=self.upload_store, on_done=self.thumbs.wake)
         # CPU, memory and disk for the Health page, sampled in the background (usage.py). /data is the glue's volume; outside Docker (tests, a laptop) the work directory's filesystem stands in.
         self.usage = UsageSampler(data_path=os.path.dirname(settings.db_path) or "/", blobs=self.blobs)
+        # v8: the daily Meet check (canary.py) and the purge of recordings deleted 30 days ago (deletion.py).
+        self.canary_store = CanaryStore(settings.db_path)
+        self.canary = CanaryRunner(store=self.canary_store, attendee=self.attendee, google=lambda: self.google, blobs=self.blobs, settings=settings, attendee_commit=settings.attendee_commit)
+        self.purger = Purger(jobs=self.jobs, folders=lambda: FolderStore(settings.db_path), blobs=self.blobs, attendee=self.attendee, work_dir=settings.work_dir)
 
     def bot_in_a_call(self) -> bool:
         """True while any bot is joining, waiting, recording or leaving a call: background work that eats CPU (thumbnails) waits for it to end."""
@@ -133,6 +141,11 @@ class Worker:
         threading.Thread(target=self._youtube_check_loop, name="glue-youtube-check", daemon=True).start()
         threading.Thread(target=self.uploads.loop, name="glue-uploads", daemon=True).start()
         threading.Thread(target=self.usage.loop, name="glue-usage", daemon=True).start()
+        threading.Thread(target=self.purger.loop, name="glue-purge", daemon=True).start()
+        if self.s.canary_enabled:
+            threading.Thread(target=self.canary.loop, name="glue-canary", daemon=True).start()
+        else:
+            log.warning("recorder canary switched off (CANARY_ENABLED=false)")
 
     def _youtube_check_loop(self) -> None:
         """At start-up and then daily: flag recordings whose YouTube copy YouTube removed (youtube_check.py)."""
@@ -156,6 +169,7 @@ class Worker:
     def pipeline(self) -> RecordingPipeline:
         p = RecordingPipeline(self.s, self.attendee, self.google, self.jobs)
         p.blobs = self.blobs  # lets the run check the MP4's size when it first stores the blob name
+        p.is_canary = self.canary_store.is_canary
         return p
 
     def request_action(self, bot_id: str, action: str, by: str) -> dict[str, Any]:
@@ -218,6 +232,9 @@ class Worker:
             self._sync_wanted.set()  # requests that pile up while a sync runs collapse into one more
             return
         if kind == "recording":
+            if self.canary_store.is_canary(ref):
+                log.info("bot %s is a daily-check bot; not queued as a recording", ref)
+                return
             self.jobs.upsert(ref)
             if is_upload(ref):
                 self.uploads.enqueue(ref)  # Retry and reprocess of an upload: its own lane, never the Attendee pipeline
@@ -452,7 +469,7 @@ WATCH_PAGE = __import__("re").compile(r"/r/[^/]+")
 
 def speculation_rules(prefix: str) -> dict[str, Any]:
     """The prefetch rules every page points at (Speculation-Rules header): when the pointer rests on a link to another page of this site for about 200 ms, Chrome fetches that page so the click shows it at once. prefix is the site's path under its host ('' at the root). Left out: anything that is not a page (data, assets, every prefix Caddy sends to Attendee, the old /glue alias), the video redirects (/r/*/download and /r/*/stream mint signed Blob links), Health (/status runs live checks against Attendee, Google and the AI host on every load), /jobs and /health, Cloudflare's /cdn-cgi (sign-out), links opening a tab or a download, and same-page #links."""
-    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health", "/health/*", "/static/*", "/glue/*", "/assets/*", "/status", "/jobs", "/cdn-cgi/*"]
+    skip = ["/r/*/download", "/r/*/stream", "/data/*", "/api/*", "/admin/*", "/accounts/*", "/bot_sso/*", "/external_webhooks/*", "/projects/*", "/schema/*", "/version/*", "/health", "/health/*", "/static/*", "/glue/*", "/assets/*", "/status", "/status/*", "/jobs", "/cdn-cgi/*"]
     where = [{"href_matches": prefix + "/*"}, *({"not": {"href_matches": prefix + p}} for p in skip), {"not": {"selector_matches": "[target=_blank], [download], [href^='#'], [data-no-prefetch]"}}]
     return {"prefetch": [{"source": "document", "where": {"and": where}, "eagerness": "moderate"}]}
 
@@ -524,6 +541,8 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
         return {"status": "sync queued"}
     if is_upload(payload.get("bot_id")):
         return {"status": "ignored"}  # Attendee never issues up_ ids; a webhook naming one must not touch an uploaded recording
+    if _is_canary(worker, payload):
+        return {"status": "ignored: daily check bot"}  # the daily Meet check's bot never becomes a recording; its own loop watches it
     if trigger == "bot.state_change" and data.get("event_type") == "post_processing_completed":
         worker.enqueue("recording", payload["bot_id"])
         return {"status": "recording queued", "bot_id": payload["bot_id"]}
@@ -534,10 +553,20 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
     return {"status": "ignored"}
 
 
+def _is_canary(worker: Any, payload: dict[str, Any]) -> bool:
+    """A webhook about a daily-check bot: canary=true in the bot's metadata (Attendee sends it as bot_metadata), or an id the check recorded."""
+    if canary_mod.is_canary_bot({"metadata": payload.get("bot_metadata")}):
+        return True
+    store = getattr(worker, "canary_store", None)
+    return bool(store is not None and store.is_canary(payload.get("bot_id")))
+
+
 @app.post("/reprocess/{bot_id}")
 def reprocess(bot_id: str, request: Request) -> dict[str, str]:
     _founder(request)
     worker: Worker = request.app.state.worker
+    if worker.jobs.is_deleted(bot_id):
+        raise HTTPException(status_code=409, detail="that recording is deleted; restore it first")
     worker.jobs.upsert(bot_id)
     worker.jobs.reset_for_retry(bot_id)
     worker.enqueue("recording", bot_id)
@@ -603,14 +632,14 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         return [m.get("id", "") for m in r.json().get("data", [])]
 
     def recording_now() -> dict[str, Any]:
-        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {(b.get('state') or '').replace('_', ' ')}" for b in worker.attendee.active_bots() if b.get("state") in dashboard.IN_CALL_STATES]
+        live = [f"{(b.get('metadata') or {}).get('title', b.get('id'))}: {(b.get('state') or '').replace('_', ' ')}" for b in worker.attendee.active_bots() if b.get("state") in dashboard.IN_CALL_STATES and not canary_mod.is_canary_bot(b)]
         return status_mod.ok(f"{len(live)} bot(s) in a call", rows=live)
 
     deps: dict[str, status_mod.CheckFn] = {
         "attendee_api": lambda: status_mod.ok(worker.attendee.ping()),
         "attendee_containers": lambda: status_mod.check_containers(status_mod.docker_containers(s.docker_socket)),
         "calendar": lambda: status_mod.check_calendar(worker.attendee.calendar(s.attendee_calendar_id)),
-        "upcoming": lambda: status_mod.check_upcoming(list(worker.attendee.calendar_events(s.attendee_calendar_id)), s.recorder_email, now),
+        "upcoming": lambda: status_mod.check_upcoming(list(worker.attendee.calendar_events(s.attendee_calendar_id)), s.recorder_email, now, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag),
         "google": lambda: status_mod.ok(worker.google.probe(s.drive_root_folder_id, s.doc_template_id)),
         "ai_models": lambda: status_mod.check_models(models(), s.transcription_model, s.notes_model),
         "disk": lambda: status_mod.check_disk(s.work_dir if os.path.exists(s.work_dir) else "/"),
@@ -619,8 +648,16 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "gmail_invites": lambda: status_mod.check_gmail_watch(getattr(worker, "gmail_invites", None)),
         "needs_bot": lambda: status_mod.check_needs_bot(worker.jobs.needs_bot()),
         "disk_usage": lambda: usage_mod.disk_check(_usage_snapshot(worker)),
+        "canary": lambda: canary_mod.check(getattr(worker, "canary_store", None), now, enabled=s.canary_enabled, at=s.canary_at),
+        "last_recording": lambda: status_mod.check_last_recording(worker.jobs.memo("listing_all", lambda: worker.jobs.listing(5000, include_deleted=True)), (getattr(worker, "events_cache", None) or (0, []))[1], now, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
+
+
+def _canary_ids(worker: Any) -> frozenset[str]:
+    """Calendar event ids the daily check made (canary_runs), so every view can hide them; empty for a worker without the check (tests, previews)."""
+    store = getattr(worker, "canary_store", None)
+    return store.event_ids() if store is not None else frozenset()
 
 
 def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
@@ -632,7 +669,7 @@ def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
     with timed(request, "render"):
-        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "upload_accept": uploads_mod.ACCEPT, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "founder": str(ctx.get("user") or "") in s.admin_emails, "upload_accept": uploads_mod.ACCEPT, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -711,10 +748,10 @@ def meetings(request: Request):
         options = _folder_options(request, rows)
         memberships = _folders(request).memberships()
         colors = views.FolderColors(options, _folders(request).color_picks())
-        cards, matching = _cards(request, rows, memberships, options, q=q, limit=_page_limit(request), colors=colors)
+        cards, matching = _cards(request, rows, memberships, options, q=q, limit=_page_limit(request), colors=colors, founder=user in s.admin_emails)
     events = calendar_events_cached(request)
     with timed(request, "upcoming"):
-        upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+        upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag)
         tints = views.series_colors([(r["bot_id"], r["series_id"]) for r in rows], colors.by_bot(memberships)) if colors.color else {}
         for m in upcoming:
             m["color"] = tints.get(m["series_id"], "")
@@ -823,9 +860,14 @@ async def email_notes(bot_id: str, request: Request):
     s: Settings = request.app.state.settings
     worker: Worker = request.app.state.worker
     user = _user(request)
-    _viewable(request, user, bot_id)
     form = await request.form()
     back = _safe_path(form.get("back"), "/meetings")
+    try:
+        _not_deleted(_viewable(request, user, bot_id))
+    except HTTPException as e:
+        if e.status_code == 409 and _from_form(request):
+            return _back(request, err=str(e.detail), path=back)
+        raise
     st = worker.jobs.state(bot_id)
     manager = _access(request).can_manage(user, bot_id)
     if not st.get("notes_md"):
@@ -1015,10 +1057,17 @@ def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
 
 
 def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
+    """Every route that changes a recording or copies it somewhere goes through here: 404 for someone who cannot open it, 403 for a viewer who may not manage it, 409 when it is deleted (a founder must restore it first)."""
     job = _viewable(request, user, bot_id)
     if not _access(request).can_manage(user, bot_id):
         raise HTTPException(status_code=403, detail="only founders and people on the invite can do this")
+    _not_deleted(job)
     return job
+
+
+def _not_deleted(job: dict[str, Any] | None) -> None:
+    if job and job.get("deleted_at"):
+        raise HTTPException(status_code=409, detail="This recording is deleted. Restore it from Recently deleted first.")
 
 
 def _visible(request: Request, user: str) -> list[dict[str, Any]]:
@@ -1040,8 +1089,8 @@ def _folder_options(request: Request, rows: list[dict[str, Any]]) -> list[dict[s
     return views.folder_options(_folders(request).tree({r["bot_id"] for r in rows}))
 
 
-def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "", offset: int = 0, limit: int | None = None, only: str = "", colors: views.FolderColors | None = None) -> tuple[list[dict[str, Any]], int]:
-    """The cards for Meetings and Directories, and how many match in all. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw for the slice [offset, offset + limit). Each repeating series is sized over all of rows. colors (views.FolderColors) is built here when the caller has none."""
+def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, set[int]], options: list[dict[str, Any]], folder: str | int = library_mod.FOLDER_ALL, q: str = "", offset: int = 0, limit: int | None = None, only: str = "", colors: views.FolderColors | None = None, founder: bool = False) -> tuple[list[dict[str, Any]], int]:
+    """The cards for Meetings and Directories, and how many match in all. founder adds Delete recording… to each card's menu. rows is everything the viewer can open (_visible); library_mod picks, searches and orders them the way /data/library does, and views.card adds what the grid and list draw for the slice [offset, offset + limit). Each repeating series is sized over all of rows. colors (views.FolderColors) is built here when the caller has none."""
     colors = colors or views.FolderColors(options, _folders(request).color_picks())
     by_id = {r["bot_id"]: r for r in rows}
     year = str(datetime.now(dashboard.IST).year)
@@ -1056,7 +1105,7 @@ def _cards(request: Request, rows: list[dict[str, Any]], memberships: dict[str, 
     out = []
     for item in picked:
         r = by_id[item["bot_id"]]
-        out.append(views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0, colors))
+        out.append({**views.card(r, item["folder_ids"], options, year, series_size.get(r["series_id"], 0) if r["series_id"] else 0, colors), "can_delete": founder})
     return out, len(items)
 
 
@@ -1101,7 +1150,7 @@ def cards_fragment(request: Request):
     memberships = _folders(request).memberships()
     bot = qp.get("bot", "")
     if bot:
-        cards, _ = _cards(request, rows, memberships, options, only=bot)
+        cards, _ = _cards(request, rows, memberships, options, only=bot, founder=user in request.app.state.settings.admin_emails)
         if not cards:
             raise HTTPException(status_code=404, detail="no such recording")
         return _render(request, "_card_page.html", cards=cards, more="")
@@ -1117,7 +1166,7 @@ def cards_fragment(request: Request):
         raise HTTPException(status_code=400, detail="offset is a number") from e
     q = qp.get("q", "").strip()
     with timed(request, "cards"):
-        cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, offset=offset, limit=PAGE_SIZE)
+        cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, offset=offset, limit=PAGE_SIZE, founder=user in request.app.state.settings.admin_emails)
     return _render(request, "_card_page.html", cards=cards, more=_more_url(request, str(folder), q, offset + len(cards), matching), matching=matching)
 
 
@@ -1183,7 +1232,7 @@ def _image(request: Request, bot_id: str, which: str) -> Response:
     user = _user(request)
     jobs = request.app.state.worker.jobs
     info = jobs.image_info(bot_id)
-    if info is None or not access.can_view_recording(user, {"event": {"people": info["people"]}}, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
+    if info is None or info["purged_at"] or (info["deleted_at"] and user not in s.admin_emails) or not access.can_view_recording(user, {"event": {"people": info["people"]}}, {v["email"] for v in jobs.viewers(bot_id)}, s.admin_emails, s.email_domain):
         raise HTTPException(status_code=404, detail="no such recording")
     name = info["thumb"] if which == "thumb" else info["strip"]
     if not name:
@@ -1491,6 +1540,9 @@ def recordings_moved(request: Request):
 def directories(request: Request, key: str = ""):
     """Folder tree on the left; on the right the open folder's subfolders, then its recordings as cards. key is a folder id or 'unfiled'; none means every recording. ?q= searches title, people and date; ?view=grid|list."""
     user = _user(request)
+    founder = user in request.app.state.settings.admin_emails
+    if key == DELETED_KEY and not founder:
+        raise HTTPException(status_code=404, detail="no such folder")
     q = request.query_params.get("q", "").strip()
     if not key and request.query_params.get("folder"):
         return recordings_moved(request)  # the phone's folder picker submits ?folder= when JavaScript is off
@@ -1503,9 +1555,12 @@ def directories(request: Request, key: str = ""):
     counts = views.deep_counts(options, memberships, visible)
     current, subfolders = None, []
     folder: str | int = library_mod.FOLDER_ALL
+    deleted: list[dict[str, Any]] = []
     if key == "unfiled":
         folder = library_mod.FOLDER_UNFILED
         key_for_more = "unfiled"
+    elif key == DELETED_KEY:
+        deleted = dashboard.deleted_rows(request.app.state.worker.jobs.deleted())
     elif key:
         current = next((o for o in options if str(o["id"]) == key), None)
         if current is None:
@@ -1515,13 +1570,138 @@ def directories(request: Request, key: str = ""):
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] == current["id"]]
     else:
         subfolders = [{**o, "deep": counts.get(o["id"], 0)} for o in options if o["parent_id"] is None]
-    cards, matching = _cards(request, rows, memberships, options, folder=folder, q=q, limit=_page_limit(request))
+    cards, matching = ([], 0) if key == DELETED_KEY else _cards(request, rows, memberships, options, folder=folder, q=q, limit=_page_limit(request), founder=founder)
     return _render(
-        request, "directories.html", page="directories", user=user, founder=user in request.app.state.settings.admin_emails, health=_cached_health(request), key=key, q=q, view=_view_choice(request), folder_colors=FOLDER_COLORS,
+        request, "directories.html", page="directories", user=user, founder=founder, health=_cached_health(request), key=key, q=q, view=_view_choice(request), folder_colors=FOLDER_COLORS, deleted=deleted, deleted_count=request.app.state.worker.jobs.memo("deleted_count", lambda: len(request.app.state.worker.jobs.deleted())) if founder else 0,
         cards=cards, matching=matching, more=_more_url(request, key_for_more, q, len(cards), matching), cards_src=f"/data/cards?folder={key_for_more}", folders=options, nav=views.folder_nav(options, counts, current["id"] if current else None),
         current=current, subfolders=subfolders, trail=views.folder_trail(options, current["id"]) if current else [],
         total=len(rows), unfiled=sum(1 for r in rows if r["bot_id"] not in filed), clock=_clock(datetime.now(timezone.utc)),
     )
+
+
+DELETED_KEY = "deleted"  # /directories/deleted: Recently deleted, founders only
+
+
+# Deleting recordings (deletion.py): founders only. Delete hides it now; Restore brings it back within 30 days; Delete now (purge) removes it for good. Every route answers 403 to anyone who is not a founder, whether or not the recording exists.
+
+
+def _deleter(request: Request) -> str:
+    user = _user(request)
+    if not access.can_delete(user, request.app.state.settings.admin_emails):
+        raise HTTPException(status_code=403, detail="Only founders can delete or restore recordings.")
+    return user
+
+
+def _purger(request: Request) -> Purger:
+    worker = request.app.state.worker
+    p = getattr(worker, "purger", None)
+    if p is None:
+        p = worker.purger = Purger(jobs=worker.jobs, folders=lambda: _folders(request), blobs=_blobs(request), attendee=worker.attendee, work_dir=request.app.state.settings.work_dir)
+    return p
+
+
+def _answer(request: Request, back: str, ok: str, data: dict[str, Any], err: str = "", status: int = 200):
+    """A form post goes back with a message; fetch() gets JSON (or the error with its status)."""
+    if _from_form(request):
+        return _back(request, ok=ok, path=back) if not err else _back(request, err=err, path=back)
+    if err:
+        raise HTTPException(status_code=status, detail=err)
+    return data
+
+
+@app.post("/r/{bot_id}/delete")
+async def delete_recording(bot_id: str, request: Request):
+    """Soft delete: hidden at once from everyone but founders, queued YouTube, Drive and Doc work cancelled, restorable for 30 days, then purged. Copies already on YouTube, in Drive or in a Google Doc stay."""
+    user = _deleter(request)
+    worker = request.app.state.worker
+    body = await _payload(request)
+    back = _safe_path(body.get("back"), "/meetings")
+    job = worker.jobs.get(bot_id)
+    if not job or job.get("purged_at"):
+        raise HTTPException(status_code=404, detail="no such recording")
+    title = (job["state"].get("meta") or {}).get("title") or bot_id
+    if not job.get("deleted_at"):
+        worker.jobs.soft_delete(bot_id, user)
+        log.info("recording %s (%s) deleted by %s", bot_id, title, user)
+    gone = deletion_mod.purge_on((worker.jobs.get(bot_id) or {}).get("deleted_at"))
+    when = f"{gone.astimezone(dashboard.IST).day} {gone.astimezone(dashboard.IST).strftime('%b')}" if gone else "in 30 days"
+    if back.startswith(f"/r/{bot_id}"):
+        back = "/meetings"
+    return _answer(request, back, f"Deleted “{title}”. Founders can restore it from Directories › Recently deleted until {when}.", {"status": "deleted", "bot_id": bot_id, "purge_on": gone.isoformat() if gone else None})
+
+
+@app.post("/r/{bot_id}/restore")
+async def restore_recording(bot_id: str, request: Request):
+    user = _deleter(request)
+    worker = request.app.state.worker
+    body = await _payload(request)
+    back = _safe_path(body.get("back"), f"/r/{bot_id}")
+    job = worker.jobs.get(bot_id)
+    if not job or job.get("purged_at"):
+        return _answer(request, "/directories/deleted", "", {}, err="That recording was already removed for good.", status=404)
+    title = (job["state"].get("meta") or {}).get("title") or bot_id
+    if job.get("purging_at"):
+        return _answer(request, "/directories/deleted", "", {}, err=f"“{title}” is being removed for good, so it can no longer be restored.", status=409)
+    if job.get("deleted_at"):
+        if not worker.jobs.restore(bot_id):
+            return _answer(request, "/directories/deleted", "", {}, err=f"“{title}” is being removed for good, so it can no longer be restored.", status=409)
+        log.info("recording %s restored by %s", bot_id, user)
+        if job.get("status") in ("queued", "running"):
+            worker.enqueue("recording", bot_id)  # it was waiting or mid-way when it was deleted, and the worker dropped it; enqueue routes an up_ id to the upload lane
+    return _answer(request, back, f"Restored “{title}”.", {"status": "restored", "bot_id": bot_id})
+
+
+@app.post("/r/{bot_id}/purge")
+def purge_recording(bot_id: str, request: Request):
+    """Delete now: removes a deleted recording for good, as the daily purge would after 30 days. Only a recording already in Recently deleted can be purged."""
+    user = _deleter(request)
+    worker = request.app.state.worker
+    job = worker.jobs.get(bot_id)
+    back = "/directories/deleted"
+    if not job or job.get("purged_at"):
+        return _answer(request, back, "", {}, err="That recording was already removed for good.", status=404)
+    if not job.get("deleted_at"):
+        return _answer(request, f"/r/{bot_id}", "", {}, err="Delete the recording first; Delete now is for recordings in Recently deleted.", status=409)
+    title = (job["state"].get("meta") or {}).get("title") or bot_id
+    try:
+        _purger(request).purge(bot_id)
+    except Exception as e:  # noqa: BLE001
+        log.exception("purge of %s requested by %s failed", bot_id, user)
+        return _answer(request, back, "", {}, err=f"Could not finish removing “{title}”: {e}. Its removal has started, so it can no longer be restored; press Delete now again later, or the daily pass finishes it.", status=502)
+    log.info("recording %s purged now by %s", bot_id, user)
+    return _answer(request, back, f"Removed “{title}” for good.", {"status": "purged", "bot_id": bot_id})
+
+
+# The daily Meet check (canary.py): founders can start one from Health and open a failed run's screenshot.
+
+
+@app.post("/status/canary/run")
+def run_canary(request: Request):
+    """Founders only. 409 while a check runs, and when one was started by hand in the last 10 minutes (canary.MANUAL_EVERY): each check sends a bot into a real Meet call."""
+    user = _founder(request)
+    worker = request.app.state.worker
+    runner = getattr(worker, "canary", None)
+    if runner is None:
+        raise HTTPException(status_code=503, detail="the daily check is not set up on this server")
+    refusal = runner.manual_refusal()
+    if refusal:
+        return _back(request, err=refusal, path="/status") if _from_form(request) else JSONResponse({"detail": refusal}, status_code=409)
+    threading.Thread(target=runner.run, args=(f"manual:{user}",), name="glue-canary-manual", daemon=True).start()
+    log.info("recorder canary started by %s", user)
+    message = "Check started. A bot joins a fresh Meet call; the result shows here within about 12 minutes."
+    if _from_form(request):
+        return _back(request, ok=message, path="/status")
+    return JSONResponse({"status": "started", "message": message}, status_code=202)
+
+
+@app.get("/status/canary/{run_id}/screenshot")
+def canary_screenshot(run_id: int, request: Request):
+    _founder(request)
+    store = getattr(request.app.state.worker, "canary_store", None)
+    run = store.get(run_id) if store is not None else None
+    if not run or not run.get("screenshot"):
+        raise HTTPException(status_code=404, detail="no screenshot for that check")
+    return _signed_redirect(_blobs(request).image_url(run["screenshot"]))
 
 
 def _prefetch(request: Request) -> bool:
@@ -1613,7 +1793,8 @@ def calendar_page(request: Request):
     with timed(request, "listing"):
         listing = worker.jobs.memo("listing", lambda: worker.jobs.listing(5000))
         grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
-    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants)
+        hidden = worker.jobs.memo("deleted_events", worker.jobs.deleted_event_ids) if show_all else frozenset()
+    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants, hidden_events=hidden, canary_ids=_canary_ids(worker) if show_all else frozenset(), no_rec_tag=s.no_rec_tag)
     with timed(request, "colors"):
         _paint(request, items, user)
     agenda: list[dict[str, Any]] = []

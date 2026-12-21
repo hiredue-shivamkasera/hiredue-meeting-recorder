@@ -1,12 +1,15 @@
 """What the pages show and do (the module kept its name from when there was one dashboard page). Reads: the glue's job store (finished recordings), Attendee's calendar events (upcoming) and active bots. Writes: per-meeting record switches, ad-hoc bots, calendar events on recorder@'s calendar. Every list is filtered to what the signed-in person was invited to, unless they are an admin."""
 from __future__ import annotations
 
+import math
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from .access import can_manage_recording, can_see, can_view_recording
 from .calendar_sync import NO_HIREDUE_PERSON, event_key, has_domain_person, transcription_openai
+from .canary import is_canary_event
+from .deletion import copies as outside_copies, purge_on
 from .pipeline import ACTIONS, event_people, pretty_name
 
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -100,6 +103,8 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             # v7: 'upload' for a file someone uploaded on the site, '' for a bot's recording.
             "source": st.get("source") or "",
             "uploaded_by": pretty_name(st["uploaded_by"]) if st.get("uploaded_by") else "",
+            # v8: copies outside the site that deleting the recording leaves in place, for the delete dialog.
+            "copies": outside_copies(st),
         })
     return out
 
@@ -149,16 +154,38 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "uploaded_by_email": st.get("uploaded_by") or "",
         "upload": st.get("upload") or None,
         # The Doc is filled once, when it is made; notes regenerated later differ from it.
+        "copies": outside_copies(st),
+        "deleted": _deleted_info(job),
         "regenerated_after_doc": bool(st.get("doc") and st.get("notes_regenerated_at") and st["notes_regenerated_at"] > (((st.get("actions") or {}).get("doc") or {}).get("at") or "")),
     }
 
 
-def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com") -> list[dict[str, Any]]:
+def _deleted_info(job: dict[str, Any]) -> dict[str, Any] | None:
+    """For a deleted recording: who deleted it, when, and when it is removed for good (IST labels); None for a live one."""
+    if not job.get("deleted_at"):
+        return None
+    at, gone = _ist(job["deleted_at"]), purge_on(job["deleted_at"])
+    gone_ist = gone.astimezone(IST) if gone else None
+    days = max(0, math.ceil((gone - datetime.now(timezone.utc)).total_seconds() / 86400)) if gone else 0
+    return {"by": job.get("deleted_by") or "", "by_name": pretty_name(job["deleted_by"]) if job.get("deleted_by") else "someone", "at": job["deleted_at"], "at_label": f"{at.day} {at.strftime('%b %Y')}" if at else "", "purge_label": f"{gone_ist.day} {gone_ist.strftime('%b %Y')}" if gone_ist else "", "days_left": days, "purging": bool(job.get("purging_at"))}
+
+
+def deleted_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """JobStore.deleted() rows for the Recently deleted list: title, date, who deleted it and when it goes for good."""
+    out = []
+    for j in jobs:
+        st = j.get("state") or {}
+        meta = st.get("meta") or {}
+        out.append({"bot_id": j["bot_id"], "title": meta.get("title") or j["bot_id"], "date_label": _short_date(meta.get("date") or (j.get("created_at") or "")[:10]), "thumb_url": thumb_url(j["bot_id"], st), "has_video": has_video_file(st), "source": st.get("source") or "", "copies": outside_copies(st), "deleted": _deleted_info(j)})
+    return out
+
+
+def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com", canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> list[dict[str, Any]]:
     """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
     out = []
     for ev in events:
         start = _ist(ev.get("start_time"))
-        if start is None or ev.get("is_deleted"):
+        if start is None or ev.get("is_deleted") or is_canary_event(ev, canary_ids, no_rec_tag):
             continue
         if not (now.astimezone(IST) - timedelta(hours=1) <= start <= now.astimezone(IST) + timedelta(days=days)):
             continue
@@ -230,10 +257,10 @@ def group_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
-    """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording."""
+def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, hidden_events: set[str] | frozenset[str] = frozenset(), canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> list[dict[str, Any]]:
+    """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording. hidden_events are meetings whose recording was deleted: they show neither as recorded nor as missed. The daily check's own event never shows."""
     items: list[dict[str, Any]] = []
-    recorded_events: set[str] = set()
+    recorded_events: set[str] = set(hidden_events)
     for j in jobs:
         st = j.get("state") or {}
         meta = st.get("meta") or {}
@@ -251,7 +278,7 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
     if include_scheduled:
         for ev in events:
             t0, t1 = _ist(ev.get("start_time")), _ist(ev.get("end_time"))
-            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or not (start <= t0.date() < end):
+            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or is_canary_event(ev, canary_ids, no_rec_tag) or not (start <= t0.date() < end):
                 continue
             people = event_people(ev, recorder_email)["people"]
             if not can_see(user, [p["email"] for p in people], admins):

@@ -45,6 +45,12 @@ class JobStore:
             # Calendar events whose recorder could not be created (a remake deleted the old bot and the create failed, or a plain create failed). Every sync retries them until a bot exists or the meeting no longer wants one.
             c.execute("CREATE TABLE IF NOT EXISTS needs_bot (event_id TEXT PRIMARY KEY, title TEXT, reason TEXT, since TEXT NOT NULL)")
             c.execute("CREATE TABLE IF NOT EXISTS glossary (id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL)")
+            # v8: soft delete. deleted_at hides a recording from everyone but founders; purged_at marks the tombstone left once its files are gone (purge), which stops the pipeline, the webhook and calendar sync from bringing it back.
+            have = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
+            for col in ("deleted_at", "deleted_by", "purged_at", "purging_at"):
+                if col not in have:
+                    c.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
+            c.execute("CREATE INDEX IF NOT EXISTS jobs_deleted ON jobs (deleted_at)")
 
     def _bump(self) -> None:
         with self._gen_lock:
@@ -149,9 +155,9 @@ class JobStore:
     def _write(self, c: sqlite3.Connection, bot_id: str, state: dict[str, Any], touch: bool) -> None:
         """touch=False leaves updated_at alone: background bookkeeping (thumbnails, the YouTube check) must not reorder lists sorted by it, such as the Health page's recent jobs."""
         if touch:
-            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ?", (json.dumps(state), self._now(), bot_id))
+            c.execute("UPDATE jobs SET state = ?, updated_at = ? WHERE bot_id = ? AND purged_at IS NULL", (json.dumps(state), self._now(), bot_id))
         else:
-            c.execute("UPDATE jobs SET state = ? WHERE bot_id = ?", (json.dumps(state), bot_id))
+            c.execute("UPDATE jobs SET state = ? WHERE bot_id = ? AND purged_at IS NULL", (json.dumps(state), bot_id))
 
     @_writes
     def set_action(self, bot_id: str, action: str, *, touch: bool = True, **fields: Any) -> dict[str, Any]:
@@ -199,7 +205,7 @@ class JobStore:
     def upsert(self, bot_id: str, kind: str = "recording") -> None:
         with self._lock, self._conn() as c:
             c.execute(
-                "INSERT INTO jobs (bot_id, kind, status, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?) ON CONFLICT(bot_id) DO UPDATE SET status = CASE WHEN jobs.status = 'done' THEN 'done' ELSE 'queued' END, updated_at = excluded.updated_at",
+                "INSERT INTO jobs (bot_id, kind, status, created_at, updated_at) VALUES (?, ?, 'queued', ?, ?) ON CONFLICT(bot_id) DO UPDATE SET status = CASE WHEN jobs.status = 'done' THEN 'done' ELSE 'queued' END, updated_at = excluded.updated_at WHERE jobs.deleted_at IS NULL",
                 (bot_id, kind, self._now(), self._now()),
             )
 
@@ -239,10 +245,10 @@ class JobStore:
     def image_info(self, bot_id: str) -> dict[str, Any] | None:
         """Only what the thumbnail and sprite routes need (the invite list for the access check, the blob names and thumb_v), pulled out by SQLite so a grid of 40 images never parses 40 states; None when there is no such job."""
         with self._conn() as c:
-            row = c.execute("SELECT json_extract(state, '$.event.people') AS people, json_extract(state, '$.thumb') AS thumb, json_extract(state, '$.thumb_v') AS thumb_v, json_extract(state, '$.strip.blob') AS strip FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+            row = c.execute("SELECT json_extract(state, '$.event.people') AS people, json_extract(state, '$.thumb') AS thumb, json_extract(state, '$.thumb_v') AS thumb_v, json_extract(state, '$.strip.blob') AS strip, deleted_at, purged_at FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
         if not row:
             return None
-        return {"people": json.loads(row["people"]) if row["people"] else [], "thumb": row["thumb"], "thumb_v": row["thumb_v"] or 0, "strip": row["strip"]}
+        return {"people": json.loads(row["people"]) if row["people"] else [], "thumb": row["thumb"], "thumb_v": row["thumb_v"] or 0, "strip": row["strip"], "deleted_at": row["deleted_at"], "purged_at": row["purged_at"]}
 
     @_writes
     def drop_state(self, bot_id: str, *keys: str, touch: bool = True) -> dict[str, Any]:
@@ -259,37 +265,114 @@ class JobStore:
     def mark(self, bot_id: str, status: str, error: str | None = None, bump_attempts: bool = False) -> None:
         with self._lock, self._conn() as c:
             c.execute(
-                "UPDATE jobs SET status = ?, last_error = ?, attempts = attempts + ?, updated_at = ? WHERE bot_id = ?",
+                "UPDATE jobs SET status = ?, last_error = ?, attempts = attempts + ?, updated_at = ? WHERE bot_id = ? AND purged_at IS NULL",
                 (status, error, 1 if bump_attempts else 0, self._now(), bot_id),
             )
 
     @_writes
     def reset_for_retry(self, bot_id: str) -> None:
         with self._lock, self._conn() as c:
-            c.execute("UPDATE jobs SET status = 'queued', updated_at = ? WHERE bot_id = ?", (self._now(), bot_id))
+            c.execute("UPDATE jobs SET status = 'queued', updated_at = ? WHERE bot_id = ? AND deleted_at IS NULL", (self._now(), bot_id))
 
     def pending(self) -> list[str]:
         with self._conn() as c:
-            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE status IN ('queued', 'running') ORDER BY created_at")]
+            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE status IN ('queued', 'running') AND deleted_at IS NULL ORDER BY created_at")]
 
     def recorded_event_ids(self) -> set[str]:
         """Calendar events that already produced a recording job the glue acted on. A job the glue skipped because nobody joined does not count, so a meeting whose first bot was dropped by Meet can still get a second one."""
         out: set[str] = set()
-        for row in self.recent(2000):
+        for row in self.recent(2000, include_deleted=True):  # a deleted or purged recording still happened: its meeting must not get another bot
             st = row.get("state") or {}
             eid = (st.get("meta") or {}).get("event_id")
             if eid and not st.get("skipped"):
                 out.add(eid)
         return out
 
-    def listing(self, limit: int = 5000) -> list[dict[str, Any]]:
-        """recent() without each recording's transcript and notes text, for pages that list recordings: a 400-recording library would otherwise parse tens of megabytes of transcript per page view. state['notes_md'] is 'y' or '' so "has notes" still reads true or false."""
-        light = "json_set(json_remove(state, '$.transcript_lines', '$.transcript_raw', '$.notes_md'), '$.notes_md', CASE WHEN coalesce(json_extract(state, '$.notes_md'), '') <> '' THEN 'y' ELSE '' END)"
+    LIGHT = "json_set(json_remove(state, '$.transcript_lines', '$.transcript_raw', '$.notes_md'), '$.notes_md', CASE WHEN coalesce(json_extract(state, '$.notes_md'), '') <> '' THEN 'y' ELSE '' END)"
+
+    def listing(self, limit: int = 5000, include_deleted: bool = False) -> list[dict[str, Any]]:
+        """recent() without each recording's transcript and notes text, for pages that list recordings: a 400-recording library would otherwise parse tens of megabytes of transcript per page view. state['notes_md'] is 'y' or '' so "has notes" still reads true or false. Deleted recordings are left out here, in SQL, so every page, count, folder and background pass built on it skips them without a lookup per row; founders find them with deleted()."""
         with self._conn() as c:
-            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {light} AS state FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            where = "" if include_deleted else "WHERE deleted_at IS NULL"
+            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {self.LIGHT} AS state FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
 
-    def recent(self, limit: int = 50) -> list[dict[str, Any]]:
+    def recent(self, limit: int = 50, include_deleted: bool = False) -> list[dict[str, Any]]:
+        where = "" if include_deleted else "WHERE deleted_at IS NULL"
         with self._conn() as c:
-            rows = c.execute("SELECT * FROM jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            rows = c.execute(f"SELECT * FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
+
+    # v8: soft delete (founders only, enforced by the routes), restore, and the tombstone the purge leaves.
+
+    def deleted(self) -> list[dict[str, Any]]:
+        """Recordings deleted but not yet purged, most recently deleted first, with the light state listing() gives: the Recently deleted list."""
+        with self._conn() as c:
+            rows = c.execute(f"SELECT bot_id, kind, status, created_at, updated_at, deleted_at, deleted_by, purging_at, {self.LIGHT} AS state FROM jobs WHERE deleted_at IS NOT NULL AND purged_at IS NULL ORDER BY deleted_at DESC").fetchall()
+            return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
+
+    def deleted_event_ids(self) -> frozenset[str]:
+        """Calendar events whose recording was deleted (or purged), so the calendar shows them neither as recorded nor as missed."""
+        with self._conn() as c:
+            return frozenset(r[0] for r in c.execute("SELECT json_extract(state, '$.meta.event_id') FROM jobs WHERE deleted_at IS NOT NULL") if r[0])
+
+    def is_deleted(self, bot_id: str) -> bool:
+        """True for a recording that is deleted (restorable or already purged)."""
+        with self._conn() as c:
+            row = c.execute("SELECT deleted_at FROM jobs WHERE bot_id = ?", (bot_id,)).fetchone()
+        return bool(row and row["deleted_at"])
+
+    @_writes
+    def soft_delete(self, bot_id: str, by: str) -> bool:
+        """Hides the recording and cancels its queued YouTube, Drive and Doc actions (a running one finishes; the action thread skips deleted recordings before starting). False when there is no such live recording."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ? AND deleted_at IS NULL", (bot_id,)).fetchone()
+            if not row:
+                return False
+            state = json.loads(row["state"])
+            for name, a in (state.get("actions") or {}).items():
+                if a.get("status") == "queued":
+                    state["actions"][name] = {**a, "status": "", "error": None}
+            c.execute("UPDATE jobs SET deleted_at = ?, deleted_by = ?, state = ? WHERE bot_id = ?", (self._now(), by, json.dumps(state), bot_id))
+            return True
+
+    @_writes
+    def restore(self, bot_id: str) -> bool:
+        """Undoes soft_delete; False when the recording is not deleted, or its purge has started (purging_at: some of its files may already be gone) or finished."""
+        with self._lock, self._conn() as c:
+            return c.execute("UPDATE jobs SET deleted_at = NULL, deleted_by = NULL WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL AND purging_at IS NULL", (bot_id,)).rowcount > 0
+
+    @_writes
+    def mark_purging(self, bot_id: str) -> bool:
+        """The first step of a purge, before any file is touched: from here on the recording can no longer be restored. True when the row is deleted and not yet purged (a purge already started may be resumed)."""
+        with self._lock, self._conn() as c:
+            return c.execute("UPDATE jobs SET purging_at = coalesce(purging_at, ?) WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL", (self._now(), bot_id)).rowcount > 0
+
+    def purge_due(self, before: str) -> list[str]:
+        """Bot ids deleted before this ISO time, plus any whose purge started and did not finish, not yet purged, oldest first."""
+        with self._conn() as c:
+            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE deleted_at IS NOT NULL AND (deleted_at < ? OR purging_at IS NOT NULL) AND purged_at IS NULL ORDER BY deleted_at", (before,))]
+
+    @_writes
+    def tombstone(self, bot_id: str, **extra: Any) -> bool:
+        """Replaces a deleted recording's row with what must outlive it: its id, title, meeting (event id), who deleted it and when it was purged. Transcript, notes, links and every other field go. The row stays so webhooks, the pipeline and calendar sync find it and do nothing. False unless the recording is deleted and not yet purged."""
+        with self._lock, self._conn() as c:
+            row = c.execute("SELECT state FROM jobs WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL", (bot_id,)).fetchone()
+            if not row:
+                return False
+            meta = json.loads(row["state"]).get("meta") or {}
+            keep = {"meta": {"title": meta.get("title") or "", "event_id": meta.get("event_id") or ""}, "purged": True, **extra}
+            c.execute("UPDATE jobs SET state = ?, status = 'purged', last_error = NULL, purged_at = ? WHERE bot_id = ?", (json.dumps(keep), self._now(), bot_id))
+            return True
+
+    @_writes
+    def forget(self, bot_id: str) -> None:
+        """Deletes the row outright. Only for rows that should never have existed, such as a daily-check (canary) bot that reached the pipeline."""
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM jobs WHERE bot_id = ?", (bot_id,))
+            c.execute("DELETE FROM recording_access WHERE bot_id = ?", (bot_id,))
+
+    @_writes
+    def drop_viewers(self, bot_id: str) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("DELETE FROM recording_access WHERE bot_id = ?", (bot_id,))

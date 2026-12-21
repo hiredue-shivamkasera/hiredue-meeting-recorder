@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
 {% from "_rows.html" import upcoming_badge, record_switch, series_tag, series_more %}
-{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
+{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker, delete_dialog %}
 {% from "_send.html" import send_button, send_dialog with context %}
 {% from "_upload.html" import upload_button, upload_dialog with context %}
 {% block title %}Meetings{% endblock %}
@@ -56,4 +56,5 @@
 {{ folder_picker(folders, base, back='/meetings') }}
 {{ send_dialog(base, '/meetings') }}
 {{ upload_dialog(base, folders, upload_accept) }}
+{% if founder %}{{ delete_dialog(base, '/meetings') }}{% endif %}
 {% endblock %}

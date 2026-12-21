@@ -1,0 +1,26 @@
+# Every Monday: list Attendee upstream commits that touch Google Meet code since our pin (ATTENDEE_COMMIT) in one issue, so a Meet fix upstream is seen before Meet breaks our bots. The daily Meet check on the site catches the breakage itself; this catches the fix. The logic is scripts/attendee-upstream.sh, which also runs locally with --dry-run.
+name: Attendee upstream
+
+on:
+  schedule:
+    - cron: "30 3 * * 1"  # Monday 03:30 UTC, 09:00 IST
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  contents: read
+
+concurrency:
+  group: attendee-upstream
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+      - name: Compare the pin with upstream and update the issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: scripts/attendee-upstream.sh

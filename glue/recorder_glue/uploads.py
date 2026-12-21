@@ -401,7 +401,10 @@ class UploadProcessor:
             self.sleep(BUSY_WAIT_S)
 
     def process(self, bot_id: str) -> bool:
-        """Runs the steps for one upload and records done, failed (with the error) or, when a bot joined a call mid-way, queued again. True when it finished."""
+        """Runs the steps for one upload and records done, failed (with the error) or, when a bot joined a call mid-way, queued again. True when it finished. A deleted upload is left alone."""
+        if self.jobs.is_deleted(bot_id):
+            log.info("upload %s was deleted; not processing it", bot_id)
+            return False
         self.jobs.mark(bot_id, "running", bump_attempts=True)
         try:
             self._steps(bot_id)
@@ -488,7 +491,8 @@ class UploadProcessor:
             try:
                 self._wait_until_idle()
                 if not self.process(bot_id):
-                    if self.jobs.get(bot_id) and self.jobs.get(bot_id)["status"] == "queued":
+                    job = self.jobs.get(bot_id)
+                    if job and job["status"] == "queued" and not job.get("deleted_at"):
                         self.q.put(bot_id)  # interrupted by a call: back of the queue, and _wait_until_idle holds it until the call ends
             except Exception:
                 log.exception("upload %s stopped", bot_id)

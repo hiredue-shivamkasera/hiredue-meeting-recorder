@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% from "_icons.html" import icon, badge %}
-{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
+{% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker, delete_dialog, purge_dialog %}
 {% from "_send.html" import send_button, send_dialog with context %}
 {% from "_upload.html" import upload_button, upload_dialog with context %}
-{% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Directories') }}{% endblock %}
+{% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Recently deleted' if key == 'deleted' else 'Directories') }}{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% set here = "/directories" ~ ("/" ~ key if key else "") %}
-{% set heading = current.name if current else ('Unfiled' if key == 'unfiled' else 'All recordings') %}
+{% set heading = current.name if current else ('Unfiled' if key == 'unfiled' else 'Recently deleted' if key == 'deleted' else 'All recordings') %}
 
 {% block body %}
 <div class="grid gap-6 lg:grid-cols-[16rem_minmax(0,1fr)] lg:items-start lg:gap-8">
@@ -27,13 +27,14 @@
         </li>{% endfor %}
       </ul>
       {% else %}<p class="px-3 py-2 text-xs leading-5 text-muted-foreground">No folders yet. Make one per team, client or hiring role, then add recordings to it from their menu.</p>{% endif %}
+      {% if founder %}<div class="mt-auto pt-2"><div class="mx-2 mb-2 h-px bg-border"></div><a class="tree-link {{ 'active' if key == 'deleted' else '' }}" href="{{ base }}/directories/deleted"{% if key == 'deleted' %} aria-current="page"{% endif %} title="Deleted recordings, kept 30 days. Only founders see this.">{{ icon('trash', 'h-4 w-4 shrink-0') }}<span class="truncate">Recently deleted</span><span class="count">{{ deleted_count or '' }}</span></a></div>{% endif %}
     </nav>
   </aside>
 
   <div class="min-w-0">
     <form method="get" action="{{ base }}/directories" class="mb-4 flex gap-2 lg:hidden" data-folder-jump>
       <label class="sr-only" for="folder-jump">Folder</label>
-      <select class="select bg-background" id="folder-jump" name="folder" data-folder-jump-select><option value="" {{ 'selected' if not key else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if key == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{% for _ in range(o.depth) %}&nbsp;&nbsp;&nbsp;{% endfor %}{{ o.name }}</option>{% endfor %}</select>
+      <select class="select bg-background" id="folder-jump" name="folder" data-folder-jump-select><option value="" {{ 'selected' if not key else '' }}>All recordings ({{ total }})</option><option value="unfiled" {{ 'selected' if key == 'unfiled' else '' }}>Unfiled ({{ unfiled }})</option>{% for o in folders %}<option value="{{ o.id }}" {{ 'selected' if current and current.id == o.id else '' }}>{% for _ in range(o.depth) %}&nbsp;&nbsp;&nbsp;{% endfor %}{{ o.name }}</option>{% endfor %}{% if founder %}<option value="deleted" {{ 'selected' if key == 'deleted' else '' }}>Recently deleted ({{ deleted_count }})</option>{% endif %}</select>
       <button class="btn btn-outline" type="submit" data-folder-jump-go>Open</button>
       <a class="btn btn-outline btn-icon" href="#new-folder" data-dialog title="New folder" aria-label="New folder">{{ icon('folder-plus') }}</a>
     </form>
@@ -46,14 +47,14 @@
           {% if key %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}<span aria-current="page">{{ heading }}</span></li>{% endif %}
         </ol></nav>
         <h1 class="truncate text-2xl font-semibold tracking-tight">{{ heading }}</h1>
-        <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ matching }} recording{{ "" if matching == 1 else "s" }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
+        <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ matching }} recording{{ "" if matching == 1 else "s" }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% elif key == 'deleted' %}Deleted recordings stay here for 30 days, then the video, thumbnails, transcript and notes are removed for good. Only founders see this list.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
       </div>
-      <div class="flex shrink-0 flex-wrap gap-2">
+      {% if key != 'deleted' %}<div class="flex shrink-0 flex-wrap gap-2">
         {{ upload_button(base, 'btn btn-outline btn-sm') }}
         {{ send_button(base, 'btn btn-outline btn-sm') }}
         {% if current %}<a class="btn btn-outline btn-sm" href="#folder-{{ current.id }}" data-dialog>{{ icon('pencil', 'h-3.5 w-3.5') }}Edit folder</a>{% endif %}
         {% if key != 'unfiled' %}<a class="btn btn-outline btn-sm" href="#new-folder" data-dialog{% if current %} data-parent="{{ current.id }}"{% endif %}>{{ icon('folder-plus', 'h-3.5 w-3.5') }}{{ 'New subfolder' if current else 'New folder' }}</a>{% endif %}
-      </div>
+      </div>{% endif %}
     </div>
 
     {% if subfolders and not q %}<section class="mb-8" aria-labelledby="sub-title">
@@ -61,6 +62,26 @@
       <div class="folder-tiles">{% for f in subfolders %}<a class="folder-tile" href="{{ base }}/directories/{{ f.id }}"><span class="folder-tile-icon{{ ' fc fc-' ~ f.color if f.color else '' }}">{{ icon('folder', 'h-5 w-5') }}</span><span class="min-w-0"><span class="block truncate text-sm font-medium">{{ f.name }}</span><span class="block text-xs text-muted-foreground">{{ f.deep }} recording{{ '' if f.deep == 1 else 's' }}{% if f.children %} · {{ f.children }} folder{{ '' if f.children == 1 else 's' }}{% endif %}</span></span></a>{% endfor %}</div>
     </section>{% endif %}
 
+    {% if key == 'deleted' %}<section aria-label="Recently deleted">
+      {% if deleted %}<div class="card overflow-hidden"><ul class="divide-y" data-deleted-list>
+        {% for d in deleted %}<li class="del-row" data-bot="{{ d.bot_id }}">
+          <a class="del-thumb" href="{{ base }}/r/{{ d.bot_id }}" tabindex="-1" aria-hidden="true">{% if d.thumb_url and d.has_video %}<img src="{{ base }}{{ d.thumb_url }}" alt="" width="128" height="72" loading="lazy" decoding="async">{% else %}{{ icon('video-off' if not d.has_video else 'film', 'h-5 w-5') }}{% endif %}</a>
+          <div class="min-w-0 flex-1">
+            <a class="block truncate text-sm font-medium hover:underline" href="{{ base }}/r/{{ d.bot_id }}">{{ d.title }}</a>
+            <p class="mt-0.5 text-xs text-muted-foreground">{{ d.date_label }}{% if d.source == 'upload' %} · Uploaded{% endif %}</p>
+            <p class="mt-1 text-xs text-muted-foreground">Deleted by {{ d.deleted.by_name }} on {{ d.deleted.at_label }} · removed for good on {{ d.deleted.purge_label }} ({{ 'today' if d.deleted.days_left == 0 else 'in ' ~ d.deleted.days_left ~ ' day' ~ ('' if d.deleted.days_left == 1 else 's') }})</p>
+            {% if d.copies %}<p class="mt-1 text-xs text-muted-foreground">Stays on Google: {{ d.copies|join(', ') }}.</p>{% endif %}
+          </div>
+          <div class="flex shrink-0 flex-wrap items-center gap-2">
+            {% if d.deleted.purging %}<span class="text-xs text-muted-foreground">Being removed for good; it can no longer be restored.</span>{% else %}<form method="post" action="{{ base }}/r/{{ d.bot_id }}/restore"><input type="hidden" name="back" value="/directories/deleted"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form>{% endif %}
+            <a class="btn btn-destructive-outline btn-sm" href="#purge-{{ d.bot_id }}" data-dialog>{{ icon('trash', 'h-3.5 w-3.5') }}Delete now</a>
+          </div>
+        </li>{% endfor %}
+      </ul></div>
+      {% else %}<div class="card empty"><span class="empty-icon">{{ icon('trash', 'h-5 w-5') }}</span><p class="font-medium">Nothing deleted</p><p class="max-w-sm text-sm text-muted-foreground">A recording a founder deletes waits here for 30 days before it is removed for good.</p></div>{% endif %}
+    </section>
+    {% for d in deleted %}{{ purge_dialog(base, d) }}{% endfor %}
+    {% else %}
     <section aria-labelledby="rec-title">
       <div class="mb-4 flex items-center gap-3">
         <h2 id="rec-title" class="{{ 'text-sm font-semibold' if subfolders and not q else 'sr-only' }}">Recordings</h2>
@@ -73,6 +94,7 @@
       {% elif key == 'unfiled' %}<div class="card empty"><span class="empty-icon">{{ icon('check', 'h-5 w-5') }}</span><p class="font-medium">Every recording is in a folder</p><p class="text-sm text-muted-foreground">New recordings land here until someone files them.</p></div>
       {% else %}<div class="card empty"><span class="empty-icon">{{ icon('video', 'h-5 w-5') }}</span><p class="font-medium">No recordings yet</p><p class="max-w-md text-sm text-muted-foreground">Add recorder@hiredue.com to a Google Calendar invite that has a Meet link. After the call, the video, notes and transcript show up here.</p></div>{% endif %}
     </section>
+    {% endif %}
   </div>
 </div>
 
@@ -124,4 +146,5 @@
 {{ folder_picker(folders, base, back=here) }}
 {{ send_dialog(base, here) }}
 {{ upload_dialog(base, folders, upload_accept) }}
+{% if founder %}{{ delete_dialog(base, here) }}{% endif %}
 {% endblock %}

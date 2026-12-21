@@ -1018,6 +1018,32 @@
     picker.addEventListener("close", function () { if (pickerOpener && document.contains(pickerOpener) && !pickerOpener.closest("[hidden]")) pickerOpener.focus(); pickerOpener = null; if (pickerChanged && picker.hasAttribute("data-reload-on-change")) location.reload(); pickerChanged = false; });
   }
 
+  // Delete recording… (founders) on Meetings and Directories: one dialog per page, pointed at the recording whose menu was used. Without this script the menu item opens the watch page, which renders the same dialog for its own recording.
+  var delDialog = $("[data-delete-dialog]");
+  if (delDialog) {
+    document.addEventListener("click", function (e) {
+      var opener = e.target.closest("[data-delete-for]");
+      if (!opener) return;
+      e.preventDefault();
+      var copies = (opener.dataset.copies || "").split("|").filter(Boolean);
+      var words = copies.length < 3 ? copies.join(" and ") : copies.slice(0, -1).join(", ") + " and " + copies[copies.length - 1];
+      delDialog.querySelector("[data-delete-form]").action = (delDialog.dataset.base || "") + "/r/" + encodeURIComponent(opener.dataset.deleteFor) + "/delete";
+      delDialog.querySelector("[data-del-name]").textContent = opener.dataset.title || "";
+      delDialog.querySelector("[data-del-copies]").textContent = copies.length ? "Not removed: the " + words + " made from it. Delete " + (copies.length === 1 ? "that" : "those") + " on Google's side if " + (copies.length === 1 ? "it" : "they") + " should go too." : "It has no copy on YouTube, in Google Drive or in a Google Doc.";
+      var back = delDialog.querySelector("[data-delete-back]");
+      if (back) {
+        var params = new URLSearchParams(location.search);
+        params.delete("ok");
+        params.delete("err");  // the flash from an earlier action must not pile up on every redirect
+        var qs = params.toString();
+        back.value = location.pathname.replace(/^.*?(\/(meetings|directories)(\/|$))/, "$1") + (qs ? "?" + qs : "");
+      }
+      var menu = opener.closest("details.menu");
+      if (menu) menu.removeAttribute("open");
+      if (!delDialog.open) delDialog.showModal();
+    });
+  }
+
   // New folder from inside a folder starts as its subfolder.
   document.addEventListener("click", function (e) {
     var opener = e.target.closest("[data-dialog][data-parent]");
