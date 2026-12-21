@@ -48,7 +48,7 @@
       </div>
       <div class="player-empty hidden" data-player-error>{{ icon('video-off', 'h-8 w-8') }}<p class="font-medium text-zinc-100">The video would not load</p><p class="max-w-sm text-sm text-zinc-400">The file may still be moving into storage, or the link expired. Reload the page; if it keeps happening, check Health.</p></div>
       {% else %}
-      <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% else %}<p class="font-medium text-zinc-100">Video not available — transcript only</p><p class="max-w-sm text-sm text-zinc-400">The video file for this call is missing or empty, so there is nothing to play or download. The notes and transcript below are complete.</p>{% endif %}</div>
+      <div class="player-empty">{{ icon('video-off', 'h-8 w-8') }}{% if r.skipped %}<p class="font-medium text-zinc-100">Nobody joined this call</p><p class="max-w-sm text-sm text-zinc-400">The recorder waited, but no one came, so there is no video, notes or transcript.</p>{% elif r.upload and r.upload.audio_only %}<p class="font-medium text-zinc-100">Audio upload — transcript only</p><p class="max-w-sm text-sm text-zinc-400">This recording was uploaded as an audio file, so there is no video to play. The notes and transcript below are complete.</p>{% else %}<p class="font-medium text-zinc-100">Video not available — transcript only</p><p class="max-w-sm text-sm text-zinc-400">The video file for this call is missing or empty, so there is nothing to play or download. The notes and transcript below are complete.</p>{% endif %}</div>
       {% endif %}
     </div>
 
@@ -57,6 +57,7 @@
       <div class="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm text-muted-foreground">
         <span class="inline-flex items-center gap-1.5">{{ icon('calendar', 'h-4 w-4') }}{{ r.meta.date_label }}{% if start_label %}, {{ start_label }} IST{% endif %}</span>
         {% if duration %}<span class="inline-flex items-center gap-1.5">{{ icon('clock', 'h-4 w-4') }}{{ duration }}</span>{% endif %}
+        {% if r.source == 'upload' %}<span class="inline-flex items-center gap-1.5" title="{{ r.upload.filename if r.upload else '' }}">{{ icon('cloud-upload', 'h-4 w-4') }}Uploaded by {{ r.uploaded_by or 'someone at HireDue' }}</span>{% endif %}
         {% if r.series_id %}<span class="tag">{{ icon('repeat', 'h-3 w-3') }}Repeating meeting{% if r.series %} · {{ r.series|length + 1 }} recorded{% endif %}</span>{% endif %}
         {% if not playable and not r.skipped %}<span class="tag">{{ icon('subtitles', 'h-3 w-3') }}Transcript only</span>{% endif %}
         {% if look.youtube_removed %}<span class="tag border-warn-line bg-warn text-warn-foreground" title="YouTube took this video down. The copy here is unaffected.">{{ icon('youtube', 'h-3 w-3') }}Removed from YouTube</span>{% endif %}

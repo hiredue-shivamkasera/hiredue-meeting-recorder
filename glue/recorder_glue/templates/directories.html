@@ -2,6 +2,7 @@
 {% from "_icons.html" import icon, badge %}
 {% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
 {% from "_send.html" import send_button, send_dialog with context %}
+{% from "_upload.html" import upload_button, upload_dialog with context %}
 {% block title %}{{ current.name if current else ('Unfiled' if key == 'unfiled' else 'Directories') }}{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% set here = "/directories" ~ ("/" ~ key if key else "") %}
@@ -48,6 +49,7 @@
         <p class="mt-1 text-sm text-muted-foreground">{% if current %}{{ matching }} recording{{ "" if matching == 1 else "s" }}{% if subfolders %} and {{ subfolders|length }} folder{{ '' if subfolders|length == 1 else 's' }}{% endif %}. A recording can be in more than one folder.{% elif key == 'unfiled' %}Recordings not in any folder yet.{% else %}{{ total }} recording{{ '' if total == 1 else 's' }} you can open: meetings you were invited to, plus any someone shared with you.{% endif %}</p>
       </div>
       <div class="flex shrink-0 flex-wrap gap-2">
+        {{ upload_button(base, 'btn btn-outline btn-sm') }}
         {{ send_button(base, 'btn btn-outline btn-sm') }}
         {% if current %}<a class="btn btn-outline btn-sm" href="#folder-{{ current.id }}" data-dialog>{{ icon('pencil', 'h-3.5 w-3.5') }}Edit folder</a>{% endif %}
         {% if key != 'unfiled' %}<a class="btn btn-outline btn-sm" href="#new-folder" data-dialog{% if current %} data-parent="{{ current.id }}"{% endif %}>{{ icon('folder-plus', 'h-3.5 w-3.5') }}{{ 'New subfolder' if current else 'New folder' }}</a>{% endif %}
@@ -121,4 +123,5 @@
 
 {{ folder_picker(folders, base, back=here) }}
 {{ send_dialog(base, here) }}
+{{ upload_dialog(base, folders, upload_accept) }}
 {% endblock %}

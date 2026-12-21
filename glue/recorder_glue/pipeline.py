@@ -19,7 +19,7 @@ import httpx
 
 from . import glossary as glossary_mod
 from . import notes as notes_mod
-from .attendee import AttendeeClient
+from .attendee import AttendeeClient, is_upload_id
 from .blob import blob_name_from_url, call_seconds
 from .calendar_sync import invite_people
 from .config import Settings
@@ -127,7 +127,7 @@ def bullet_lines(section_md: str) -> str:
     return "\n".join(items) if items else "(none)"
 
 
-def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "", meeting_url: str = "") -> dict[str, str]:
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "", meeting_url: str = "", interaction: str = "Google Meet, recorded") -> dict[str, str]:
     """What goes into each {{PLACEHOLDER}} of the template. The video link is written only when every invitee is a colleague; outside guests can read the Doc, so a meeting with guests points staff at the dashboard instead."""
     internal_only = all(p["email"].endswith("@" + email_domain) for p in people) if people else True
     sec = notes_sections(notes_md)
@@ -137,7 +137,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "DATE": date_label(date),
         "TITLE": title,
         "ATTENDEES": attendees,
-        "INTERACTION": "Google Meet, recorded",
+        "INTERACTION": interaction,
         "MEET": meeting_url or "(none)",
         "CALENDAR": event.get("calendar_link") or "(none)",
         "RECORDING": (youtube_url or dashboard_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
@@ -278,6 +278,8 @@ class RecordingPipeline:
         self.confirm_max_seconds = 20 * 60
 
     def run(self, bot_id: str) -> dict[str, Any]:
+        if is_upload_id(bot_id):
+            raise ValueError(f"{bot_id} is an uploaded recording; uploads.UploadProcessor processes it")
         self._purge_old_mp4s()
         self.jobs.upsert(bot_id)
         self.jobs.mark(bot_id, "running", bump_attempts=True)
@@ -393,7 +395,7 @@ class RecordingPipeline:
     def backfill_times(self, bot_id: str) -> dict[str, Any]:
         """For recordings processed before v2: fills meta.start_time, duration_s, recording_started_ms and video_shift_s from Attendee once, then marks times_backfilled so the next start does not ask again. Values Attendee cannot give are stored as None. Any Attendee error except a 404 on the recording raises and stores nothing."""
         st = self.jobs.state(bot_id)
-        if st.get("times_backfilled"):
+        if st.get("times_backfilled") or is_upload_id(bot_id):
             return st
         bot = self.attendee.get_bot(bot_id)
         started_ms = st.get("recording_started_ms")
@@ -419,7 +421,7 @@ class RecordingPipeline:
     def backfill_video_shift(self, bot_id: str) -> dict[str, Any]:
         """For recordings transcribed before video_shift_s existed: asks Attendee for the recording start and the utterances once and stores the shift (None when it cannot be told). An Attendee error raises and stores nothing, so the next page view tries again."""
         st = self.jobs.state(bot_id)
-        if "video_shift_s" in st:
+        if "video_shift_s" in st or is_upload_id(bot_id):
             return st
         start = st.get("recording_started_ms") or (self.attendee.recording(bot_id) or {}).get("start_timestamp_ms")
         return self.jobs.save_state(bot_id, recording_started_ms=start, video_shift_s=video_shift_seconds(self.attendee.transcript(bot_id), start))
@@ -485,7 +487,7 @@ class RecordingPipeline:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], st.get("transcript_lines") or [], people, st["event"], st.get("attended"), youtube_url, self.s.email_domain, self.watch_url(bot_id), st["meta"].get("meeting_url", ""))
+            values = doc_values(title, date, st["notes_md"], st.get("transcript_lines") or [], people, st["event"], st.get("attended"), youtube_url, self.s.email_domain, self.watch_url(bot_id), st["meta"].get("meeting_url", ""), interaction="Uploaded recording" if st.get("source") == "upload" else "Google Meet, recorded")
             self.google.fill_placeholders(doc["id"], values)
             for url in (st["event"].get("calendar_link"), youtube_url, st["meta"].get("meeting_url", ""), self.watch_url(bot_id)):
                 if url:
@@ -513,7 +515,8 @@ class RecordingPipeline:
         _, _, month, doc_title = self._names(st)
         if "drive_file" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
-            f = self.google.upload_file(self._mp4(bot_id), f"{doc_title}.mp4", folder, "video/mp4")
+            up = st.get("upload") or {}
+            f = self.google.upload_file(self._mp4(bot_id), f"{doc_title}{up.get('ext') or '.mp4'}", folder, up.get("serve_type") or "video/mp4")
             st = self.jobs.save_state(bot_id, drive_file={"id": f["id"], "link": f["link"], "public": False})
         if not st["drive_file"].get("public"):
             self.google.share_with_anyone(st["drive_file"]["id"], "reader")
@@ -527,12 +530,22 @@ class RecordingPipeline:
             # YouTube and Drive actions run on different threads; the lock makes the second one wait for the first download instead of writing the same .part file.
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 return path
-            url = self.attendee.recording(bot_id).get("url")
+            url = self._recording_url(bot_id)
             if not url:
                 raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
             self.download(url, path + ".part")
             os.replace(path + ".part", path)
             return path
+
+    def _recording_url(self, bot_id: str) -> str | None:
+        """Where to download the video from: Attendee's signed link for a bot's recording, our own read link for an upload (Attendee never saw it)."""
+        if not is_upload_id(bot_id):
+            return self.attendee.recording(bot_id).get("url")
+        st = self.jobs.state(bot_id)
+        if not (self.blobs and self.blobs.configured and st.get("blob_name")):
+            raise RuntimeError(f"uploaded recording {bot_id} has no file in storage the glue can read")
+        t = (st.get("upload") or {}).get("serve_type")
+        return self.blobs.playback_url(st["blob_name"], **({"content_type": t} if t and t != "video/mp4" else {}))
 
     def _confirm_video(self, video_id: str) -> str:
         """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so the local MP4 survives and the action shows as failed."""
@@ -598,7 +611,7 @@ def recorded_start(meta: dict[str, Any], bot: dict[str, Any], recording_started_
 def needs_times(job: dict[str, Any]) -> bool:
     """A finished recording someone attended that is missing a start time, a length, the recording start or the video shift, and has not been backfilled yet."""
     st = job.get("state") or {}
-    if job.get("status") != "done" or st.get("skipped") or not st.get("attended") or st.get("times_backfilled"):
+    if job.get("status") != "done" or st.get("skipped") or not st.get("attended") or st.get("times_backfilled") or is_upload_id(job.get("bot_id")):
         return False
     return not (st.get("meta") or {}).get("start_time") or st.get("duration_s") is None or "recording_started_ms" not in st or ("video_shift_s" not in st and bool(st.get("transcript_lines")))
 

@@ -72,7 +72,7 @@
       closer.closest("dialog").close();
       return;
     }
-    if (e.target.tagName === "DIALOG") e.target.close();  // a click on the backdrop lands on the dialog element itself
+    if (e.target.tagName === "DIALOG" && !e.target.hasAttribute("data-busy")) e.target.close();  // a click on the backdrop lands on the dialog element itself; a dialog with an upload running stays open
     $$("details.menu[open]").forEach(function (m) { if (!m.contains(e.target)) m.removeAttribute("open"); });
   });
   document.addEventListener("keydown", function (e) {
@@ -677,6 +677,145 @@
         });
       }, function () { sendBtn.disabled = false; sendError("Network error. Nothing was sent; try again."); });
     });
+  }
+
+  // Upload video: the file goes from this page straight to Blob storage, never through the site (Cloudflare refuses bodies over 100 MB). The server signs a link that may only write one blob; the file goes up in 8 MB blocks (Put Block), each tried up to four times, then Put Block List commits them in order and /complete turns the blob into a recording.
+  var upForm = $("[data-upload]");
+  if (upForm) {
+    var upDialog = upForm.closest("dialog");
+    var upEls = { file: $("[data-up-file]", upForm), title: $("[data-up-title]", upForm), start: $("[data-up-start]", upForm), people: $("[data-up-people]", upForm), help: $("[data-up-file-help]", upForm), fields: $("[data-up-fields]", upForm), progress: $("[data-up-progress]", upForm), name: $("[data-up-name]", upForm), pct: $("[data-up-pct]", upForm), bar: $("[data-up-bar]", upForm), fill: $("[data-up-fill]", upForm), status: $("[data-up-status]", upForm), err: $("[data-up-error]", upForm), ok: $("[data-up-ok]", upForm), okText: $("[data-up-ok-text]", upForm), open: $("[data-up-open]", upForm), go: $("[data-up-submit]", upForm), cancel: $("[data-up-cancel]", upForm) };
+    var upHelp = upEls.help.textContent, upTitleTyped = false;
+    var up = null;  // the upload in flight: {id, xhr, stopped}
+    var UP_TRIES = 4;  // the first try and three retries per block
+    function upBytes(n) { var u = ["B", "KB", "MB", "GB"], i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + u[i]; }
+    function istInput(ms) { return new Date(ms + 330 * 60000).toISOString().slice(0, 16); }  // the datetime-local value for that moment in India time
+    function upError(text) { upEls.err.textContent = text || ""; upEls.err.classList.toggle("hidden", !text); }
+    function upBusy(on) {
+      if (on) upDialog.setAttribute("data-busy", ""); else upDialog.removeAttribute("data-busy");
+      upEls.fields.classList.toggle("hidden", on);
+      upEls.go.classList.toggle("hidden", on);
+      upEls.cancel.textContent = on ? "Cancel upload" : "Close";
+    }
+    function upProgress(done, total, text) {
+      var pct = total ? Math.min(100, Math.floor(done * 100 / total)) : 0;
+      upEls.fill.style.width = pct + "%";
+      upEls.bar.setAttribute("aria-valuenow", String(pct));
+      upEls.pct.textContent = pct + "%";
+      upEls.status.textContent = text || (upBytes(done) + " of " + upBytes(total));
+    }
+    function upReset() {
+      up = null;
+      upBusy(false);
+      upEls.progress.classList.add("hidden");
+      upProgress(0, 0, "Starting…");
+    }
+    upEls.title.addEventListener("input", function () { upTitleTyped = !!upEls.title.value; });
+    upEls.file.addEventListener("change", function () {
+      var f = upEls.file.files[0];
+      upError("");
+      upEls.ok.classList.add("hidden"); upEls.ok.classList.remove("flex");
+      if (!f) { upEls.help.textContent = upHelp; return; }
+      if (!upTitleTyped) upEls.title.value = f.name.replace(/\.[^.]+$/, "");
+      upEls.start.value = istInput(f.lastModified || Date.now());
+      upEls.help.textContent = f.name + ", " + upBytes(f.size) + (/^audio\//.test(f.type) || /\.(m4a|mp3|wav)$/i.test(f.name) ? ". Audio: it gets a transcript and notes, no video." : ".");
+    });
+    if (upEls.start && !upEls.start.value) upEls.start.value = istInput(Date.now());
+    function upSend(method, url, body, headers, onProgress) {
+      return new Promise(function (resolve, reject) {
+        var x = new XMLHttpRequest();
+        if (up) up.xhr = x;
+        x.open(method, url);
+        Object.keys(headers || {}).forEach(function (k) { x.setRequestHeader(k, headers[k]); });
+        if (onProgress) x.upload.onprogress = function (e) { onProgress(e.loaded); };
+        x.onload = function () { if (x.status >= 200 && x.status < 300) resolve(x); else reject(new Error("Storage answered " + x.status)); };
+        x.onerror = function () { reject(new Error("Network error")); };
+        x.onabort = function () { reject(new Error("aborted")); };
+        x.send(body);
+      });
+    }
+    function upRetry(work, label) {
+      var attempt = 0;
+      function go() {
+        attempt += 1;
+        return work().catch(function (e) {
+          if (!up || up.stopped || attempt >= UP_TRIES) throw e;
+          upEls.status.textContent = label + " failed (" + e.message + "). Trying again, " + (attempt + 1) + " of " + UP_TRIES + "…";
+          return new Promise(function (r) { setTimeout(r, 1000 * Math.pow(2, attempt)); }).then(go);
+        });
+      }
+      return go();
+    }
+    function blockId(i) { return btoa("block-" + ("00000" + i).slice(-6)); }  // every id in a blob must be the same length
+    function upBlocks(f, url, size) {
+      var ids = [], count = Math.ceil(f.size / size), i = 0;
+      function next() {
+        if (!up || up.stopped) return Promise.reject(new Error("aborted"));
+        if (i >= count) return Promise.resolve(ids);
+        var n = i, from = n * size, to = Math.min(f.size, from + size), id = blockId(n);
+        return upRetry(function () {
+          return upSend("PUT", url + "&comp=block&blockid=" + encodeURIComponent(id), f.slice(from, to), {}, function (loaded) { upProgress(from + loaded, f.size); });
+        }, "Block " + (n + 1) + " of " + count).then(function () { ids.push(id); i += 1; return next(); });
+      }
+      return next();
+    }
+    function upJson(url, body) {
+      return fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body || {}) }).then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "The site answered " + r.status + "."); return d; });
+      });
+    }
+    upForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (up) return;
+      var f = upEls.file.files[0];
+      upError("");
+      if (!f) { upEls.file.focus(); return upError("Choose a file to upload."); }
+      var base = upForm.dataset.base;
+      var folders = $$("input[name=folder_ids]:checked", upForm).map(function (c) { return c.value; });
+      up = { id: "", xhr: null, stopped: false };
+      upBusy(true);
+      upEls.progress.classList.remove("hidden");
+      upEls.name.textContent = f.name;
+      upProgress(0, f.size, "Asking for an upload link…");
+      var type = f.type || "";
+      upJson(base + "/data/uploads", { filename: f.name, size: f.size, content_type: type, title: upEls.title.value, start: upEls.start.value, people: upEls.people.value, folder_ids: folders }).then(function (d) {
+        up.id = d.id;
+        return upBlocks(f, d.upload_url, d.block_bytes).then(function (ids) {
+          upProgress(f.size, f.size, "Putting the file together in storage…");
+          var xml = '<?xml version="1.0" encoding="utf-8"?><BlockList>' + ids.map(function (id) { return "<Latest>" + id + "</Latest>"; }).join("") + "</BlockList>";
+          return upRetry(function () { return upSend("PUT", d.upload_url + "&comp=blocklist", xml, { "Content-Type": "application/xml", "x-ms-blob-content-type": type || "application/octet-stream" }); }, "Finishing");
+        });
+      }).then(function () {
+        upEls.status.textContent = "Checking the file…";
+        return upRetry(function () { return upJson(base + "/data/uploads/" + up.id + "/complete"); }, "Checking");
+      }).then(function (d) {
+        upReset();
+        upForm.reset();
+        upTitleTyped = false;
+        upEls.help.textContent = upHelp;
+        upEls.start.value = istInput(Date.now());
+        upEls.okText.textContent = d.message || "Uploaded.";
+        upEls.open.href = base + d.url;
+        upEls.ok.classList.remove("hidden"); upEls.ok.classList.add("flex");
+      }, function (err) {
+        var stopped = up && up.stopped;
+        upReset();
+        if (!stopped) upError(err.message === "aborted" ? "The upload stopped." : err.message + ". Nothing was added; try again.");
+      });
+    });
+    function upStop() {
+      if (!up) return false;
+      up.stopped = true;
+      if (up.xhr) up.xhr.abort();
+      if (up.id) upJson(upForm.dataset.base + "/data/uploads/" + up.id + "/cancel").catch(function () { /* the hourly sweep clears it */ });
+      upReset();
+      upError("Upload cancelled. Nothing was added.");
+      return true;
+    }
+    upEls.cancel.addEventListener("click", function () { if (!upStop()) upDialog.close(); });
+    $("[data-up-x]", upForm).addEventListener("click", function (e) { e.preventDefault(); if (!up) upDialog.close(); else upEls.cancel.focus(); });
+    upDialog.addEventListener("cancel", function (e) { if (up) e.preventDefault(); });  // Escape must not hide a running upload
+    upDialog.addEventListener("close", function () { if (!up) { upError(""); upEls.ok.classList.add("hidden"); upEls.ok.classList.remove("flex"); } });
+    window.addEventListener("beforeunload", function (e) { if (up) { e.preventDefault(); e.returnValue = ""; } });
   }
 
   // Calendar: open the week scrolled to the current time (a third of the way down), else the first meeting, else 08:00, and keep the now-line on the clock. Offsets are inside the hour grid; the sticky day header sits above it in the same scroller.

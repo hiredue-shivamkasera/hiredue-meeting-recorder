@@ -1,4 +1,4 @@
-"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue. The only blobs it writes are its own thumbnails under thumbs/; it never writes or deletes a recording."""
+"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue. It writes its own thumbnails under thumbs/, and since v7 signs write-only links for one blob under uploads/ so a browser can upload a video straight to storage. It never writes or deletes a recording; the only blobs it deletes are abandoned uploads under uploads/."""
 from __future__ import annotations
 
 import re
@@ -8,12 +8,15 @@ from typing import Any
 from urllib.parse import quote, unquote, urlparse
 
 from azure.core.exceptions import ResourceNotFoundError
-from azure.storage.blob import BlobClient, BlobSasPermissions, ContentSettings, generate_blob_sas
+from azure.storage.blob import BlobClient, BlobSasPermissions, ContainerClient, ContentSettings, generate_blob_sas
 
 # The video player keeps fetching byte ranges with the same URL for as long as the page is open, so the link has to outlive a long call watched with pauses.
 PLAYBACK_TTL = timedelta(hours=4)
 # Long enough for a slow download to start; the transfer itself keeps going after the link expires.
 DOWNLOAD_TTL = timedelta(minutes=15)
+# A browser upload's write link: 8 GB at 1 MB/s takes a little over two hours, and the link must last until Put Block List, the last request.
+UPLOAD_TTL = timedelta(hours=3)
+UPLOAD_PREFIX = "uploads/"
 
 
 def blob_name_from_url(url: str | None, container: str) -> str | None:
@@ -27,11 +30,11 @@ def blob_name_from_url(url: str | None, container: str) -> str | None:
     return path[len(prefix):]
 
 
-def download_filename(date: str, title: str) -> str:
-    """'<date> <title>.mp4' with the characters Windows and browsers refuse in a filename removed."""
+def download_filename(date: str, title: str, ext: str = ".mp4") -> str:
+    """'<date> <title>.mp4' with the characters Windows and browsers refuse in a filename removed. ext is the file's own extension for an upload (.mov, .webm, .m4a)."""
     clean = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', " ", title or "")
     clean = re.sub(r"\s+", " ", clean).strip() or "Meeting"
-    return f"{date} {clean}.mp4"
+    return f"{date} {clean}{ext}"
 
 
 def content_disposition(filename: str) -> str:
@@ -66,14 +69,54 @@ class RecordingBlobs:
     def configured(self) -> bool:
         return bool(self.account_name and self.account_key)
 
-    def playback_url(self, blob_name: str, now: datetime | None = None) -> str:
-        return self._signed(blob_name, PLAYBACK_TTL, now)
+    def playback_url(self, blob_name: str, now: datetime | None = None, content_type: str = "video/mp4") -> str:
+        return self._signed(blob_name, PLAYBACK_TTL, now, content_type=content_type)
 
-    def download_url(self, blob_name: str, filename: str, now: datetime | None = None) -> str:
-        return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=content_disposition(filename))
+    def download_url(self, blob_name: str, filename: str, now: datetime | None = None, content_type: str = "video/mp4") -> str:
+        return self._signed(blob_name, DOWNLOAD_TTL, now, content_disposition=content_disposition(filename), content_type=content_type)
+
+    @property
+    def host(self) -> str:
+        """https://<account>.blob.core.windows.net, for the page's connect-src; '' when storage is not configured."""
+        return f"https://{self.account_name}.blob.core.windows.net" if self.account_name else ""
+
+    def upload_url(self, blob_name: str, now: datetime | None = None, ttl: timedelta = UPLOAD_TTL) -> str:
+        """A link that may create and write this one blob under uploads/ and nothing else: no read, no list, no delete, no other name (sr=b). The browser adds comp=block and comp=blocklist to it for Put Block and Put Block List."""
+        if not blob_name.startswith(UPLOAD_PREFIX):
+            raise ValueError(f"upload links are only for blobs under {UPLOAD_PREFIX}")
+        if not self.configured:
+            raise RuntimeError("AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY are not set")
+        now = now or datetime.now(timezone.utc)
+        sas = generate_blob_sas(account_name=self.account_name, container_name=self.container, blob_name=blob_name, account_key=self.account_key, permission=BlobSasPermissions(create=True, write=True), start=now - timedelta(minutes=5), expiry=now + ttl, protocol="https")
+        return f"{self.host}/{self.container}/{quote(blob_name)}?{sas}"
+
+    def delete_upload(self, blob_name: str) -> bool:
+        """Deletes an abandoned upload under uploads/; True when there was a blob. Refuses any other name, so a bug here can never remove a recording."""
+        if not blob_name.startswith(UPLOAD_PREFIX):
+            raise ValueError(f"only blobs under {UPLOAD_PREFIX} may be deleted")
+        try:
+            self._client(blob_name).delete_blob()
+            return True
+        except ResourceNotFoundError:
+            return False
+
+    def usage(self) -> dict[str, int]:
+        """Bytes and blob counts in the container, from one listing: recordings (everything outside thumbs/: Attendee's MP4s and uploads) and thumbnails. Slow on a big container, so callers cache it (usage.py)."""
+        out = {"bytes": 0, "blobs": 0, "recordings": 0, "recording_bytes": 0, "thumb_bytes": 0}
+        cc = ContainerClient(account_url=self.host, container_name=self.container, credential={"account_name": self.account_name, "account_key": self.account_key})
+        for b in cc.list_blobs():
+            size = int(b.size or 0)
+            out["bytes"] += size
+            out["blobs"] += 1
+            if b.name.startswith("thumbs/"):
+                out["thumb_bytes"] += size
+            else:
+                out["recordings"] += 1
+                out["recording_bytes"] += size
+        return out
 
     def _client(self, blob_name: str) -> BlobClient:
-        return BlobClient(account_url=f"https://{self.account_name}.blob.core.windows.net", container_name=self.container, blob_name=blob_name, credential={"account_name": self.account_name, "account_key": self.account_key})
+        return BlobClient(account_url=self.host, container_name=self.container, blob_name=blob_name, credential={"account_name": self.account_name, "account_key": self.account_key})
 
     def size(self, blob_name: str) -> int | None:
         """Bytes in the blob, or None when there is no such blob. Other storage errors raise."""

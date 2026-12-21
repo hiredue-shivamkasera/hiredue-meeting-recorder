@@ -97,6 +97,9 @@ def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, 
             "drive": (st.get("drive_file") or {}).get("link", "") if (st.get("drive_file") or {}).get("public") else "",
             # Just the status of each on-demand action, for the list view's inline buttons.
             "actions": {name: ((st.get("actions") or {}).get(name) or {}).get("status", "") for name in ("youtube", "drive_share")},
+            # v7: 'upload' for a file someone uploaded on the site, '' for a bot's recording.
+            "source": st.get("source") or "",
+            "uploaded_by": pretty_name(st["uploaded_by"]) if st.get("uploaded_by") else "",
         })
     return out
 
@@ -141,6 +144,10 @@ def recording_detail(job: dict[str, Any], *, can_manage: bool, viewers: list[dic
         "folders": folders,
         "series": series,
         "emailed": st.get("emailed_text"),
+        "source": st.get("source") or "",
+        "uploaded_by": pretty_name(st["uploaded_by"]) if st.get("uploaded_by") else "",
+        "uploaded_by_email": st.get("uploaded_by") or "",
+        "upload": st.get("upload") or None,
         # The Doc is filled once, when it is made; notes regenerated later differ from it.
         "regenerated_after_doc": bool(st.get("doc") and st.get("notes_regenerated_at") and st["notes_regenerated_at"] > (((st.get("actions") or {}).get("doc") or {}).get("at") or "")),
     }
@@ -230,7 +237,7 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
     for j in jobs:
         st = j.get("state") or {}
         meta = st.get("meta") or {}
-        if not st.get("attended") or st.get("skipped"):
+        if (not st.get("attended") and st.get("source") != "upload") or st.get("skipped"):
             continue
         if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
             continue

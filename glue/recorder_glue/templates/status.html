@@ -4,13 +4,46 @@
 {% block head %}<meta http-equiv="refresh" content="60">{% endblock %}
 {% block body %}
 <div class="mb-6 flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
-  <div><h1 class="text-2xl font-semibold tracking-tight">Health</h1><p class="text-sm text-muted-foreground">Every row is checked live when the page loads. It reloads itself every minute.</p></div>
+  <div><h1 class="text-2xl font-semibold tracking-tight">Health</h1><p class="text-sm text-muted-foreground">Every check is run live when the page loads; resource use comes from readings taken in the background. It reloads itself every minute.</p></div>
   <p class="text-xs text-muted-foreground">Checked {{ health.checked_at }}</p>
 </div>
 <div class="card mb-6"><div class="card-content pt-6">
   {% if health.ready %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-success text-success-foreground">{{ icon('check', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold">Ready to record</div><div class="text-sm text-muted-foreground">Every dependency answered correctly.</div></div></div>
   {% else %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-danger text-danger-foreground">{{ icon('alert', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold text-danger-foreground">Not ready</div><div class="text-sm text-muted-foreground">Failed: {{ health.failed|join(', ') }}. The rows below say what happened and what to do.</div></div></div>{% endif %}
 </div></div>
+{% set tone = {'ok': 'success', 'warn': 'warning', 'bad': 'destructive'} %}{% set word = {'ok': 'OK', 'warn': 'High', 'bad': 'Critical'} %}{% set ink = {'warn': 'text-warn-foreground', 'bad': 'text-danger-foreground'} %}
+{# The meter fill class is built from the level, so name each for Tailwind: meter-ok meter-warn meter-bad meter-none. #}
+{% macro meter(pct, lvl) -%}<div class="meter" aria-hidden="true"><div class="meter-fill meter-{{ lvl or 'none' }}" style="width: {{ [pct or 0, 100]|min }}%"></div></div>{%- endmacro %}
+{% macro spark(points, label) -%}{% if points %}<svg class="spark" viewBox="0 0 160 32" preserveAspectRatio="none" role="img" aria-label="{{ label }}"><line x1="0" y1="31.5" x2="160" y2="31.5" class="spark-base"/><polyline points="{{ points }}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>{% else %}<div class="spark spark-empty">The line starts after a minute of readings.</div>{% endif %}{%- endmacro %}
+<div class="card mb-6" data-usage>
+  <div class="card-header"><h2 class="card-title">Resources</h2><p class="card-desc">{% if usage and usage.measured %}This VM now, read every 30 seconds in the background{% if usage.history_minutes %}; the lines show the last {{ usage.history_minutes }} minute{{ '' if usage.history_minutes == 1 else 's' }}{% endif %}.{% else %}Not measured yet. The first reading comes within a minute of start-up.{% endif %}</p></div>
+  <div class="card-content"><div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+    {% set u = usage or {} %}
+    <section class="usage-tile" aria-labelledby="use-cpu">
+      <div class="flex items-center justify-between gap-2"><h3 id="use-cpu" class="text-sm font-medium text-muted-foreground">CPU</h3>{% if u.cpu_level %}{{ badge(word[u.cpu_level], tone[u.cpu_level]) }}{% endif %}</div>
+      <p class="usage-value {{ ink.get(u.cpu_level, '') }}">{% if u.cpu is number %}{{ '%.0f'|format(u.cpu) }}%{% else %}—{% endif %}</p>
+      <p class="usage-sub">{% if u.cores %}{{ u.cores }} core{{ '' if u.cores == 1 else 's' }}{% endif %}{% if u.load %} · load {{ '%.2f'|format(u.load[0]) }}, {{ '%.2f'|format(u.load[1]) }}, {{ '%.2f'|format(u.load[2]) }}{% endif %}{% if u.cpu_sustained is number %} · 5-min average {{ '%.0f'|format(u.cpu_sustained) }}%{% endif %}{% if not u.cores and not u.load %}No reading yet{% endif %}</p>
+      {{ spark(u.cpu_line, 'CPU over the last hour') }}
+    </section>
+    <section class="usage-tile" aria-labelledby="use-mem">
+      <div class="flex items-center justify-between gap-2"><h3 id="use-mem" class="text-sm font-medium text-muted-foreground">Memory</h3>{% if u.memory_level %}{{ badge(word[u.memory_level], tone[u.memory_level]) }}{% endif %}</div>
+      <p class="usage-value {{ ink.get(u.memory_level, '') }}">{% if u.memory %}{{ human_bytes(u.memory.used) }} <span class="usage-of">of {{ human_bytes(u.memory.total) }}</span>{% else %}—{% endif %}</p>
+      <p class="usage-sub">{% if u.memory %}{{ '%.0f'|format(u.memory_pct) }}% used · {{ human_bytes(u.memory.available) }} available{% if u.memory_lxcfs %} · container's view (LXCFS){% endif %}{% else %}Could not read /proc/meminfo{% endif %}</p>
+      {{ spark(u.memory_line, 'Memory used over the last hour') }}
+    </section>
+    <section class="usage-tile" aria-labelledby="use-disk">
+      <div class="flex items-center justify-between gap-2"><h3 id="use-disk" class="text-sm font-medium text-muted-foreground">Disk</h3>{% if u.disk_level %}{{ badge(word[u.disk_level], tone[u.disk_level]) }}{% endif %}</div>
+      <p class="usage-value {{ ink.get(u.disk_level, '') }}">{% if u.disk %}{{ human_bytes(u.disk.used) }} <span class="usage-of">of {{ human_bytes(u.disk.used + u.disk.free) }}</span>{% else %}—{% endif %}</p>
+      <p class="usage-sub">{% if u.disk %}{{ '%.0f'|format(u.disk_pct) }}% used · {{ human_bytes(u.disk.free) }} free{% if u.disk_mount %} · {{ u.disk_mount.fstype }} on {{ u.disk_mount.source }}{% endif %}, the VM disk that holds {{ u.disk_path }}{% else %}Could not read the data disk{% endif %}</p>
+      {% if u.disk %}{{ meter(u.disk_pct, u.disk_level) }}{% endif %}
+    </section>
+    <section class="usage-tile" aria-labelledby="use-blob">
+      <div class="flex items-center justify-between gap-2"><h3 id="use-blob" class="text-sm font-medium text-muted-foreground">Blob storage</h3>{% if u.blob_as_of %}<span class="text-xs text-muted-foreground">as of {{ u.blob_as_of }}</span>{% endif %}</div>
+      <p class="usage-value">{% if u.blob %}{{ human_bytes(u.blob.bytes) }}{% else %}—{% endif %}</p>
+      <p class="usage-sub">{% if u.blob %}{{ u.blob.recordings }} recording{{ '' if u.blob.recordings == 1 else 's' }} ({{ human_bytes(u.blob.recording_bytes) }}) and {{ human_bytes(u.blob.thumb_bytes) }} of thumbnails in the recordings container. Listed every 15 minutes.{% elif u.blob_error %}Could not list the container: {{ u.blob_error }}{% else %}Not listed yet; the container is counted every 15 minutes.{% endif %}</p>
+    </section>
+  </div></div>
+</div>
 <div class="card">
   <div class="card-header"><h2 class="card-title">Checks</h2><p class="card-desc">{{ health.checks|length }} live checks, nothing cached.</p></div>
   <div class="card-content px-0 pb-0"><div class="overflow-x-auto"><table class="table">

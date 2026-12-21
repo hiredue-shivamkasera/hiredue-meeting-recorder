@@ -3,12 +3,13 @@
 {% from "_rows.html" import upcoming_badge, record_switch, series_tag, series_more %}
 {% from "_cards.html" import rec_list, view_toggle, search_box, folder_picker %}
 {% from "_send.html" import send_button, send_dialog with context %}
+{% from "_upload.html" import upload_button, upload_dialog with context %}
 {% block title %}Meetings{% endblock %}
 {% block width %}max-w-[1600px]{% endblock %}
 {% block body %}
 <div class="mb-5 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
   <div><h1 class="text-2xl font-semibold tracking-tight">Meetings</h1><p class="text-sm text-muted-foreground">Recordings you can open, and what the recorder joins next.</p></div>
-  <div class="flex items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ send_button(base) }}{% if staff %}<a class="btn btn-primary" href="{{ base }}/calendar#new-meeting">{{ icon('plus') }}New meeting</a>{% endif %}</div>
+  <div class="flex flex-wrap items-center gap-3"><p class="hidden text-xs text-muted-foreground sm:block">{{ clock }}</p>{{ upload_button(base, label_cls='sr-only sm:not-sr-only') }}{{ send_button(base) }}{% if staff %}<a class="btn btn-primary" href="{{ base }}/calendar#new-meeting">{{ icon('plus') }}New meeting</a>{% endif %}</div>
 </div>
 
 <div class="page-tabs" role="tablist" aria-label="Meetings" data-page-tabs>
@@ -54,4 +55,5 @@
 
 {{ folder_picker(folders, base, back='/meetings') }}
 {{ send_dialog(base, '/meetings') }}
+{{ upload_dialog(base, folders, upload_accept) }}
 {% endblock %}
