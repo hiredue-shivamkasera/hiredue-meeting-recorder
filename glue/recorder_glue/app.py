@@ -452,7 +452,7 @@ async def require_session(request: Request, call_next):
     else:
         response = JSONResponse({"detail": "Not signed in. Open the meeting recorder from admin.hiredue.com."}, status_code=401)
     # The sign-in page skips the token exchange while this cookie looks recent; a session that failed here must not be skipped again, or the two would bounce forever.
-    response.delete_cookie(signin.COMPANION, path="/")
+    response.delete_cookie(signin.COMPANION, path="/", secure=True, samesite="lax")
     return response
 
 
@@ -620,14 +620,20 @@ async def auth_session(request: Request):
         return JSONResponse({"reason": e.reason}, status_code=e.status)
     log.info("signed in %s through the admin panel (%d groups)", person.email, len(person.groups))
     response = Response(status_code=204)
-    response.set_cookie(signin.COOKIE, value, max_age=signin.SESSION_TTL_S, path="/", secure=True, httponly=True, samesite="lax")
-    response.set_cookie(signin.COMPANION, signin.companion_value(person), max_age=signin.SESSION_TTL_S, path="/", secure=True, httponly=False, samesite="lax")
+    # Lives as long as the session inside it: the admin token's expiry plus a few minutes, never more than SESSION_TTL_S.
+    max_age = max(0, person.until - int(time.time()))
+    response.set_cookie(signin.COOKIE, value, max_age=max_age, path="/", secure=True, httponly=True, samesite="lax")
+    response.set_cookie(signin.COMPANION, signin.companion_value(person), max_age=max_age, path="/", secure=True, httponly=False, samesite="lax")
     return response
 
 
 @app.post("/auth/logout")
-def auth_logout() -> Response:
-    """Called by admin.hiredue.com when someone signs out there; clears both cookies and needs no session."""
+def auth_logout(request: Request) -> Response:
+    """Called by admin.hiredue.com when someone signs out there; clears both cookies and needs no session. Only the recorder itself and the sites allowed to frame it may sign people out, so no other site can log someone out as a nuisance."""
+    s: Settings = request.app.state.settings
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if origin != _own_origin(s) and origin not in s.embed_origins:
+        return JSONResponse({"reason": "Sign-out must come from the meeting recorder or the admin panel."}, status_code=403)
     response = Response(status_code=204)
     response.delete_cookie(signin.COOKIE, path="/", secure=True, httponly=True, samesite="lax")
     response.delete_cookie(signin.COMPANION, path="/", secure=True, samesite="lax")

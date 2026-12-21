@@ -6,8 +6,8 @@
   var origins = (root.getAttribute("data-embed-origins") || "").split(" ").filter(Boolean);
   var next = root.getAttribute("data-next") || "/meetings";
   var message = document.getElementById("auth-message");
-  // A session younger than this is reused without a token exchange; older ones are refreshed so changes to someone's Google groups arrive within the hour.
-  var REUSE_FOR_S = 50 * 60;
+  // A session with more than this left is reused without a token exchange; closer to its end (the admin token's expiry plus ten minutes) the token is exchanged again, so lost access and Google group changes arrive within the hour.
+  var MIN_LEFT_S = 10 * 60;
 
   var framed;
   try { framed = window.self !== window.top; } catch (e) { framed = true; /* a cross-origin parent can refuse even the comparison */ }
@@ -21,7 +21,7 @@
   // Read without checking the signature: it only decides whether to skip the exchange, and the server checks every token it is sent.
   function tokenEmail(token) { try { return String(b64json(token.split(".")[1]).email || "").toLowerCase(); } catch (e) { return ""; } }
   function currentSession() {
-    var m = document.cookie.match(/(?:^|;\s*)mr_who=([^;]*)/);
+    var m = document.cookie.match(/(?:^|;\s*)__Host-mr_who=([^;]*)/);
     if (!m) return null;
     try { return b64json(decodeURIComponent(m[1])); } catch (e) { return null; }
   }
@@ -39,7 +39,7 @@
     if (data.type !== "meeting-recorder:token" || typeof data.token !== "string" || !data.token) return;
     handled = true;
     var who = currentSession();
-    if (who && who.e && who.e === tokenEmail(data.token) && Date.now() / 1000 - Number(who.t) < REUSE_FOR_S) { location.replace(next); return; }
+    if (who && who.e && who.e === tokenEmail(data.token) && Number(who.x) - Date.now() / 1000 > MIN_LEFT_S) { location.replace(next); return; }
     message.textContent = "Checking your admin sign-in.";
     fetch("/auth/session", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ token: data.token }) }).then(function (r) {
       if (r.status === 204) { location.replace(next); return; }

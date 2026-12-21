@@ -10,18 +10,21 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
 import jwt
 
 log = logging.getLogger(__name__)
 
-# HttpOnly cookie the server reads on every request.
-COOKIE = "mr_session"
-# Readable twin with only the email and issue time, so the sign-in page can skip a fresh token exchange when the session is recent and belongs to the same person.
-COMPANION = "mr_who"
-# A working day; the admin panel hands over a fresh token whenever the session has gone, so nobody signs in twice.
+# HttpOnly cookie the server reads on every request. The __Host- prefix makes browsers refuse it unless it is Secure, Path=/ and has no Domain, so another hiredue.com host cannot plant or shadow it.
+COOKIE = "__Host-mr_session"
+# Readable twin with only the email and expiry, so the sign-in page can skip a fresh token exchange while the session has time left and belongs to the same person.
+COMPANION = "__Host-mr_who"
+# The longest a session lives, however long the admin token had left; the admin panel hands over a fresh token whenever the session has gone, so nobody signs in twice.
 SESSION_TTL_S = 8 * 3600
+# A session outlives the admin token it came from by at most this, so losing admin access (or a group) reaches the recorder within minutes of the token running out.
+PAST_TOKEN_S = 10 * 60
 # Clock difference tolerated between Cognito and this VM when checking exp and iat.
 LEEWAY_S = 60
 # An unknown key id refetches the pool's keys, but no more often than this, so a stream of forged tokens cannot hammer Cognito.
@@ -42,6 +45,11 @@ class Person:
     email: str
     groups: frozenset[str]
     issued_at: int
+    expires_at: int = 0  # 0 means issued_at + SESSION_TTL_S
+
+    @property
+    def until(self) -> int:
+        return self.expires_at or self.issued_at + SESSION_TTL_S
 
 
 class TokenVerifier:
@@ -90,7 +98,8 @@ class TokenVerifier:
         if not {"*", "meetings"} & set(str(claims.get("hiredue_access") or "").split()):
             raise SignInRefused(403, "Your admin access does not include the meeting recorder. Ask a founder to add it.")
         groups = claims.get("cognito:groups") or []
-        return Person(email=email, groups=frozenset(str(g).strip().lower() for g in groups if str(g).strip()), issued_at=int(self._clock()))
+        now = int(self._clock())
+        return Person(email=email, groups=frozenset(str(g).strip().lower() for g in groups if str(g).strip()), issued_at=now, expires_at=min(int(claims["exp"]) + PAST_TOKEN_S, now + SESSION_TTL_S))
 
 
 def _fetch_jwks(url: str) -> dict[str, Any]:
@@ -112,19 +121,19 @@ def _sign(secret: str, payload: str) -> str:
 
 
 def session_value(secret: str, person: Person) -> str:
-    """The mr_session cookie: base64url JSON of email, groups and issue time, then an HMAC of it. Plain characters only, so the cookie is never quoted."""
+    """The session cookie: base64url JSON of email, groups, issue time and expiry, then an HMAC of it. Plain characters only, so the cookie is never quoted."""
     if not secret:
         raise SignInRefused(503, "The meeting recorder is not set up to accept admin sign-ins yet.")
-    payload = _b64(json.dumps({"e": person.email, "g": sorted(person.groups), "t": person.issued_at}, separators=(",", ":")).encode())
+    payload = _b64(json.dumps({"e": person.email, "g": sorted(person.groups), "t": person.issued_at, "x": person.until}, separators=(",", ":")).encode())
     return f"{payload}.{_sign(secret, payload)}"
 
 
 def companion_value(person: Person) -> str:
-    return _b64(json.dumps({"e": person.email, "t": person.issued_at}, separators=(",", ":")).encode())
+    return _b64(json.dumps({"e": person.email, "t": person.issued_at, "x": person.until}, separators=(",", ":")).encode())
 
 
 def read_session(secret: str, value: str | None, now: float | None = None) -> Person | None:
-    """The person in a session cookie, or None when it is missing, altered, signed with another secret, or older than SESSION_TTL_S."""
+    """The person in a session cookie, or None when it is missing, altered, signed with another secret, past its expiry, or older than SESSION_TTL_S."""
     if not secret or not value or "." not in value:
         return None
     payload, sig = value.rsplit(".", 1)
@@ -132,17 +141,20 @@ def read_session(secret: str, value: str | None, now: float | None = None) -> Pe
         return None
     try:
         data = json.loads(_unb64(payload))
-        person = Person(email=str(data["e"]), groups=frozenset(data.get("g") or []), issued_at=int(data["t"]))
+        person = Person(email=str(data["e"]), groups=frozenset(data.get("g") or []), issued_at=int(data["t"]), expires_at=int(data["x"]))
     except (ValueError, KeyError, TypeError):
         return None
     now = time.time() if now is None else now
-    if not (now - SESSION_TTL_S < person.issued_at <= now + LEEWAY_S):
+    if not (now - SESSION_TTL_S < person.issued_at <= now + LEEWAY_S) or now >= person.until:
         return None
     return person
 
 
 def safe_next(value: str | None, default: str = "/meetings") -> str:
-    """Where the sign-in page goes once the session exists: a path on this site only. '//host' and '/\\host' would leave the site, and /auth/ pages would loop."""
-    if not value or not value.startswith("/") or value.startswith("//") or value.startswith("/\\") or value.startswith("/auth/") or value == "/auth" or any(c in value for c in "\r\n"):
+    """Where the sign-in page goes once the session exists: a path on this site only. Browsers drop tabs and newlines and read a backslash as a slash, so '/\\t/evil.com' and '/\\\\evil.com' become '//evil.com'; any whitespace, control character or backslash is refused outright, and /auth/ pages would loop."""
+    if not value or not value.startswith("/") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value):
+        return default
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc or value.startswith("//") or parts.path == "/auth" or parts.path.startswith("/auth/"):
         return default
     return value
