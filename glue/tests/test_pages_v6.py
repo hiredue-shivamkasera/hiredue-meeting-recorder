@@ -583,7 +583,7 @@ def test_every_folder_colour_keeps_its_words_readable_in_both_themes():
 def test_calendar_blocks_take_the_recording_colour_and_scheduled_ones_their_series(site):
     client, worker = site
     today = datetime.now(dashboard.IST)
-    start = today.replace(hour=10, minute=0, second=0, microsecond=0)
+    start = (today + timedelta(days=7)).replace(hour=10, minute=0, second=0, microsecond=0)  # a week ahead, so the 13:00 meeting is still scheduled whatever the hour the suite runs
     worker.jobs.seed("cal_rec", meta={"title": "Onboarding call", "date": start.date().isoformat(), "start_time": start.astimezone(timezone.utc).isoformat(), "event_id": "e0"}, attended=["Asha Rao"], series_id="s_onb", event={"people": [{"email": "a@hiredue.com", "name": "Asha"}]})
     worker.jobs.mark("cal_rec", "done")
     nxt = start + timedelta(hours=3)
@@ -669,7 +669,7 @@ def test_a_folder_edit_writes_nothing_when_any_field_is_refused(site):
 def test_series_colours_on_the_calendar_come_only_from_recordings_the_viewer_can_open(site):
     client, worker = site
     today = datetime.now(dashboard.IST)
-    start = today.replace(hour=9, minute=0, second=0, microsecond=0)
+    start = (today + timedelta(days=7)).replace(hour=9, minute=0, second=0, microsecond=0)  # a week ahead, so the 13:00 meeting is still scheduled whatever the hour the suite runs
     worker.jobs.seed("secret", meta={"title": "Board call", "date": start.date().isoformat(), "start_time": (start - timedelta(days=7)).astimezone(timezone.utc).isoformat()}, attended=["B"], series_id="s_board", event={"people": [{"email": "b@hiredue.com", "name": "B"}]})
     worker.jobs.mark("secret", "done")
     fs = app_mod.app.state.folders
