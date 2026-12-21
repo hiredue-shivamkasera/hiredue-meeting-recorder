@@ -217,13 +217,17 @@
     .fp-color { @apply flex h-8 w-8 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-accent; } .fp-color .cdot { @apply h-3 w-3; } .fp-color[aria-pressed=true] .cdot { box-shadow: 0 0 0 2px hsl(var(--background)), 0 0 0 3.5px hsl(var(--fc-dot)); }
     .fp-item:has(.fp-row[aria-pressed=false]) .fp-color { @apply pointer-events-none opacity-40; }
 
-    /* v6: watch page. The four ways to get the recording out sit on one line that never wraps: labels drop to icons (title and aria-label keep the words) when the bar is narrow. Email notes, Folders and Access sit under it as a quieter row of ghost buttons. */
+    /* v6: watch page. The four ways to get the recording out sit on one line that never wraps: labels drop to icons (title and aria-label keep the words) when the bar is narrow. v9: it is the only row; Delete sits at its far end in danger ink, Open on Drive is an icon joined to Copy Drive link, and Email notes, Access and Folders moved up to the ends of the people and folder lines (.watch-line). */
     .act-bar { container: acts / inline-size; }
     .act-row { @apply flex flex-nowrap items-center gap-2; } .act-row > form { @apply inline-flex shrink-0; } .act-row > :is(a, button) { @apply shrink-0; }
     .act-label { @apply hidden; } @container acts (min-width: 33rem) { .act-label { display: inline; } }
     @container acts (max-width: 44rem) { .act-row { @apply gap-1.5; } .act-row .btn { @apply gap-1.5 px-2.5; } }
     .act-row.act-snug .act-dl .act-label, .act-row.act-tight .act-label { display: none; }
-    .act-sub { @apply -mb-1 -ml-2 mt-1.5 flex flex-wrap items-center gap-0.5 text-muted-foreground; } .act-sub .btn { @apply font-normal; } .act-count { @apply tabular-nums text-muted-foreground; }
+    .act-row > .act-split { @apply inline-flex shrink-0; } .act-split > .btn:first-child { @apply rounded-r-none; } .act-split > .btn:last-child { @apply -ml-px rounded-l-none px-2; }
+    .act-row > .act-del { @apply ml-auto text-danger-foreground hover:bg-danger hover:text-danger-foreground; }
+    .act-notes { @apply mt-3 flex flex-col gap-2 text-xs; } .act-row + .act-notes { @apply border-t pt-3; } .act-count { @apply tabular-nums text-muted-foreground; }
+    .watch-line { @apply flex flex-wrap items-center gap-x-4 gap-y-1.5; } .watch-tools { @apply -ml-2 flex shrink-0 items-center gap-0.5 text-muted-foreground; } .watch-tools .btn { @apply font-normal; }
+    @media (min-width: 640px) { .watch-line { @apply flex-nowrap justify-between; } .watch-tools-end { @apply -mr-2 ml-auto; } }
     .scroll-box { @apply max-h-[36rem] overflow-y-auto; }
 
     /* v6: Calendar like Google's. From md up the week view fills the window under the page header and only the hour grid scrolls; the day header sticks to its top. Phones get the agenda list and scroll the page as usual. */

@@ -66,40 +66,49 @@
         {% if look.youtube_removed %}<span class="tag border-warn-line bg-warn text-warn-foreground" title="YouTube took this video down. The copy here is unaffected.">{{ icon('youtube', 'h-3 w-3') }}Removed from YouTube</span>{% endif %}
         {% if r.status == 'failed' %}{{ badge('Processing failed', 'destructive') }}{% elif r.status not in ('done', '') and not r.skipped %}{{ badge('Still processing', 'info') }}{% endif %}
       </div>
-      {% if r.attended %}<div class="flex flex-wrap items-center gap-2" aria-label="Attended">
-        <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-page" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
-        <span class="text-sm text-muted-foreground">{{ r.attended[:3]|join(', ') }}{% if r.attended|length > 3 %} and {{ r.attended|length - 3 }} more{% endif %} attended</span>
+      {# Email notes and Access sit at the end of the people line, Folders at the end of the folder line, so the action box below keeps to one row. #}
+      {% if r.attended or not r.deleted %}<div class="watch-line" data-people-line>
+        {% if r.attended %}<div class="flex min-w-0 items-center gap-2" aria-label="Attended">
+          <div class="flex -space-x-1.5">{% for n in r.attended[:5] %}<span class="avatar ring-2 ring-page" title="{{ n }}">{{ initials(n) }}</span>{% endfor %}</div>
+          <span class="min-w-0 text-sm text-muted-foreground">{{ r.attended[:3]|join(', ') }}{% if r.attended|length > 3 %} and {{ r.attended|length - 3 }} more{% endif %} attended</span>
+        </div>{% endif %}
+        {% if not r.deleted %}<div class="watch-tools{{ ' watch-tools-end' if r.attended else '' }}">
+          {% if r.notes_md and not r.skipped %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-ghost btn-xs" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
+          <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ r.access.viewers|length }}</span></a>
+        </div>{% endif %}
       </div>{% endif %}
-      <div class="flex flex-col gap-1" data-crumbs>
-        {% for t in crumbs %}<nav aria-label="In folder {{ t|map(attribute='name')|join(' / ') }}"><ol class="crumbs">
-          <li>{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories">Directories</a></li>
-          {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}{% if loop.last and colors_by_id.get(f.id) %}<span class="cdot fc-{{ colors_by_id[f.id] }}" aria-hidden="true"></span>{% endif %}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
-        </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a>{% if not r.deleted %}<span aria-hidden="true">·</span><a class="font-medium text-foreground" href="#folder-picker" data-dialog>Add to a folder</a>{% endif %}</p>{% endfor %}
+      <div class="watch-line" data-folder-line>
+        <div class="flex min-w-0 flex-col gap-1" data-crumbs>
+          {% for t in crumbs %}<nav aria-label="In folder {{ t|map(attribute='name')|join(' / ') }}"><ol class="crumbs">
+            <li>{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories">Directories</a></li>
+            {% for f in t %}<li>{{ icon('chevron-right', 'h-3.5 w-3.5 shrink-0') }}{% if loop.last and colors_by_id.get(f.id) %}<span class="cdot fc-{{ colors_by_id[f.id] }}" aria-hidden="true"></span>{% endif %}<a href="{{ base }}/directories/{{ f.id }}"{% if loop.last %} class="font-medium text-foreground"{% endif %}>{{ f.name }}</a></li>{% endfor %}
+          </ol></nav>{% else %}<p class="crumbs">{{ icon('folder', 'h-3.5 w-3.5 shrink-0') }}<a href="{{ base }}/directories/unfiled">Not in a folder yet</a></p>{% endfor %}
+        </div>
+        {% if not r.deleted %}<div class="watch-tools watch-tools-end"><a class="btn btn-ghost btn-xs" href="#folder-picker" data-dialog title="{{ 'Folders this recording is in' if in_folders else 'Add it to a folder' }}">{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="act-count">{{ in_folders|length }}</span>{% endif %}</a></div>{% endif %}
       </div>
     </div>
 
-    {% if not r.deleted %}<div id="actions" class="act-bar mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
-      <div class="act-row">
+    {# One row: the four ways out, then Delete pushed to the far end. Captured first so a page with nothing to show (a skipped call seen by someone who cannot manage it) gets no empty box. #}
+    {% set act_row %}
         {% if playable %}<a class="btn btn-primary btn-sm act-dl" href="{{ base }}{{ r.links.download }}" title="Download the MP4" aria-label="Download the MP4">{{ icon('download', 'h-3.5 w-3.5') }}<span class="act-label">Download</span></a>{% endif %}
         {% if not r.skipped %}
         {{ action('youtube', yt, yt_link, 'Upload to YouTube again' if look.youtube_removed else 'Upload to YouTube', 'youtube', 'Open on YouTube', 'youtube', 'Uploading to YouTube…', 'YouTube upload queued', 'Retry YouTube upload', yt_hint) if playable or yt_link }}
-        {% if r.links.drive %}<button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue" aria-label="Copy the Drive link">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="act-label" data-copy-label>Copy Drive link</span></button>
+        {% if r.links.drive %}<span class="act-split"><button class="btn btn-outline btn-sm" type="button" data-copy-text="{{ r.links.drive }}" title="Anyone with this link can watch, inside or outside HireDue" aria-label="Copy the Drive link">{{ icon('copy', 'h-3.5 w-3.5') }}<span class="act-label" data-copy-label>Copy Drive link</span></button><a class="btn btn-outline btn-sm" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open on Drive: opens in a new tab" aria-label="Open on Drive (new tab)">{{ icon('external', 'h-3.5 w-3.5') }}</a></span>
         {% elif playable %}{{ action('drive_share', drive, '', 'Upload to Drive', 'cloud-upload', '', '', 'Uploading to Drive…', 'Drive upload queued', 'Retry Drive upload', 'Upload to Google Drive for sharing: a link anyone can open, inside or outside HireDue') }}{% endif %}
         {{ action('doc', doc, r.links.doc, 'Create Google Doc', 'file-plus', 'Open Google Doc', 'file', 'Creating the Doc…', 'Google Doc queued', 'Retry creating the Doc') }}
         {% endif %}
-      </div>
-      <div class="act-sub">
-        {% if r.notes_md and not r.skipped %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-ghost btn-xs" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
-        <a class="btn btn-ghost btn-xs" href="#folder-picker" data-dialog title="Folders this recording is in">{{ icon('folder-input', 'h-3.5 w-3.5') }}Folders{% if in_folders %}<span class="act-count">{{ in_folders|length }}</span>{% endif %}</a>
-        {% if r.links.drive %}<a class="btn btn-ghost btn-xs" href="{{ r.links.drive }}" target="_blank" rel="noopener" title="Open the Drive copy in a new tab">{{ icon('external', 'h-3.5 w-3.5') }}Open on Drive</a>{% endif %}
-        <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ r.access.viewers|length }}</span></a>
-        {% if founder %}<a class="btn btn-ghost btn-xs text-danger-foreground" href="#delete-recording" data-dialog title="Hide it now; founders can restore it for 30 days">{{ icon('trash', 'h-3.5 w-3.5') }}Delete recording…</a>{% endif %}
-      </div>
-      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc'), ('notes', 'Regenerating the notes')) %}{% if r.actions[name].status == 'failed' %}<p class="mt-3 flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-xs text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
-      {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="mt-3 flex items-start gap-2 rounded-md bg-warn px-3 py-2 text-xs text-warn-foreground">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Drive</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
-      {% if busy %}<p class="mt-3 text-xs text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
-      {% if not r.access.can_manage %}<p class="mt-3 text-xs text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
-      {% if r.emailed %}<p class="mt-3 text-xs text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}
+        {% if founder %}<a class="btn btn-ghost btn-sm act-del" href="#delete-recording" data-dialog title="Delete: hide it now; founders can restore it for 30 days" aria-label="Delete recording">{{ icon('trash', 'h-3.5 w-3.5') }}<span class="act-label">Delete</span></a>{% endif %}
+    {% endset %}
+    {% set act_notes %}
+      {% for name, label in (('youtube', 'YouTube upload'), ('drive_share', 'Google Drive upload'), ('doc', 'Google Doc'), ('notes', 'Regenerating the notes')) %}{% if r.actions[name].status == 'failed' %}<p class="act-note flex items-start gap-2 rounded-md bg-danger px-3 py-2 text-danger-foreground">{{ icon('alert', 'mt-px h-3.5 w-3.5 shrink-0') }}<span><span class="font-medium">{{ label }} failed.</span> {{ r.actions[name].error or 'No reason was recorded.' }}{% if name == 'youtube' and not r.links.drive and playable %} To share the video now, use <span class="font-medium">Upload to Drive</span> instead.{% endif %}</span></p>{% endif %}{% endfor %}
+      {% if look.youtube_removed and r.actions.youtube.status != 'failed' and playable %}<p class="act-note flex items-start gap-2 rounded-md bg-warn px-3 py-2 text-warn-foreground">{{ icon('youtube', 'mt-px h-3.5 w-3.5 shrink-0') }}<span>YouTube removed its copy of this video. The recording here is unaffected. Upload it to YouTube again{% if not r.links.drive %}, or use <span class="font-medium">Upload to Drive</span> for a link anyone can open{% endif %}.</span></p>{% endif %}
+      {% if busy %}<p class="act-note text-muted-foreground" aria-live="polite">Working in the background. This bar updates by itself; you can leave the page.</p>{% endif %}
+      {% if not r.access.can_manage %}<p class="act-note text-muted-foreground">Someone shared this recording with you, so you can watch and download it. Uploading, sharing and the Doc are for the people on the invite.</p>{% endif %}
+      {% if r.emailed %}<p class="act-note text-muted-foreground">Notes emailed to {{ r.emailed.to|length }} {{ 'person' if r.emailed.to|length == 1 else 'people' }}.</p>{% endif %}
+    {% endset %}
+    {% if not r.deleted and (act_row|trim or act_notes|trim) %}<div id="actions" class="act-bar mt-4 rounded-lg border bg-background p-3 shadow-sm" data-actions data-sig="{% for k, a in r.actions|dictsort %}{{ k }}:{{ a.status }};{% endfor %}" data-busy="{{ '1' if busy else '' }}" data-src="{{ base }}/data/recordings/{{ r.bot_id }}/actions">
+      {% if act_row|trim %}<div class="act-row">{{ act_row }}</div>{% endif %}
+      {% if act_notes|trim %}<div class="act-notes">{{ act_notes }}</div>{% endif %}
     </div>{% endif %}
 
     <section class="card mt-6" aria-label="Notes and transcript">

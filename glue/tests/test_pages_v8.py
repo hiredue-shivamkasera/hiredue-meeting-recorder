@@ -510,6 +510,17 @@ def test_only_founders_may_delete_restore_or_purge(site, path):
     assert client.post("/r/nope/delete", headers={**BOSS, "Accept": "application/json"}).status_code == 404
 
 
+def test_delete_ends_the_watch_pages_single_action_row_in_red(site):
+    client, worker = site
+    boss = client.get("/r/bot_03", headers=BOSS_HTML).text
+    main = re.search(r'<div class="act-row">(.*?)</div>', boss, re.S).group(1)
+    assert re.search(r'class="btn btn-ghost btn-sm act-del" href="#delete-recording" data-dialog[^>]*aria-label="Delete recording">.*?<span class="act-label">Delete</span></a>\s*$', main, re.S)
+    assert "act-del" not in client.get("/r/bot_03", headers=STAFF_HTML).text
+    css = open(os.path.join(os.path.dirname(app_mod.__file__), "static", "app.css")).read()
+    rules = "".join(re.findall(r'\.act-row>\.act-del[^{]*\{([^}]*)\}', css))
+    assert "margin-left:auto" in rules and "var(--danger-foreground)" in rules
+
+
 def test_delete_controls_are_shown_to_founders_only(site):
     client, worker = site
     for path in ("/meetings", "/directories", "/r/bot_03", "/data/cards?folder=all&offset=24"):
