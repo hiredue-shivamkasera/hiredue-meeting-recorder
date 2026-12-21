@@ -167,7 +167,7 @@ def _deleted_info(job: dict[str, Any]) -> dict[str, Any] | None:
     at, gone = _ist(job["deleted_at"]), purge_on(job["deleted_at"])
     gone_ist = gone.astimezone(IST) if gone else None
     days = max(0, math.ceil((gone - datetime.now(timezone.utc)).total_seconds() / 86400)) if gone else 0
-    return {"by": job.get("deleted_by") or "", "by_name": pretty_name(job["deleted_by"]) if job.get("deleted_by") else "someone", "at": job["deleted_at"], "at_label": f"{at.day} {at.strftime('%b %Y')}" if at else "", "purge_label": f"{gone_ist.day} {gone_ist.strftime('%b %Y')}" if gone_ist else "", "days_left": days}
+    return {"by": job.get("deleted_by") or "", "by_name": pretty_name(job["deleted_by"]) if job.get("deleted_by") else "someone", "at": job["deleted_at"], "at_label": f"{at.day} {at.strftime('%b %Y')}" if at else "", "purge_label": f"{gone_ist.day} {gone_ist.strftime('%b %Y')}" if gone_ist else "", "days_left": days, "purging": bool(job.get("purging_at"))}
 
 
 def deleted_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -180,12 +180,12 @@ def deleted_rows(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com") -> list[dict[str, Any]]:
+def upcoming_meetings(events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, overrides: dict[str, bool], now: datetime, days: int = 7, email_domain: str = "hiredue.com", canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> list[dict[str, Any]]:
     """Calendar events with the recorder invited, from one hour ago to `days` ahead, with the bot's state and the record switch."""
     out = []
     for ev in events:
         start = _ist(ev.get("start_time"))
-        if start is None or ev.get("is_deleted") or is_canary_event(ev):
+        if start is None or ev.get("is_deleted") or is_canary_event(ev, canary_ids, no_rec_tag):
             continue
         if not (now.astimezone(IST) - timedelta(hours=1) <= start <= now.astimezone(IST) + timedelta(days=days)):
             continue
@@ -257,7 +257,7 @@ def group_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, hidden_events: set[str] | frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, hidden_events: set[str] | frozenset[str] = frozenset(), canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> list[dict[str, Any]]:
     """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording. hidden_events are meetings whose recording was deleted: they show neither as recorded nor as missed. The daily check's own event never shows."""
     items: list[dict[str, Any]] = []
     recorded_events: set[str] = set(hidden_events)
@@ -278,7 +278,7 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
     if include_scheduled:
         for ev in events:
             t0, t1 = _ist(ev.get("start_time")), _ist(ev.get("end_time"))
-            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or is_canary_event(ev) or not (start <= t0.date() < end):
+            if t0 is None or ev.get("is_deleted") or ev.get("id") in recorded_events or is_canary_event(ev, canary_ids, no_rec_tag) or not (start <= t0.date() < end):
                 continue
             people = event_people(ev, recorder_email)["people"]
             if not can_see(user, [p["email"] for p in people], admins):

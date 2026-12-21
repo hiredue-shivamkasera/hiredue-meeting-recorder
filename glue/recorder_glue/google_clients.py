@@ -59,7 +59,7 @@ class GoogleClients:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
 
-    def create_event(self, summary: str, start_iso: str, end_iso: str, attendees: list[str], description: str = "", timezone: str = "Asia/Kolkata", send_updates: str = "all") -> dict[str, str]:
+    def create_event(self, summary: str, start_iso: str, end_iso: str, attendees: list[str], description: str = "", timezone: str = "Asia/Kolkata", send_updates: str = "all", event_id: str = "") -> dict[str, str]:
         """A calendar event on recorder@'s own calendar with a fresh Google Meet link, invitations sent to the attendees (send_updates='none' for the daily check, which invites nobody). Needs the calendar.events scope on the account token. Google sometimes answers before the Meet link exists; then the event is read again for a few seconds."""
         import uuid
 
@@ -72,6 +72,8 @@ class GoogleClients:
             "conferenceData": {"createRequest": {"requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}},
             "guestsCanModify": True,
         }
+        if event_id:
+            body["id"] = event_id  # our own id (base32hex), so a caller can delete the event even when this call fails after Google made it
         svc = self._svc("calendar", "v3")
         ev = svc.events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates=send_updates).execute()
         for _ in range(5):

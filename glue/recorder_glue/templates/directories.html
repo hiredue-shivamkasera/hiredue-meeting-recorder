@@ -73,7 +73,7 @@
             {% if d.copies %}<p class="mt-1 text-xs text-muted-foreground">Stays on Google: {{ d.copies|join(', ') }}.</p>{% endif %}
           </div>
           <div class="flex shrink-0 flex-wrap items-center gap-2">
-            <form method="post" action="{{ base }}/r/{{ d.bot_id }}/restore"><input type="hidden" name="back" value="/directories/deleted"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form>
+            {% if d.deleted.purging %}<span class="text-xs text-muted-foreground">Being removed for good; it can no longer be restored.</span>{% else %}<form method="post" action="{{ base }}/r/{{ d.bot_id }}/restore"><input type="hidden" name="back" value="/directories/deleted"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form>{% endif %}
             <a class="btn btn-destructive-outline btn-sm" href="#purge-{{ d.bot_id }}" data-dialog>{{ icon('trash', 'h-3.5 w-3.5') }}Delete now</a>
           </div>
         </li>{% endfor %}

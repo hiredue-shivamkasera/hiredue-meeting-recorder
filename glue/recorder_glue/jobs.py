@@ -47,7 +47,7 @@ class JobStore:
             c.execute("CREATE TABLE IF NOT EXISTS glossary (id INTEGER PRIMARY KEY CHECK (id = 1), text TEXT NOT NULL, updated_by TEXT, updated_at TEXT NOT NULL)")
             # v8: soft delete. deleted_at hides a recording from everyone but founders; purged_at marks the tombstone left once its files are gone (purge), which stops the pipeline, the webhook and calendar sync from bringing it back.
             have = {r["name"] for r in c.execute("PRAGMA table_info(jobs)")}
-            for col in ("deleted_at", "deleted_by", "purged_at"):
+            for col in ("deleted_at", "deleted_by", "purged_at", "purging_at"):
                 if col not in have:
                     c.execute(f"ALTER TABLE jobs ADD COLUMN {col} TEXT")
             c.execute("CREATE INDEX IF NOT EXISTS jobs_deleted ON jobs (deleted_at)")
@@ -290,10 +290,11 @@ class JobStore:
 
     LIGHT = "json_set(json_remove(state, '$.transcript_lines', '$.transcript_raw', '$.notes_md'), '$.notes_md', CASE WHEN coalesce(json_extract(state, '$.notes_md'), '') <> '' THEN 'y' ELSE '' END)"
 
-    def listing(self, limit: int = 5000) -> list[dict[str, Any]]:
+    def listing(self, limit: int = 5000, include_deleted: bool = False) -> list[dict[str, Any]]:
         """recent() without each recording's transcript and notes text, for pages that list recordings: a 400-recording library would otherwise parse tens of megabytes of transcript per page view. state['notes_md'] is 'y' or '' so "has notes" still reads true or false. Deleted recordings are left out here, in SQL, so every page, count, folder and background pass built on it skips them without a lookup per row; founders find them with deleted()."""
         with self._conn() as c:
-            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {self.LIGHT} AS state FROM jobs WHERE deleted_at IS NULL ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+            where = "" if include_deleted else "WHERE deleted_at IS NULL"
+            rows = c.execute(f"SELECT bot_id, kind, status, attempts, last_error, created_at, updated_at, {self.LIGHT} AS state FROM jobs {where} ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
 
     def recent(self, limit: int = 50, include_deleted: bool = False) -> list[dict[str, Any]]:
@@ -307,7 +308,7 @@ class JobStore:
     def deleted(self) -> list[dict[str, Any]]:
         """Recordings deleted but not yet purged, most recently deleted first, with the light state listing() gives: the Recently deleted list."""
         with self._conn() as c:
-            rows = c.execute(f"SELECT bot_id, kind, status, created_at, updated_at, deleted_at, deleted_by, {self.LIGHT} AS state FROM jobs WHERE deleted_at IS NOT NULL AND purged_at IS NULL ORDER BY deleted_at DESC").fetchall()
+            rows = c.execute(f"SELECT bot_id, kind, status, created_at, updated_at, deleted_at, deleted_by, purging_at, {self.LIGHT} AS state FROM jobs WHERE deleted_at IS NOT NULL AND purged_at IS NULL ORDER BY deleted_at DESC").fetchall()
             return [dict(r) | {"state": json.loads(r["state"])} for r in rows]
 
     def deleted_event_ids(self) -> frozenset[str]:
@@ -337,24 +338,30 @@ class JobStore:
 
     @_writes
     def restore(self, bot_id: str) -> bool:
-        """Undoes soft_delete; False when the recording is not deleted or is already purged."""
+        """Undoes soft_delete; False when the recording is not deleted, or its purge has started (purging_at: some of its files may already be gone) or finished."""
         with self._lock, self._conn() as c:
-            return c.execute("UPDATE jobs SET deleted_at = NULL, deleted_by = NULL WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL", (bot_id,)).rowcount > 0
-
-    def purge_due(self, before: str) -> list[str]:
-        """Bot ids deleted before this ISO time and not yet purged, oldest first."""
-        with self._conn() as c:
-            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE deleted_at IS NOT NULL AND deleted_at < ? AND purged_at IS NULL ORDER BY deleted_at", (before,))]
+            return c.execute("UPDATE jobs SET deleted_at = NULL, deleted_by = NULL WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL AND purging_at IS NULL", (bot_id,)).rowcount > 0
 
     @_writes
-    def tombstone(self, bot_id: str) -> bool:
+    def mark_purging(self, bot_id: str) -> bool:
+        """The first step of a purge, before any file is touched: from here on the recording can no longer be restored. True when the row is deleted and not yet purged (a purge already started may be resumed)."""
+        with self._lock, self._conn() as c:
+            return c.execute("UPDATE jobs SET purging_at = coalesce(purging_at, ?) WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL", (self._now(), bot_id)).rowcount > 0
+
+    def purge_due(self, before: str) -> list[str]:
+        """Bot ids deleted before this ISO time, plus any whose purge started and did not finish, not yet purged, oldest first."""
+        with self._conn() as c:
+            return [r["bot_id"] for r in c.execute("SELECT bot_id FROM jobs WHERE deleted_at IS NOT NULL AND (deleted_at < ? OR purging_at IS NOT NULL) AND purged_at IS NULL ORDER BY deleted_at", (before,))]
+
+    @_writes
+    def tombstone(self, bot_id: str, **extra: Any) -> bool:
         """Replaces a deleted recording's row with what must outlive it: its id, title, meeting (event id), who deleted it and when it was purged. Transcript, notes, links and every other field go. The row stays so webhooks, the pipeline and calendar sync find it and do nothing. False unless the recording is deleted and not yet purged."""
         with self._lock, self._conn() as c:
             row = c.execute("SELECT state FROM jobs WHERE bot_id = ? AND deleted_at IS NOT NULL AND purged_at IS NULL", (bot_id,)).fetchone()
             if not row:
                 return False
             meta = json.loads(row["state"]).get("meta") or {}
-            keep = {"meta": {"title": meta.get("title") or "", "event_id": meta.get("event_id") or ""}, "purged": True}
+            keep = {"meta": {"title": meta.get("title") or "", "event_id": meta.get("event_id") or ""}, "purged": True, **extra}
             c.execute("UPDATE jobs SET state = ?, status = 'purged', last_error = NULL, purged_at = ? WHERE bot_id = ?", (json.dumps(keep), self._now(), bot_id))
             return True
 

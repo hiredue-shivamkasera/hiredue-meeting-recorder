@@ -10,6 +10,7 @@ import logging
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -32,7 +33,9 @@ PASS_STATES = ("joined_recording", "joined_recording_paused")
 RECORDING_EVENT = "recording_permission_granted"
 IN_CALL_STATES = ("joining", "waiting_room", "joined_not_recording", "joined_recording", "joined_recording_paused", "leaving")
 DONE_STATES = ("ended", "fatal_error", "data_deleted")
-SCREENSHOT_PREFIX = "debug_screenshot_"  # Attendee's BotDebugScreenshot files: debug_screenshot_shot_<random>.png in the recordings container; the name does not carry the bot id
+# Attendee's BotDebugScreenshot files at our pin: bot_controller.py saves them as debug_screenshot_<object_id>.png, object_id being shot_ plus 16 random letters and digits, through the bot_debug_screenshots storage, whose container falls back to AZURE_RECORDING_STORAGE_CONTAINER_NAME (recordings; we do not set the screenshot one) at its root. The name does not carry the bot id; the link to the bot lives only in Attendee's database, which its API does not expose.
+SCREENSHOT_PREFIX = "debug_screenshot_shot_"
+MANUAL_EVERY = timedelta(minutes=10)  # Run check now: at most one manual check this often
 EMAIL_SUBJECT = "Meeting recorder: daily Meet check failed"
 
 
@@ -40,9 +43,16 @@ def is_canary_bot(bot: dict[str, Any] | None) -> bool:
     return bool(((bot or {}).get("metadata") or {}).get("canary"))
 
 
-def is_canary_event(event: dict[str, Any] | None) -> bool:
-    """The calendar event a check made: its title carries TITLE (after the no-rec tag)."""
-    return TITLE.lower() in ((event or {}).get("name") or (event or {}).get("summary") or "").lower()
+def event_title(no_rec_tag: str = "[no-rec]") -> str:
+    return f"{no_rec_tag} {TITLE}"
+
+
+def is_canary_event(event: dict[str, Any] | None, ids: frozenset[str] | set[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> bool:
+    """The calendar event a check made: its id is one canary_runs recorded, or, as a fallback for an event whose run row is gone, its whole title (whitespace stripped) is exactly '<no-rec tag> Recorder daily check'. A meeting that merely mentions the phrase is not one."""
+    ev = event or {}
+    if ev.get("id") and ev["id"] in ids:
+        return True
+    return (ev.get("name") or ev.get("summary") or "").strip() == event_title(no_rec_tag)
 
 
 def parse_at(value: str) -> tuple[int, int]:
@@ -71,16 +81,16 @@ def next_slot(now: datetime, at: str) -> datetime:
 
 
 def due(now: datetime, at: str, attempts: list[dict[str, Any]]) -> bool:
-    """Whether a scheduled check should start now. attempts are the scheduled runs started since the current slot. None yet: run now, so a slot missed while the glue was down runs once after the restart, not once per missed day. A pass or a failure settles the slot. A run skipped because bots were busy is tried again RETRY_AFTER later, MAX_TRIES times in all. A run cut short by a restart (interrupted) does not settle it."""
-    if any(a["result"] in ("pass", "fail", "running") for a in attempts):
+    """Whether a scheduled check should start now. attempts are the scheduled runs started since the current slot. None yet: run now, so a slot missed while the glue was down runs once after the restart, not once per missed day. A pass or a failure settles the slot. A run skipped because bots were busy is tried again RETRY_AFTER later; a run cut short by a restart (interrupted, once its cleanup worked) is tried again at once; both count toward MAX_TRIES for the slot. A run whose cleanup is still pending (cleaning) blocks the slot until recover() finishes it."""
+    if any(a["result"] in ("pass", "fail", "running", "cleaning") for a in attempts):
         return False
-    skipped = [a for a in attempts if a["result"] == "skipped"]
-    if not skipped:
+    tries = [a for a in attempts if a["result"] in ("skipped", "interrupted")]
+    if not tries:
         return True
-    if len(skipped) >= MAX_TRIES:
+    if len(tries) >= MAX_TRIES:
         return False
-    last = max(_dt(a["started_at"]) for a in skipped)
-    return now >= last + RETRY_AFTER
+    last = max(tries, key=lambda a: a["started_at"])
+    return last["result"] == "interrupted" or now >= _dt(last["started_at"]) + RETRY_AFTER
 
 
 def _dt(iso: str | None) -> datetime:
@@ -136,9 +146,20 @@ class CanaryStore:
             row = c.execute("SELECT * FROM canary_runs WHERE result = 'pass' ORDER BY started_at DESC LIMIT 1").fetchone()
         return dict(row) if row else None
 
-    def running(self) -> list[dict[str, Any]]:
+    def unfinished(self) -> list[dict[str, Any]]:
+        """Runs a restart cut short ('running') or whose cleanup has not worked yet ('cleaning')."""
         with self._conn() as c:
-            return [dict(r) for r in c.execute("SELECT * FROM canary_runs WHERE result = 'running'")]
+            return [dict(r) for r in c.execute("SELECT * FROM canary_runs WHERE result IN ('running', 'cleaning')")]
+
+    def event_ids(self) -> frozenset[str]:
+        """Every calendar event a check made, for the views that must hide it."""
+        with self._conn() as c:
+            return frozenset(r[0] for r in c.execute("SELECT event_id FROM canary_runs WHERE coalesce(event_id, '') <> ''"))
+
+    def last_manual(self) -> dict[str, Any] | None:
+        with self._conn() as c:
+            row = c.execute("SELECT * FROM canary_runs WHERE trigger LIKE 'manual:%' ORDER BY started_at DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
 
     def add_bot(self, bot_id: str) -> None:
         with self._lock, self._conn() as c:
@@ -185,7 +206,7 @@ def check(store: CanaryStore | None, now: datetime, *, enabled: bool = True, at:
     if store is None:
         return {"ok": False, "warn": True, "detail": "not set up on this server", "dots": []}
     runs = store.recent(14)
-    dots = [{"tone": {"pass": "pass", "fail": "fail"}.get(r["result"], "none"), "label": f"{_when(r['started_at'], now)}: " + {"pass": f"passed, recording in {describe_seconds(r['seconds_to_recording'])}", "fail": f"failed ({_reason(r)})", "skipped": f"skipped ({r.get('error') or 'bots busy'})", "running": "running now", "interrupted": "cut short by a restart"}.get(r["result"], r["result"])} for r in reversed(runs)]
+    dots = [{"tone": {"pass": "pass", "fail": "fail"}.get(r["result"], "none"), "label": f"{_when(r['started_at'], now)}: " + {"pass": f"passed, recording in {describe_seconds(r['seconds_to_recording'])}", "fail": f"failed ({_reason(r)})", "skipped": f"skipped ({r.get('error') or 'bots busy'})", "running": "running now", "interrupted": "cut short by a restart", "cleaning": "cut short by a restart; cleanup pending"}.get(r["result"], r["result"])} for r in reversed(runs)]
     finished = [r for r in runs if r["result"] in ("pass", "fail")]
     last_pass = store.last_pass()
     out: dict[str, Any] = {"dots": dots, "running": any(r["result"] == "running" for r in runs)}
@@ -272,8 +293,10 @@ class CanaryRunner:
         outcome: dict[str, Any] = {"result": "fail", "state": "", "sub_state": "", "error": ""}
         event_id = bot_id = ""
         try:
-            event_id, meet_url = self._make_call(started)
-            self.store.update(rid, event_id=event_id, meet_url=meet_url)
+            event_id = uuid.uuid4().hex  # our own event id (base32hex), stored first, so a create that fails after Google made the event, or a restart, can still find and delete it
+            self.store.update(rid, event_id=event_id)
+            meet_url = self._make_call(started, event_id)
+            self.store.update(rid, meet_url=meet_url)
             bot = self.attendee.create_bot(self._bot_request(meet_url))
             bot_id = bot["id"]
             self.store.add_bot(bot_id)  # before anything else can see it: the webhook and the pipeline check this table
@@ -285,9 +308,15 @@ class CanaryRunner:
         finally:
             shot = ""
             if outcome.get("result") == "fail" and bot_id:
-                shot = self._save_screenshot(bot_id, started)
+                shot = self._save_screenshot(bot_id, started, others_at_start=busy)
             self._cleanup(bot_id, event_id)
-            self.store.update(rid, finished_at=self.clock().isoformat(), result=outcome["result"], state=outcome.get("state") or "", sub_state=outcome.get("sub_state") or "", error=(outcome.get("error") or "")[:500], seconds_to_recording=outcome.get("seconds"), screenshot=shot)
+            fields = dict(finished_at=self.clock().isoformat(), result=outcome["result"], state=outcome.get("state") or "", sub_state=outcome.get("sub_state") or "", error=(outcome.get("error") or "")[:500], seconds_to_recording=outcome.get("seconds"), screenshot=shot)
+            for attempt in (1, 2):  # a run must not stay 'running' because one write failed: that would block the slot and Run check now
+                try:
+                    self.store.update(rid, **fields)
+                    break
+                except Exception:  # noqa: BLE001
+                    log.exception("recorder canary: could not record the result (attempt %d)", attempt)
         run = self.store.get(rid) or {}
         if run.get("result") == "pass":
             log.info("recorder canary passed: joined and recording in %s (bot %s)", describe_seconds(run.get("seconds_to_recording")), bot_id)
@@ -302,14 +331,16 @@ class CanaryRunner:
             log.exception("recorder canary: pruning old runs failed")
         return run
 
-    def _make_call(self, start: datetime) -> tuple[str, str]:
-        """A 15-minute event on recorder@'s primary calendar with a fresh Meet link, nobody invited, nobody notified. The no-rec tag keeps calendar sync from sending a bot of its own."""
-        ev = self.google().create_event(summary=f"{self.s.no_rec_tag} {TITLE}", start_iso=start.astimezone(IST).isoformat(), end_iso=(start + timedelta(minutes=CALL_MINUTES)).astimezone(IST).isoformat(), attendees=[], description="Made by the meeting recorder's daily check. It deletes this event when the check ends.", send_updates="none")
+    def _make_call(self, start: datetime, event_id: str) -> str:
+        """A 15-minute event with our own id on recorder@'s primary calendar with a fresh Meet link, nobody invited, nobody notified; returns the Meet link. The no-rec tag keeps calendar sync from sending a bot of its own. If the create fails (Google may have made the event before the error), the event is deleted by that id."""
+        try:
+            ev = self.google().create_event(summary=event_title(self.s.no_rec_tag), start_iso=start.astimezone(IST).isoformat(), end_iso=(start + timedelta(minutes=CALL_MINUTES)).astimezone(IST).isoformat(), attendees=[], description="Made by the meeting recorder's daily check. It deletes this event when the check ends.", send_updates="none", event_id=event_id)
+        except Exception:
+            self._ok("delete a half-made calendar event", lambda: self.google().delete_event(event_id))
+            raise
         if not ev.get("meet"):
-            if ev.get("id"):
-                self._try("delete the calendar event", lambda: self.google().delete_event(ev["id"]))
             raise RuntimeError("Google Calendar returned no Meet link for the check's event")
-        return ev["id"], ev["meet"]
+        return ev["meet"]
 
     def _bot_request(self, meet_url: str) -> dict[str, Any]:
         """Like Send recorder's request (dashboard.record_now_request): the normal bot name, signed in as recorder@, so it is the same path real meetings take. canary=true in the metadata keeps it out of everything."""
@@ -356,9 +387,16 @@ class CanaryRunner:
                         break
         return max(0.0, (self.clock() - started).total_seconds())
 
-    def _save_screenshot(self, bot_id: str, started: datetime) -> str:
-        """Copies the newest debug screenshot Attendee wrote since the check started to canary/<bot>.png, before delete_data removes Attendee's own copy. Attendee's file names do not name the bot, so this takes the newest one in the window; another bot failing in the same minutes could be picked instead. '' when there is none or storage fails."""
+    def _save_screenshot(self, bot_id: str, started: datetime, others_at_start: int = 0) -> str:
+        """Copies the newest debug screenshot Attendee wrote since the check started to canary/<bot>.png, before delete_data removes Attendee's own copy. Attendee's file names do not name the bot, so the match is by time; it is skipped when any other bot was in a call at the start or at the failure, since its screenshot could be the one picked. '' when skipped, when there is none, or when storage fails."""
         if self.blobs is None or not getattr(self.blobs, "configured", False):
+            return ""
+        try:
+            others = others_at_start or self.busy_bots()
+        except Exception:  # noqa: BLE001
+            others = 1  # cannot tell: do not risk showing another meeting's screen
+        if others:
+            log.info("recorder canary: not keeping a screenshot, another bot was in a call during the check")
             return ""
         try:
             shots = [b for b in self.blobs.list_recent(SCREENSHOT_PREFIX, started - timedelta(minutes=1)) if b["name"].endswith(".png")]
@@ -382,8 +420,21 @@ class CanaryRunner:
             log.warning("recorder canary cleanup: could not %s: %s", what, e)
             return None
 
-    def _cleanup(self, bot_id: str, event_id: str) -> None:
-        """Whatever happened: the bot leaves, its data is deleted once it has ended, and the calendar event goes. Each step is tried on its own and failures are logged."""
+    def _ok(self, what: str, fn: Callable[[], Any]) -> bool:
+        """Runs one cleanup step; True when it worked or the thing is already gone (HTTP 404/410)."""
+        try:
+            fn()
+            return True
+        except Exception as e:  # noqa: BLE001
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if status in (404, 410):
+                return True
+            log.warning("recorder canary cleanup: could not %s: %s", what, e)
+            return False
+
+    def _cleanup(self, bot_id: str, event_id: str) -> bool:
+        """Whatever happened: the bot leaves, its data is deleted once it has ended, and the calendar event goes. Each step is tried on its own and failures are logged. True when the bot's data and the event are both gone."""
+        done = True
         if bot_id:
             state = ((self._try("read the bot", lambda: self.attendee.get_bot(bot_id))) or {}).get("state", "")
             if state not in DONE_STATES:
@@ -397,9 +448,10 @@ class CanaryRunner:
                         break
                 if state not in DONE_STATES:
                     log.warning("recorder canary cleanup: bot %s still %s after %ss; deleting its data anyway", bot_id, state, END_WAIT_S)
-            self._try("delete the bot's data", lambda: self.attendee.delete_data(bot_id))
+            done = self._ok("delete the bot's data", lambda: self.attendee.delete_data(bot_id)) and done
         if event_id:
-            self._try("delete the calendar event", lambda: self.google().delete_event(event_id))
+            done = self._ok("delete the calendar event", lambda: self.google().delete_event(event_id)) and done
+        return done
 
     def _email(self, run: dict[str, Any]) -> None:
         to = list(getattr(self.s, "admin_emails", ()) or ())
@@ -412,10 +464,22 @@ class CanaryRunner:
             log.exception("recorder canary: the failure email could not be sent")
 
     def recover(self) -> None:
-        """At start-up: a run left 'running' by a restart is marked interrupted and its bot and event are cleaned up, so the slot runs again once."""
-        for r in self.store.running():
-            self.store.update(r["id"], result="interrupted", finished_at=self.clock().isoformat(), error="the glue restarted during the check")
-            self._cleanup(r.get("bot_id") or "", r.get("event_id") or "")
+        """At start-up: a run a restart cut short becomes 'cleaning' while its bot and event are cleaned up, and 'interrupted' only once that worked; a failed cleanup is tried again at the next start. An interrupted run counts toward the slot's tries (due())."""
+        for r in self.store.unfinished():
+            self.store.update(r["id"], result="cleaning", error="the glue restarted during the check; cleaning up")
+            if self._cleanup(r.get("bot_id") or "", r.get("event_id") or ""):
+                self.store.update(r["id"], result="interrupted", finished_at=self.clock().isoformat(), error="the glue restarted during the check")
+            else:
+                log.warning("recorder canary: cleanup of interrupted run %s failed; trying again at the next start", r["id"])
+
+    def manual_refusal(self) -> str:
+        """Why Run check now cannot start a check now; '' when it can."""
+        if self._busy.locked() or any(r["result"] == "running" for r in self.store.recent(3)):
+            return "A check is already running. This page shows the result when it ends."
+        last = self.store.last_manual()
+        if last and self.clock() - _dt(last["started_at"]) < MANUAL_EVERY:
+            return f"A check was started by hand at {_when(last['started_at'], self.clock())}; one manual check per {int(MANUAL_EVERY.total_seconds() // 60)} minutes."
+        return ""
 
     def tick(self) -> dict[str, Any] | None:
         """Starts the scheduled check when one is due (see due()); returns its run, or None."""

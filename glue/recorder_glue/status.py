@@ -9,7 +9,7 @@ from typing import Any, Callable
 
 import httpx
 
-from .canary import TITLE as TITLE_CANARY
+from .canary import is_canary_event
 
 CheckFn = Callable[[], dict[str, Any]]
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -59,7 +59,7 @@ def check_calendar(cal: dict[str, Any]) -> dict[str, Any]:
     return ok(f"connected, last sync {synced}")
 
 
-def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datetime) -> dict[str, Any]:
+def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datetime, canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> dict[str, Any]:
     """Every meeting in the next 24 hours that the recorder was invited to, and whether a bot is lined up for it."""
     rows = []
     problems = 0
@@ -68,7 +68,7 @@ def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datet
             start = datetime.fromisoformat(ev.get("start_time", "").replace("Z", "+00:00"))
         except ValueError:
             continue
-        if not (now - timedelta(hours=1) <= start <= now + timedelta(hours=24)) or ev.get("is_deleted") or TITLE_CANARY.lower() in (ev.get("name") or "").lower():
+        if not (now - timedelta(hours=1) <= start <= now + timedelta(hours=24)) or ev.get("is_deleted") or is_canary_event(ev, canary_ids, no_rec_tag):
             continue
         invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or [])
         bots = [b.get("state") for b in ev.get("bots") or []]
@@ -123,14 +123,14 @@ def check_gmail_watch(watcher: Any) -> dict[str, Any]:
     return ok(f"reading recorder@'s inbox every minute, last read {last.astimezone(IST).strftime('%H:%M IST')}" if last else "on, first read within a minute of start-up")
 
 
-def check_last_recording(jobs: list[dict[str, Any]], events: list[dict[str, Any]] | None, now: datetime) -> dict[str, Any]:
-    """The newest bot (not an upload, not a daily check) that reached recording, from the job listing already cached for the pages. A warning when none recorded in the last 24 hours although the calendar (the cached events, no new call) had a meeting with a bot in that window that ended at least 30 minutes ago. Reached recording: someone was seen in the call, or Attendee reported when recording started."""
+def check_last_recording(jobs: list[dict[str, Any]], events: list[dict[str, Any]] | None, now: datetime, canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> dict[str, Any]:
+    """The newest bot (not an upload, not a daily check) that recorded a meeting someone joined, from the job listing already cached for the pages; pass deleted recordings too (JobStore.listing(include_deleted=True)), since a recording someone deleted still shows the bot worked. A warning when none recorded in the last 24 hours although the calendar (the cached events, no new call) had a meeting with a bot in that window that ended at least 30 minutes ago. A meeting counts when someone was seen in the call and it was not skipped."""
     best, best_t = None, None
     for j in jobs:
         st = j.get("state") or {}
         if st.get("source") == "upload" or str(j.get("bot_id", "")).startswith("up_"):
             continue
-        if not (st.get("attended") or st.get("recording_started_ms")):
+        if not st.get("attended") or st.get("skipped"):
             continue
         meta = st.get("meta") or {}
         try:
@@ -148,7 +148,7 @@ def check_last_recording(jobs: list[dict[str, Any]], events: list[dict[str, Any]
             end = datetime.fromisoformat((ev.get("end_time") or "").replace("Z", "+00:00")) if ev.get("end_time") else start + timedelta(minutes=30)
         except ValueError:
             continue
-        if ev.get("is_deleted") or not ev.get("bots") or TITLE_CANARY.lower() in (ev.get("name") or "").lower():
+        if ev.get("is_deleted") or not ev.get("bots") or is_canary_event(ev, canary_ids, no_rec_tag):
             continue
         if now - timedelta(hours=24) <= start and end <= now - timedelta(minutes=30):
             expected.append(ev)

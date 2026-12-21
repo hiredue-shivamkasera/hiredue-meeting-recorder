@@ -2,6 +2,8 @@
 
 What purge removes: the video (Attendee's MP4, or the uploaded file under uploaded/), the thumbnail and the filmstrip sprite in Blob storage; local copies in the work directory; Attendee's own data for the bot (delete_data: its recording, transcript and debug files); folder memberships, colour picks and Access grants; and every field of the job row except bot id, title, meeting (event id), who deleted it and when it was purged.
 
+If Attendee refuses to delete a bot's data, the rest still goes and the tombstone says so (attendee_data_left).
+
 What it keeps on purpose: copies outside the site (a YouTube video, a Google Drive file, a Google Doc), which people may have shared or edited; and the tombstone, so a late webhook, a retry or calendar sync never makes the recording again.
 """
 from __future__ import annotations
@@ -85,22 +87,19 @@ class Purger:
         self.sleep = sleep
 
     def purge(self, bot_id: str) -> bool:
-        """Removes one deleted recording for good. Storage and Attendee must succeed (a missing file or bot counts as success); if either fails it raises and the recording stays in Recently deleted for the next run. Local files, folders and grants are best-effort. False when the recording is not deleted or is already purged."""
+        """Removes one deleted recording for good, in this order: mark it purging (restore is refused from here on, since files are about to go), ask Attendee to delete the bot's data, delete our blobs, clear local files, folders and grants, then leave the tombstone. Attendee refusing (a bot that has not ended, say) does not stop the purge: it is logged and noted on the tombstone as attendee_data_left for a manual clean-up. Attendee unreachable, or storage failing, raises; the row stays purging and the next daily pass finishes it. False when the recording is not deleted or is already purged."""
         job = self.jobs.get(bot_id)
         if not job or not job.get("deleted_at") or job.get("purged_at"):
             return False
         st = job.get("state") or {}
         names = blob_names(bot_id, st)
+        if (self.blobs is None or not self.blobs.configured) and st.get("blob_name"):
+            raise RuntimeError("storage is not configured, so the video cannot be deleted")
+        if not self.jobs.mark_purging(bot_id):
+            return False
+        left = "" if is_upload_id(bot_id) else self._delete_attendee_data(bot_id)
         if self.blobs is not None and self.blobs.configured:
             self.blobs.delete_blobs(names)
-        elif st.get("blob_name"):
-            raise RuntimeError("storage is not configured, so the video cannot be deleted")
-        if not is_upload_id(bot_id):
-            try:
-                self.attendee.delete_data(bot_id)
-            except httpx.HTTPStatusError as e:
-                if e.response.status_code != 404:
-                    raise
         for path in local_files(self.work_dir, bot_id):
             try:
                 _remove(path)
@@ -111,9 +110,32 @@ class Purger:
         except Exception as e:  # noqa: BLE001
             log.warning("purge %s: could not clear its folders: %s", bot_id, e)
         self.jobs.drop_viewers(bot_id)
-        self.jobs.tombstone(bot_id)
-        log.info("purged recording %s (%s), deleted by %s on %s: removed %s", bot_id, (st.get("meta") or {}).get("title", ""), job.get("deleted_by") or "?", job.get("deleted_at"), ", ".join(names))
+        self.jobs.tombstone(bot_id, **({"attendee_data_left": left} if left else {}))
+        log.info("purged recording %s (%s), deleted by %s on %s: removed %s%s", bot_id, (st.get("meta") or {}).get("title", ""), job.get("deleted_by") or "?", job.get("deleted_at"), ", ".join(names), f"; Attendee kept its data ({left})" if left else "")
         return True
+
+    def _delete_attendee_data(self, bot_id: str) -> str:
+        """'' when Attendee no longer holds the bot's data: deleted now, no such bot (404), or a 400/409 for a bot already data_deleted. Otherwise Attendee's refusal, for the tombstone. A network failure raises, so the purge is tried again."""
+        try:
+            self.attendee.delete_data(bot_id)
+            return ""
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            if code == 404:
+                return ""
+            if code in (400, 409) and self._already_deleted(bot_id, e.response.text):
+                return ""
+            reason = f"HTTP {code}: {e.response.text[:300]}"
+            log.warning("purge %s: Attendee would not delete the bot's data (%s); the site's files are removed anyway, clean the bot up in Attendee by hand", bot_id, reason)
+            return reason
+
+    def _already_deleted(self, bot_id: str, body: str) -> bool:
+        if "data_deleted" in (body or ""):
+            return True
+        try:
+            return (self.attendee.get_bot(bot_id) or {}).get("state") == "data_deleted"
+        except Exception:  # noqa: BLE001
+            return False
 
     def purge_due(self) -> int:
         """Purges every recording deleted more than RETENTION ago; one failure does not stop the rest. Returns how many were purged."""

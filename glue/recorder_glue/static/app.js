@@ -1031,7 +1031,13 @@
       delDialog.querySelector("[data-del-name]").textContent = opener.dataset.title || "";
       delDialog.querySelector("[data-del-copies]").textContent = copies.length ? "Not removed: the " + words + " made from it. Delete " + (copies.length === 1 ? "that" : "those") + " on Google's side if " + (copies.length === 1 ? "it" : "they") + " should go too." : "It has no copy on YouTube, in Google Drive or in a Google Doc.";
       var back = delDialog.querySelector("[data-delete-back]");
-      if (back) back.value = location.pathname.replace(/^.*?(\/(meetings|directories)(\/|$))/, "$1") + location.search;
+      if (back) {
+        var params = new URLSearchParams(location.search);
+        params.delete("ok");
+        params.delete("err");  // the flash from an earlier action must not pile up on every redirect
+        var qs = params.toString();
+        back.value = location.pathname.replace(/^.*?(\/(meetings|directories)(\/|$))/, "$1") + (qs ? "?" + qs : "");
+      }
       var menu = opener.closest("details.menu");
       if (menu) menu.removeAttribute("open");
       if (!delDialog.open) delDialog.showModal();

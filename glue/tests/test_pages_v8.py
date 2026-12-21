@@ -149,7 +149,13 @@ class FakeGoogle:
 
     def create_event(self, **kw):
         self.events.append(kw)
-        return {"id": "ev_canary", "link": "", "meet": self.meet}
+        if "create_event" in self.fail:
+            raise RuntimeError("Calendar API 503 after creating the event")
+        return {"id": kw["event_id"], "link": "", "meet": self.meet}
+
+    @property
+    def made(self):
+        return [e["event_id"] for e in self.events]
 
     def delete_event(self, event_id):
         if "delete_event" in self.fail:
@@ -188,7 +194,7 @@ def test_a_passing_check_creates_a_quiet_meet_call_and_a_tagged_bot_then_cleans_
     req = att.created[0]
     assert req["meeting_url"] == "https://meet.google.com/abc-defg-hij" and req["bot_name"] == "HireDue Recorder" and req["metadata"]["canary"] is True and req["google_meet_settings"]["use_login"] is True
     assert store.is_canary("bot_canary1") and run["bot_id"] == "bot_canary1" and run["meet_url"] == "https://meet.google.com/abc-defg-hij"
-    assert att.left == ["bot_canary1"] and att.deleted == ["bot_canary1"] and g.deleted == ["ev_canary"]
+    assert att.left == ["bot_canary1"] and att.deleted == ["bot_canary1"] and g.deleted == g.made
     assert g.emails == []
     assert any(r.levelno == logging.INFO and "recorder canary passed" in r.getMessage() for r in caplog.records)
     assert canary.check(store, runner.clock(), at="07:00")["detail"].startswith("passed 07:01, joined and recording in 48 s")
@@ -200,7 +206,7 @@ def test_a_fatal_error_fails_logs_emails_founders_and_still_cleans_up(tmp_path, 
     with caplog.at_level(logging.INFO, logger="recorder_glue.canary"):
         run = runner.run()
     assert run["result"] == "fail" and run["state"] == "fatal_error" and run["error"] == "ui_element_not_found" and run["sub_state"] == "fatal_error: ui_element_not_found"
-    assert att.left == [] and att.deleted == ["bot_canary1"] and g.deleted == ["ev_canary"]  # already over: no leave, but its data and the event go
+    assert att.left == [] and att.deleted == ["bot_canary1"] and g.deleted == g.made  # already over: no leave, but its data and the event go
     line = [r for r in caplog.records if "recorder canary failed" in r.getMessage()]
     assert line and line[0].levelno == logging.ERROR and "fatal_error" in line[0].getMessage() and "ui_element_not_found" in line[0].getMessage()
     mail = g.emails[0]
@@ -213,7 +219,7 @@ def test_still_not_recording_after_ten_minutes_is_a_failure_and_the_bot_is_sent_
     run = runner.run()
     assert run["result"] == "fail" and run["state"] == "waiting_room" and "not recording after 10 minutes" in run["error"]
     assert att.polls >= canary.WAIT_S // canary.POLL_S + 1
-    assert att.left == ["bot_canary1"] and att.deleted == ["bot_canary1"] and g.deleted == ["ev_canary"]
+    assert att.left == ["bot_canary1"] and att.deleted == ["bot_canary1"] and g.deleted == g.made
     assert len(g.emails) == 1
 
 
@@ -221,18 +227,18 @@ def test_an_exception_anywhere_still_cleans_up_and_counts_as_a_failure(tmp_path)
     runner, att, g, store = make_runner(tmp_path, fail_create=True)
     run = runner.run()
     assert run["result"] == "fail" and "Attendee refused the bot" in run["error"]
-    assert att.polls == 0 and att.deleted == [] and g.deleted == ["ev_canary"] and len(g.emails) == 1
+    assert att.polls == 0 and att.deleted == [] and g.deleted == g.made and len(g.emails) == 1
     # Google gave no Meet link: the half-made event is removed.
     runner, att, g, store = make_runner(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, meet="")
     run = runner.run()
-    assert run["result"] == "fail" and "no Meet link" in run["error"] and g.deleted == ["ev_canary"] and att.created == []
+    assert run["result"] == "fail" and "no Meet link" in run["error"] and g.deleted == g.made and att.created == []
 
 
 def test_each_cleanup_step_is_tried_even_when_an_earlier_one_fails(tmp_path, caplog):
     runner, att, g, store = make_runner(tmp_path, states=["joined_recording"], fail=("leave", "delete_data"))
     with caplog.at_level(logging.WARNING, logger="recorder_glue.canary"):
         run = runner.run()
-    assert run["result"] == "pass" and g.deleted == ["ev_canary"]
+    assert run["result"] == "pass" and g.deleted == g.made
     msgs = " ".join(r.getMessage() for r in caplog.records)
     assert "could not make the bot leave" in msgs and "could not delete the bot's data" in msgs
 
@@ -269,7 +275,7 @@ def test_a_failed_check_keeps_attendees_screenshot_before_its_data_is_deleted(tm
             self.put = {}
 
         def list_recent(self, prefix, since):
-            assert prefix == "debug_screenshot_"
+            assert prefix == "debug_screenshot_shot_"  # Attendee's name at our pin: debug_screenshot_<object_id>.png, object_id = shot_ + 16 characters
             return [{"name": "debug_screenshot_shot_a.png", "created": since + timedelta(minutes=2)}, {"name": "debug_screenshot_shot_b.png", "created": since + timedelta(minutes=3)}, {"name": "debug_screenshot_shot_b.mhtml", "created": since + timedelta(minutes=3)}]
 
         def read(self, name):
@@ -349,7 +355,10 @@ def test_run_check_now_is_founders_only_and_starts_a_check(site, monkeypatch, tm
     started = threading.Event()
 
     class Runner:
-        _busy = threading.Lock()
+        refusal = ""
+
+        def manual_refusal(self):
+            return self.refusal
 
         def run(self, trigger):
             started.trigger = trigger
@@ -362,6 +371,26 @@ def test_run_check_now_is_founders_only_and_starts_a_check(site, monkeypatch, tm
     assert r.status_code == 303 and "/status?ok=Check+started" in r.headers["location"]
     assert started.wait(2) and started.trigger == f"manual:{FOUNDER}"
     assert client.post("/status/canary/run", headers={**BOSS, "Origin": "https://evil.example"}).status_code == 403  # cross-site form refused
+    worker.canary.refusal = "A check is already running. This page shows the result when it ends."
+    r = client.post("/status/canary/run", headers={**BOSS, "Accept": "application/json"})
+    assert r.status_code == 409 and "already running" in r.json()["detail"]
+    r = client.post("/status/canary/run", headers=BOSS_HTML, follow_redirects=False)
+    assert r.status_code == 303 and "err=A+check+is+already+running" in r.headers["location"]
+
+
+def test_manual_checks_are_refused_while_one_runs_and_more_than_once_in_ten_minutes(tmp_path):
+    runner, att, g, store = make_runner(tmp_path)
+    assert runner.manual_refusal() == ""
+    runner._busy.acquire()
+    assert "already running" in runner.manual_refusal()
+    runner._busy.release()
+    store.start("schedule", runner.clock())  # a run left 'running' (another process, or a write that failed)
+    assert "already running" in runner.manual_refusal()
+    store.update(store.recent(1)[0]["id"], result="pass")
+    store.start("manual:x", runner.clock() - timedelta(minutes=9), result="pass")
+    assert "one manual check per 10 minutes" in runner.manual_refusal()
+    runner.clock.now += timedelta(minutes=2)
+    assert runner.manual_refusal() == ""
 
 
 def test_the_screenshot_link_is_founders_only_and_signed(site):
@@ -740,9 +769,13 @@ def test_a_purge_that_cannot_reach_storage_or_attendee_is_left_for_tomorrow(tmp_
     with pytest.raises(RuntimeError):
         make_purger(tmp_path, jobs).purge("bot_1")
     assert jobs.get("bot_1")["purged_at"] is None and len(jobs.deleted()) == 1
+    assert jobs.get("bot_1")["purging_at"] and not jobs.restore("bot_1")  # its purge started: never restorable again
+    assert jobs.purge_due("2000-01-01T00:00:00+00:00") == ["bot_1"]  # an unfinished purge is picked up by the next pass whatever its age
     Gone(monkeypatch)
-    with pytest.raises(httpx.HTTPStatusError):
-        make_purger(tmp_path, jobs, attendee=DeletingAttendee(500)).purge("bot_1")
+    att = DeletingAttendee()
+    att.delete_data = lambda b: (_ for _ in ()).throw(httpx.ConnectError("Attendee down"))
+    with pytest.raises(httpx.ConnectError):
+        make_purger(tmp_path, jobs, attendee=att).purge("bot_1")
     assert jobs.get("bot_1")["purged_at"] is None
     assert make_purger(tmp_path, jobs, attendee=DeletingAttendee(404)).purge("bot_1")  # Attendee no longer has the bot: nothing left to delete there
 
@@ -820,7 +853,7 @@ def test_the_upstream_issue_body_lists_commits_oldest_first_with_the_bump_steps(
     body = _bash("render_body e0f9339cce05c59228e0880ae7da38f3047f9106 main 270", "\n".join(json.dumps(c) for c in commits))
     assert body.startswith("Our pin is `e0f9339cce05` (the `ATTENDEE_COMMIT` file). Upstream `main` is 270 commit(s) ahead; **2** of them touch Google Meet code:")
     assert body.index("ba5d038") < body.index("78dcb3f") and "long text" not in body
-    assert "[`78dcb3f`](https://github.com/attendee-labs/attendee/commit/78dcb3f) 2026-12-17 Handle blocking element for cc language in gmeet join" in body
+    assert "[`78dcb3f`](https://github.com/attendee-labs/attendee/commit/78dcb3f) 2026-12-17 `Handle blocking element for cc language in gmeet join`" in body
     assert "`bots/google_meet_bot_adapter/google_meet_ui_methods.py`" in body
     for step in ("ATTENDEE_COMMIT", "git apply --check", "scripts/deploy.sh", "Run check now"):
         assert step in body
@@ -830,3 +863,218 @@ def test_the_workflow_runs_weekly_with_the_permissions_it_needs():
     wf = open(os.path.join(ROOT, ".github", "workflows", "attendee-upstream.yml")).read()
     assert 'cron: "30 3 * * 1"' in wf and "workflow_dispatch" in wf and "issues: write" in wf and "contents: read" in wf and "scripts/attendee-upstream.sh" in wf
     assert os.access(SCRIPT, os.X_OK)
+
+
+
+# Review fixes: script failures, restore, purge order, interrupted runs, screenshots, canary events.
+
+FAKE_GH = """#!/usr/bin/env bash
+echo "$*" >> "$GH_LOG"
+case "$*" in
+  *"$FAIL_ON"*) exit 1 ;;
+esac
+case "$1 $2" in
+  "api --paginate") exit 0 ;;
+  "issue list") echo 7 ;;
+esac
+case "$*" in
+  *"/commits?"*) exit 0 ;;
+esac
+exit 0
+"""
+
+
+def _run_script_with_fake_gh(tmp_path, fail_on):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(FAKE_GH)
+    (bin_dir / "gh").chmod(0o755)
+    log = tmp_path / "gh.log"
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "GH_LOG": str(log), "FAIL_ON": fail_on, "GITHUB_REPOSITORY": "o/r"}
+    r = subprocess.run(["bash", SCRIPT], env=env, capture_output=True, text=True)
+    return r, log.read_text() if log.exists() else ""
+
+
+@pytest.mark.parametrize("fail_on", ["compare/", "commits?sha=", "issue list"])
+def test_a_github_failure_exits_and_never_touches_the_issue(tmp_path, fail_on):
+    r, calls = _run_script_with_fake_gh(tmp_path, fail_on)
+    assert r.returncode != 0 and "leaving the issue alone" in r.stderr
+    assert "issue close" not in calls and "issue create" not in calls and "issue edit" not in calls
+
+
+def test_with_github_answering_and_nothing_pending_the_open_issue_is_closed(tmp_path):
+    r, calls = _run_script_with_fake_gh(tmp_path, "never-matches")
+    assert r.returncode == 0 and "issue close 7" in calls  # the fake answers every query with nothing, so the open issue #7 goes
+
+
+def test_issue_body_keeps_upstream_text_harmless():
+    c = {"sha": "a" * 40, "date": "2026-12-01T00:00:00Z", "message": "Fix `x` for @someone (#123)", "url": "https://github.com/attendee-labs/attendee/commit/a", "files": []}
+    body = _bash("render_body " + "b" * 40 + " main 1", json.dumps(c))
+    line = [l for l in body.splitlines() if l.startswith("- [")][0]
+    assert line.endswith("`Fix 'x' for @\u200bsomeone (attendee-labs/attendee#123)`")
+    assert "@someone" not in body and " #123" not in body
+
+
+def test_restore_resumes_a_recording_that_was_mid_way(site):
+    client, worker = site
+    worker.jobs.mark("bot_07", "queued")
+    _delete(client, "bot_07")
+    worker.queued.clear()
+    client.post("/r/bot_07/restore", headers=BOSS_HTML, follow_redirects=False)
+    assert worker.queued == [("recording", "bot_07")]
+    _delete(client, "bot_08")  # done when deleted: nothing to resume
+    worker.queued.clear()
+    client.post("/r/bot_08/restore", headers=BOSS_HTML, follow_redirects=False)
+    assert worker.queued == []
+
+
+def test_restore_of_an_upload_goes_back_to_the_upload_lane(tmp_path):
+    from recorder_glue.app import Worker
+
+    w = Worker.__new__(Worker)
+    w.jobs = JobStore(str(tmp_path / "w.sqlite3"))
+    w.canary_store = CanaryStore(str(tmp_path / "w.sqlite3"))
+    lanes = []
+    w.uploads = SimpleNamespace(enqueue=lambda b: lanes.append(("upload", b)))
+    w._q = SimpleNamespace(put=lambda item: lanes.append(item))
+    w.jobs.seed("up_x", source="upload")
+    w.enqueue("recording", "up_x")
+    assert lanes == [("upload", "up_x")]
+
+
+def test_purge_asks_attendee_first_and_restore_is_refused_once_it_starts(tmp_path, monkeypatch):
+    order = []
+    monkeypatch.setattr(RecordingBlobs, "delete_blobs", lambda self, names: order.append("blobs") or names)
+    jobs = JobStore(str(tmp_path / "p.sqlite3"))
+    _seed(jobs, "bot_1")
+    jobs.soft_delete("bot_1", FOUNDER)
+
+    class Att:
+        def delete_data(self, b):
+            order.append("attendee")
+            assert jobs.get(b)["purging_at"] and not jobs.restore(b)  # marked before anything is removed
+
+    assert make_purger(tmp_path, jobs, attendee=Att()).purge("bot_1")
+    assert order == ["attendee", "blobs"]
+
+
+@pytest.mark.parametrize("status, body, bot_state, left", [
+    (404, "", "", False),
+    (400, '{"error": "Bot is in state data_deleted"}', "", False),
+    (409, "{}", "data_deleted", False),
+    (400, '{"error": "Bot must be ended"}', "joined_recording", True),
+])
+def test_attendee_refusals_still_purge_our_files(tmp_path, monkeypatch, caplog, status, body, bot_state, left):
+    gone = Gone(monkeypatch)
+    jobs = JobStore(str(tmp_path / "p.sqlite3"))
+    _seed(jobs, "bot_1")
+    jobs.soft_delete("bot_1", FOUNDER)
+
+    class Att:
+        def delete_data(self, b):
+            raise httpx.HTTPStatusError("x", request=httpx.Request("POST", "http://a"), response=httpx.Response(status, text=body))
+
+        def get_bot(self, b):
+            return {"state": bot_state}
+
+    with caplog.at_level(logging.WARNING, logger="recorder_glue.deletion"):
+        assert make_purger(tmp_path, jobs, attendee=Att()).purge("bot_1")
+    st = jobs.get("bot_1")["state"]
+    assert jobs.get("bot_1")["purged_at"] and "bot_1-rec_1.mp4" in gone.names
+    assert ("attendee_data_left" in st) is left
+    if left:
+        assert "HTTP 400" in st["attendee_data_left"] and "Bot must be ended" in st["attendee_data_left"]
+        assert any("would not delete" in r.getMessage() for r in caplog.records)
+
+
+def test_the_restore_route_refuses_a_recording_whose_purge_started(site):
+    client, worker = site
+    _delete(client, "bot_09")
+    worker.jobs.mark_purging("bot_09")
+    r = client.post("/r/bot_09/restore", headers={**BOSS, "Accept": "application/json"})
+    assert r.status_code == 409 and "can no longer be restored" in r.json()["detail"]
+    page = client.get("/directories/deleted", headers=BOSS_HTML).text
+    assert "Being removed for good" in page and 'action="https://meetings.hiredue.com/r/bot_09/restore"' not in page
+    assert worker.jobs.get("bot_09")["deleted_at"]
+
+
+def test_an_interrupted_run_is_marked_only_after_its_cleanup_works(tmp_path):
+    runner, att, g, store = make_runner(tmp_path, states=["joining"], fail=("delete_data",))
+    rid = store.start("schedule", runner.clock())
+    store.update(rid, bot_id="bot_old", event_id="ev_old")
+    runner.recover()
+    assert store.get(rid)["result"] == "cleaning" and "ev_old" in g.deleted
+    assert not canary.due(runner.clock(), "07:00", store.scheduled_since(canary.slot(runner.clock(), "07:00")))  # cleanup pending blocks the slot
+    att.fail.clear()
+    runner.recover()  # the next start tries again
+    assert store.get(rid)["result"] == "interrupted" and att.deleted == ["bot_old"]
+
+
+def test_interrupted_runs_count_toward_the_slot_tries():
+    at, t0 = "07:00", ist(2026, 12, 21, 7)
+    one = [{"result": "interrupted", "started_at": t0.isoformat()}]
+    assert canary.due(t0 + timedelta(minutes=5), at, one)  # a restart: run again straight away
+    three = one + [{"result": "skipped", "started_at": (t0 + timedelta(minutes=5)).isoformat()}, {"result": "interrupted", "started_at": (t0 + timedelta(hours=1, minutes=5)).isoformat()}]
+    assert not canary.due(t0 + timedelta(hours=3), at, three)
+
+
+def test_no_screenshot_when_another_bot_was_in_a_call(tmp_path):
+    class Blobs:
+        configured = True
+
+        def list_recent(self, prefix, since):
+            raise AssertionError("must not look for a screenshot")
+
+    busy_at_start = [{"state": "joined_recording", "metadata": {}}]
+    runner, att, g, store = make_runner(tmp_path, states=["fatal_error"], blobs=Blobs(), active=busy_at_start)
+    assert runner.run()["screenshot"] == ""
+    runner, att, g, store = make_runner(tmp_path / "b" if (tmp_path / "b").mkdir() is None else tmp_path, states=["fatal_error"], blobs=Blobs())
+    att.active_bots = lambda: [] if att.polls == 0 else [{"state": "joining", "metadata": {}}]  # someone else's bot joined during the check
+    assert runner.run()["screenshot"] == ""
+
+
+def test_canary_events_are_recognised_by_id_or_exact_title_only():
+    assert canary.is_canary_event({"id": "e1", "name": "Anything"}, frozenset({"e1"}))
+    assert canary.is_canary_event({"id": "e2", "name": "  [no-rec] Recorder daily check "})
+    assert not canary.is_canary_event({"id": "e3", "name": "Recorder daily check review with Asha"})
+    assert not canary.is_canary_event({"id": "e4", "name": "[no-rec] Recorder daily check"}, no_rec_tag="[skip]")
+    now = ist(2026, 12, 21, 12)
+    t = now + timedelta(hours=1)
+    real = {"id": "e3", "name": "Recorder daily check review", "start_time": t.isoformat(), "attendees": [{"email": "recorder@hiredue.com"}], "meeting_url": "https://meet.google.com/x", "bots": []}
+    assert len(status_mod.check_upcoming([real], "recorder@hiredue.com", now)["rows"]) == 1
+    hidden = {**real, "id": "e1", "name": "Renamed by someone"}
+    assert status_mod.check_upcoming([hidden], "recorder@hiredue.com", now, canary_ids=frozenset({"e1"}))["rows"] == []
+
+
+def test_the_check_makes_its_event_with_its_own_id_and_deletes_it_when_google_fails_midway(tmp_path):
+    runner, att, g, store = make_runner(tmp_path, gfail=("create_event",))
+    run = runner.run()
+    eid = g.events[0]["event_id"]
+    assert re.fullmatch(r"[0-9a-v]{32}", eid) and run["result"] == "fail" and eid in g.deleted and run["event_id"] == eid
+    assert eid in store.event_ids()
+
+
+def test_a_failed_result_write_is_retried_so_the_run_never_stays_running(tmp_path, monkeypatch):
+    runner, att, g, store = make_runner(tmp_path)
+    real = store.update
+    calls = {"n": 0}
+
+    def flaky(rid, **fields):
+        if "finished_at" in fields and calls["n"] == 0:
+            calls["n"] += 1
+            raise RuntimeError("database is locked")
+        return real(rid, **fields)
+
+    monkeypatch.setattr(store, "update", flaky)
+    assert runner.run()["result"] == "pass"
+
+
+def test_last_recording_needs_someone_in_the_call_and_counts_deleted_recordings(tmp_path):
+    now = ist(2026, 12, 21, 18)
+    jobs = JobStore(str(tmp_path / "l.sqlite3"))
+    jobs.seed("b_skip", meta={"title": "Empty", "start_time": ist(2026, 12, 21, 16).isoformat()}, attended=["Ghost"], skipped="nobody joined")
+    jobs.seed("b_started", meta={"title": "Started only", "start_time": ist(2026, 12, 21, 15).isoformat()}, recording_started_ms=1)
+    jobs.seed("b_del", meta={"title": "Deleted call", "start_time": ist(2026, 12, 21, 11).isoformat()}, attended=["Asha"])
+    jobs.soft_delete("b_del", FOUNDER)
+    got = status_mod.check_last_recording(jobs.listing(include_deleted=True), [], now)
+    assert got["ok"] and got["detail"].startswith("Deleted call, 21 Dec 11:00 IST")

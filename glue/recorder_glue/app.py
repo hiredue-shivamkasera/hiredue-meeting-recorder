@@ -639,7 +639,7 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "attendee_api": lambda: status_mod.ok(worker.attendee.ping()),
         "attendee_containers": lambda: status_mod.check_containers(status_mod.docker_containers(s.docker_socket)),
         "calendar": lambda: status_mod.check_calendar(worker.attendee.calendar(s.attendee_calendar_id)),
-        "upcoming": lambda: status_mod.check_upcoming(list(worker.attendee.calendar_events(s.attendee_calendar_id)), s.recorder_email, now),
+        "upcoming": lambda: status_mod.check_upcoming(list(worker.attendee.calendar_events(s.attendee_calendar_id)), s.recorder_email, now, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag),
         "google": lambda: status_mod.ok(worker.google.probe(s.drive_root_folder_id, s.doc_template_id)),
         "ai_models": lambda: status_mod.check_models(models(), s.transcription_model, s.notes_model),
         "disk": lambda: status_mod.check_disk(s.work_dir if os.path.exists(s.work_dir) else "/"),
@@ -649,9 +649,15 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "needs_bot": lambda: status_mod.check_needs_bot(worker.jobs.needs_bot()),
         "disk_usage": lambda: usage_mod.disk_check(_usage_snapshot(worker)),
         "canary": lambda: canary_mod.check(getattr(worker, "canary_store", None), now, enabled=s.canary_enabled, at=s.canary_at),
-        "last_recording": lambda: status_mod.check_last_recording(worker.jobs.memo("listing", lambda: worker.jobs.listing(5000)), (getattr(worker, "events_cache", None) or (0, []))[1], now),
+        "last_recording": lambda: status_mod.check_last_recording(worker.jobs.memo("listing_all", lambda: worker.jobs.listing(5000, include_deleted=True)), (getattr(worker, "events_cache", None) or (0, []))[1], now, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
+
+
+def _canary_ids(worker: Any) -> frozenset[str]:
+    """Calendar event ids the daily check made (canary_runs), so every view can hide them; empty for a worker without the check (tests, previews)."""
+    store = getattr(worker, "canary_store", None)
+    return store.event_ids() if store is not None else frozenset()
 
 
 def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
@@ -745,7 +751,7 @@ def meetings(request: Request):
         cards, matching = _cards(request, rows, memberships, options, q=q, limit=_page_limit(request), colors=colors, founder=user in s.admin_emails)
     events = calendar_events_cached(request)
     with timed(request, "upcoming"):
-        upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain)
+        upcoming = dashboard.upcoming_meetings(events, user, s.admin_emails, s.recorder_email, worker.jobs.overrides(), now, days=90, email_domain=s.email_domain, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag)
         tints = views.series_colors([(r["bot_id"], r["series_id"]) for r in rows], colors.by_bot(memberships)) if colors.color else {}
         for m in upcoming:
             m["color"] = tints.get(m["series_id"], "")
@@ -1633,10 +1639,15 @@ async def restore_recording(bot_id: str, request: Request):
     job = worker.jobs.get(bot_id)
     if not job or job.get("purged_at"):
         return _answer(request, "/directories/deleted", "", {}, err="That recording was already removed for good.", status=404)
-    if job.get("deleted_at"):
-        worker.jobs.restore(bot_id)
-        log.info("recording %s restored by %s", bot_id, user)
     title = (job["state"].get("meta") or {}).get("title") or bot_id
+    if job.get("purging_at"):
+        return _answer(request, "/directories/deleted", "", {}, err=f"“{title}” is being removed for good, so it can no longer be restored.", status=409)
+    if job.get("deleted_at"):
+        if not worker.jobs.restore(bot_id):
+            return _answer(request, "/directories/deleted", "", {}, err=f"“{title}” is being removed for good, so it can no longer be restored.", status=409)
+        log.info("recording %s restored by %s", bot_id, user)
+        if job.get("status") in ("queued", "running"):
+            worker.enqueue("recording", bot_id)  # it was waiting or mid-way when it was deleted, and the worker dropped it; enqueue routes an up_ id to the upload lane
     return _answer(request, back, f"Restored “{title}”.", {"status": "restored", "bot_id": bot_id})
 
 
@@ -1656,7 +1667,7 @@ def purge_recording(bot_id: str, request: Request):
         _purger(request).purge(bot_id)
     except Exception as e:  # noqa: BLE001
         log.exception("purge of %s requested by %s failed", bot_id, user)
-        return _answer(request, back, "", {}, err=f"Could not remove “{title}” yet: {e}. It stays in Recently deleted; try again later.", status=502)
+        return _answer(request, back, "", {}, err=f"Could not finish removing “{title}”: {e}. Its removal has started, so it can no longer be restored; press Delete now again later, or the daily pass finishes it.", status=502)
     log.info("recording %s purged now by %s", bot_id, user)
     return _answer(request, back, f"Removed “{title}” for good.", {"status": "purged", "bot_id": bot_id})
 
@@ -1666,17 +1677,18 @@ def purge_recording(bot_id: str, request: Request):
 
 @app.post("/status/canary/run")
 def run_canary(request: Request):
+    """Founders only. 409 while a check runs, and when one was started by hand in the last 10 minutes (canary.MANUAL_EVERY): each check sends a bot into a real Meet call."""
     user = _founder(request)
     worker = request.app.state.worker
     runner = getattr(worker, "canary", None)
     if runner is None:
         raise HTTPException(status_code=503, detail="the daily check is not set up on this server")
-    if runner._busy.locked():
-        message = "A check is already running. This page shows the result when it ends."
-    else:
-        threading.Thread(target=runner.run, args=(f"manual:{user}",), name="glue-canary-manual", daemon=True).start()
-        log.info("recorder canary started by %s", user)
-        message = "Check started. A bot joins a fresh Meet call; the result shows here within about 12 minutes."
+    refusal = runner.manual_refusal()
+    if refusal:
+        return _back(request, err=refusal, path="/status") if _from_form(request) else JSONResponse({"detail": refusal}, status_code=409)
+    threading.Thread(target=runner.run, args=(f"manual:{user}",), name="glue-canary-manual", daemon=True).start()
+    log.info("recorder canary started by %s", user)
+    message = "Check started. A bot joins a fresh Meet call; the result shows here within about 12 minutes."
     if _from_form(request):
         return _back(request, ok=message, path="/status")
     return JSONResponse({"status": "started", "message": message}, status_code=202)
@@ -1782,7 +1794,7 @@ def calendar_page(request: Request):
         listing = worker.jobs.memo("listing", lambda: worker.jobs.listing(5000))
         grants = worker.jobs.memo("grants", worker.jobs.all_viewers)
         hidden = worker.jobs.memo("deleted_events", worker.jobs.deleted_event_ids) if show_all else frozenset()
-    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants, hidden_events=hidden)
+    items = dashboard.calendar_items(listing, events, user, s.admin_emails, s.recorder_email, start, end, now, include_scheduled=show_all, email_domain=s.email_domain, grants=grants, hidden_events=hidden, canary_ids=_canary_ids(worker) if show_all else frozenset(), no_rec_tag=s.no_rec_tag)
     with timed(request, "colors"):
         _paint(request, items, user)
     agenda: list[dict[str, Any]] = []

@@ -29,7 +29,8 @@ render_body() {
   local n
   n=$(jq 'length' <<<"$commits")
   printf 'Our pin is `%s` (the `ATTENDEE_COMMIT` file). Upstream `%s` is %s commit(s) ahead; **%s** of them touch Google Meet code:\n\n' "${pin:0:12}" "$branch" "$ahead" "$n"
-  jq -r '.[] | "- [`\(.sha[0:7])`](\(.url)) \(.date[0:10]) \(.message | split("\n")[0] | gsub("\\|"; "/"))" + (if (.files | length) > 0 then "\n  " + (.files | map("`" + . + "`") | join(", ")) else "" end)' <<<"$commits"
+  # Subjects are upstream text: kept inside a code span, with #N pointed at the upstream repo and @ broken with a zero-width space, so they neither link to our issues nor notify anyone.
+  jq -r --arg up "$UPSTREAM" '.[] | "- [`\(.sha[0:7])`](\(.url)) \(.date[0:10]) `" + (.message | split("\n")[0] | gsub("`"; "'"'"'") | gsub("#(?<n>[0-9]+)"; "\($up)#\(.n)") | gsub("@"; "@\u200b")) + "`" + (if (.files | length) > 0 then "\n  " + (.files | map("`" + . + "`") | join(", ")) else "" end)' <<<"$commits"
   cat <<'EOF'
 
 Google Meet changes its page without notice, and a pinned Attendee that does not know the new page joins calls but never records (October to November 2026: 30 days of lost recordings). Read the commits above and bump when one of them fixes or prepares for a Meet change:
@@ -43,6 +44,16 @@ This issue is updated every Monday by `.github/workflows/attendee-upstream.yml` 
 EOF
 }
 
+# gh api into a file; any failure stops the whole run (non-zero exit) before the issue is touched, so a GitHub outage can never close or duplicate it.
+gha() {
+  local out=$1
+  shift
+  if ! gh api "$@" >"$out"; then
+    echo "gh api $* failed; leaving the issue alone" >&2
+    exit 1
+  fi
+}
+
 main() {
   local dry=0
   [[ "${1:-}" == "--dry-run" ]] && dry=1
@@ -53,8 +64,9 @@ main() {
 
   tmp=$(mktemp -d)  # global on purpose: the EXIT trap runs after main returns
   trap 'rm -rf "$tmp"' EXIT
-  gh api --paginate "repos/$UPSTREAM/compare/$pin...$UPSTREAM_BRANCH?per_page=100" --jq '.commits[].sha' >"$tmp/ahead"
-  gh api --paginate "repos/$UPSTREAM/compare/$pin...$UPSTREAM_BRANCH?per_page=100" --jq '.files[]?.filename' | sort -u >"$tmp/files"
+  gha "$tmp/ahead" --paginate "repos/$UPSTREAM/compare/$pin...$UPSTREAM_BRANCH?per_page=100" --jq '.commits[].sha'
+  gha "$tmp/files.raw" --paginate "repos/$UPSTREAM/compare/$pin...$UPSTREAM_BRANCH?per_page=100" --jq '.files[]?.filename'
+  sort -u "$tmp/files.raw" >"$tmp/files"
   local ahead
   ahead=$(sort -u "$tmp/ahead" | wc -l | tr -d ' ')
 
@@ -63,17 +75,24 @@ main() {
   : >"$tmp/hits"
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
-    gh api "repos/$UPSTREAM/commits?sha=$UPSTREAM_BRANCH&path=$path&per_page=100" --jq '.[].sha' | grep -Fxf "$tmp/ahead" | sed "s|$| $path|" >>"$tmp/hits" || true
+    enc=$(jq -rn --arg p "$path" '$p | @uri')
+    gha "$tmp/path-shas" "repos/$UPSTREAM/commits?sha=$UPSTREAM_BRANCH&path=$enc&per_page=100" --jq '.[].sha'
+    { grep -Fxf "$tmp/ahead" "$tmp/path-shas" || true; } | awk -v p="$path" '{ print $0 " " p }' >>"$tmp/hits"
   done <"$tmp/paths"
 
   : >"$tmp/commits"
   for sha in $(cut -d' ' -f1 "$tmp/hits" | sort -u); do
-    gh api "repos/$UPSTREAM/commits/$sha" --jq "{sha, date: .commit.committer.date, message: .commit.message, url: .html_url, files: ([.files[]?.filename] | map(select(test(\"google_meet|googlemeet|^bots/web_bot_adapter/\"; \"i\") or (gsub(\"meeting\"; \"\"; \"i\") | test(\"meet\"; \"i\")))))}" >>"$tmp/commits"
+    gha "$tmp/one" "repos/$UPSTREAM/commits/$sha" --jq "{sha, date: .commit.committer.date, message: .commit.message, url: .html_url, files: ([.files[]?.filename] | map(select(test(\"google_meet|googlemeet|^bots/web_bot_adapter/\"; \"i\") or (gsub(\"meeting\"; \"\"; \"i\") | test(\"meet\"; \"i\")))))}"
+    cat "$tmp/one" >>"$tmp/commits"
   done
 
   local count existing
   count=$(grep -c . "$tmp/commits" || true)
-  existing=$(gh issue list --repo "$repo" --state open --label "$LABEL" --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" 2>/dev/null | head -n1 || true)
+  if ! gh issue list --repo "$repo" --state open --label "$LABEL" --json number,title --jq ".[] | select(.title == \"$TITLE\") | .number" >"$tmp/existing"; then
+    echo "gh issue list failed; leaving the issue alone" >&2
+    exit 1
+  fi
+  existing=$(head -n1 "$tmp/existing")
 
   if [[ "$count" -eq 0 ]]; then
     echo "Nothing touching Google Meet code since ${pin:0:12} ($ahead commit(s) ahead)."

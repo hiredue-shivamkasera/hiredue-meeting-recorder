@@ -24,7 +24,7 @@
 {% block body %}
 {% if r.deleted %}<div class="mb-4 flex flex-col gap-3 rounded-lg border border-warn-line bg-warn px-4 py-3 text-sm text-warn-foreground sm:flex-row sm:items-center sm:justify-between" role="status" data-deleted-banner>
   <p class="flex items-start gap-2">{{ icon('trash', 'mt-0.5 h-4 w-4 shrink-0') }}<span>Deleted by {{ r.deleted.by_name }} on {{ r.deleted.at_label }}. It will be removed for good on {{ r.deleted.purge_label }}. Only founders can see it.</span></p>
-  <div class="flex shrink-0 gap-2"><form method="post" action="{{ base }}/r/{{ r.bot_id }}/restore"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form><a class="btn btn-destructive-outline btn-sm" href="#purge-{{ r.bot_id }}" data-dialog>{{ icon('trash', 'h-3.5 w-3.5') }}Delete now</a></div>
+  <div class="flex shrink-0 gap-2">{% if not r.deleted.purging %}<form method="post" action="{{ base }}/r/{{ r.bot_id }}/restore"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-outline btn-sm" type="submit">{{ icon('retry', 'h-3.5 w-3.5') }}Restore</button></form>{% endif %}<a class="btn btn-destructive-outline btn-sm" href="#purge-{{ r.bot_id }}" data-dialog>{{ icon('trash', 'h-3.5 w-3.5') }}Delete now</a></div>
 </div>{% endif %}
 
 <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_21rem]">
