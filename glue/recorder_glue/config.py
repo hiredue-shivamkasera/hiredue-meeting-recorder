@@ -50,6 +50,7 @@ class Settings:
     canary_enabled: bool = True
     canary_at: str = "07:00"  # India time, HH:MM
     attendee_commit: str = ""  # the pinned Attendee commit, quoted in the daily check's failure email when set
+    embed_origins: tuple[str, ...] = ("https://admin.hiredue.com",)  # sites allowed to show these pages in a frame (the admin panel's Meeting recorder section)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -94,4 +95,5 @@ class Settings:
             canary_enabled=e("CANARY_ENABLED", "true").lower() == "true",
             canary_at=e("CANARY_AT", "07:00"),
             attendee_commit=e("ATTENDEE_COMMIT", ""),
+            embed_origins=tuple(x.strip().rstrip("/") for x in e("EMBED_ORIGINS", "https://admin.hiredue.com").split(",") if x.strip()),
         )

@@ -438,7 +438,7 @@ def test_pages_carry_a_csp_and_no_inline_script(tmp_path):
     for path in ("/r/bot_1", "/recordings", "/calendar"):
         r = client.get(path, headers=as_user("a@hiredue.com"))
         csp = r.headers["content-security-policy"]
-        assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors 'none'" in csp
+        assert "script-src 'self'" in csp and "object-src 'none'" in csp and "base-uri 'self'" in csp and "frame-ancestors https://admin.hiredue.com" in csp
         assert not re.search(r"<script(?![^>]*(src=|application/json))", r.text), path
         assert not re.search(r"\son[a-z]+=\"", r.text), path
 

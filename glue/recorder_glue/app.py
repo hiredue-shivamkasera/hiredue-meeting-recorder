@@ -501,7 +501,8 @@ def timed(request: Request, name: str):
 def csp_for(settings: Settings) -> str:
     """CSP plus the storage account's own host in connect-src, so the Upload video dialog can send blocks straight to Blob storage. Only that one account, never *.blob.core.windows.net: a script that slipped in could otherwise post data to any storage account."""
     host = RecordingBlobs(settings.azure_storage_account_name, "", "").host
-    return CSP.replace("connect-src 'self'", f"connect-src 'self' {host}") if host else CSP
+    csp = CSP.replace("frame-ancestors 'none'", " ".join(["frame-ancestors", *settings.embed_origins]) if settings.embed_origins else "frame-ancestors 'none'")
+    return csp.replace("connect-src 'self'", f"connect-src 'self' {host}") if host else csp
 
 
 # Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src; thumbnails come from the glue itself. Text is set in system fonts, so nothing loads from a font host.
@@ -515,7 +516,7 @@ CSP = "; ".join((
     "object-src 'none'",
     "base-uri 'self'",
     "form-action 'self'",
-    "frame-ancestors 'none'",
+    "frame-ancestors 'none'",  # csp_for swaps in EMBED_ORIGINS (the admin panel), the only sites allowed to frame these pages
 ))
 
 
@@ -669,7 +670,7 @@ def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
     with timed(request, "render"):
-        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "founder": str(ctx.get("user") or "") in s.admin_emails, "upload_accept": uploads_mod.ACCEPT, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "founder": str(ctx.get("user") or "") in s.admin_emails, "upload_accept": uploads_mod.ACCEPT, "embed_origins": " ".join(s.embed_origins), **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -1300,7 +1301,7 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     acc = _access(request)
     series_id = job["state"].get("series_id")
     series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
-    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), everyone=acc.everyone(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
 
 
 async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
@@ -1335,6 +1336,20 @@ async def add_viewer(bot_id: str, request: Request):
         except ValueError as e:
             raise HTTPException(status_code=400, detail=str(e)) from e
         return {"viewers": _access(request).panel(bot_id)}
+
+    return await _form_or_json(request, f"/r/{bot_id}#access", "Access updated.", work)
+
+
+@app.post("/data/recordings/{bot_id}/access/everyone")
+async def set_everyone(bot_id: str, request: Request):
+    """The Access panel's 'Everyone at HireDue' switch: body {"on": true|false} (a form sends on=1 or nothing). Founders and HireDue invitees may flip it, the same people who may add viewers."""
+    user = _user(request)
+    _manageable(request, user, bot_id)
+
+    def work(body: dict[str, Any]) -> dict[str, Any]:
+        on = body.get("on")
+        _access(request).set_everyone(bot_id, on is True or str(on).lower() in ("1", "true", "on"), by=user)
+        return {"everyone": _access(request).everyone(bot_id) is not None, "viewers": _access(request).panel(bot_id)}
 
     return await _form_or_json(request, f"/r/{bot_id}#access", "Access updated.", work)
 
@@ -1721,7 +1736,7 @@ def watch(bot_id: str, request: Request):
     options = _folder_options(request, rows)
     in_folders = fs.folders_of(bot_id)
     mine = {f["id"] for f in in_folders}
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=acc.panel(bot_id), everyone=acc.everyone(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")

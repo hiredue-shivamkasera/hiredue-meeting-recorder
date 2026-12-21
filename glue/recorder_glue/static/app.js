@@ -26,7 +26,8 @@
   });
   // Theme: System (follows the OS), Light or Dark, cycled by the sidebar button and remembered per browser. boot.js applies it before first paint; this keeps a System page in step when the OS switches, and other tabs in step with a change here.
   var darkQuery = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
-  function themePref() { try { var t = localStorage.getItem("theme"); return t === "light" || t === "dark" ? t : "system"; } catch (err) { return "system"; } }
+  var embedded = document.documentElement.hasAttribute("data-embed");
+  function themePref() { if (embedded) return "system"; try { var t = localStorage.getItem("theme"); return t === "light" || t === "dark" ? t : "system"; } catch (err) { return "system"; } }
   var theme = themePref();
   function applyTheme(pref) {
     theme = pref;
@@ -45,6 +46,29 @@
     try { if (pref === "system") localStorage.removeItem("theme"); else localStorage.setItem("theme", pref); } catch (err) { /* storage blocked: the change lasts until the page reloads */ }
     applyTheme(pref);
   });
+
+  // Inside the admin panel: tell the panel which page is showing, so its address bar, tab title and sidebar follow clicks made in here. Only the sites in data-embed-origins hear it (postMessage drops a message whose target origin is not the parent's).
+  if (embedded) {
+    var origins = (document.documentElement.getAttribute("data-embed-origins") || "").split(" ").filter(Boolean);
+    var tellParent = function () {
+      // ok and err are one-time messages after a form post; left out so reloading the admin page does not show them again.
+      var q = new URLSearchParams(location.search);
+      q.delete("ok");
+      q.delete("err");
+      var search = q.toString();
+      var msg = { type: "meeting-recorder:page", path: location.pathname + (search ? "?" + search : ""), title: document.title };
+      origins.forEach(function (o) { try { window.parent.postMessage(msg, o); } catch (err) { /* not that parent */ } });
+    };
+    tellParent();
+    // Tabs, search and grid/list change the address with replaceState; the parent's address follows those too.
+    var replace = history.replaceState;
+    history.replaceState = function () {
+      var out = replace.apply(history, arguments);
+      tellParent();
+      return out;
+    };
+    window.addEventListener("pageshow", function (e) { if (e.persisted) tellParent(); });
+  }
 
   document.addEventListener("change", function (e) {
     if (e.target.matches("[data-switch-input]")) e.target.parentElement.dataset.state = e.target.checked ? "checked" : "unchecked";

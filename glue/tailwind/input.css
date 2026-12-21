@@ -42,6 +42,9 @@
   
     /* v2 pages: library, watch, calendar. Floating layers (menus, dialogs) take shadcn's popover shadow; everything at rest keeps shadow-sm. */
     .btn-icon { @apply aspect-square px-0; }
+    /* In the admin panel's frame (boot.js sets data-embed): the admin sidebar is the navigation, so ours, the phone header and tab bar, and the footer go, and the page uses the whole frame. */
+    html[data-embed] .sidebar, html[data-embed] .content > header, html[data-embed] .tabbar, html[data-embed] .content > footer { display: none !important; }
+    html[data-embed] .content { padding-left: 0 !important; }
     .tabbar { @apply fixed inset-x-0 bottom-0 z-20 grid grid-cols-4 border-t bg-background; padding-bottom: env(safe-area-inset-bottom); }
     .tabbar a { @apply flex flex-col items-center gap-1 py-2 text-[11px] font-medium text-muted-foreground; } .tabbar a.active { @apply text-foreground; }
     .chip { @apply inline-flex items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium leading-4 text-muted-foreground; } .chip-link { @apply transition-colors hover:bg-muted hover:text-foreground; }

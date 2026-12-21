@@ -504,7 +504,7 @@ def test_connect_src_allows_only_our_storage_account(site):
     assert connect == "connect-src 'self' https://stmeetrec.blob.core.windows.net"
     assert "*" not in connect
     s = Settings.from_env()
-    assert app_mod.csp_for(s.__class__(**{**s.__dict__, "azure_storage_account_name": ""})) == app_mod.CSP
+    assert "connect-src 'self';" in app_mod.csp_for(s.__class__(**{**s.__dict__, "azure_storage_account_name": ""}))
 
 
 # Resource usage.
