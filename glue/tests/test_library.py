@@ -57,6 +57,6 @@ def test_the_page_helper_and_the_json_route_agree(tmp_path):
     from recorder_glue import app as app_mod
 
     client, worker = seeded(tmp_path)
-    scope = {"type": "http", "app": app_mod.app, "headers": [(b"cf-access-authenticated-user-email", b"a@hiredue.com")], "query_string": b"", "method": "GET", "path": "/"}
+    scope = {"type": "http", "app": app_mod.app, "headers": [], "query_string": b"", "method": "GET", "path": "/"}
     assert app_mod.library_for(Request(scope), "a@hiredue.com") == client.get("/data/library", headers=as_user("a@hiredue.com")).json()["items"]
     assert app_mod.visible_ids(Request(scope), "a@hiredue.com") == {"bot_1"}

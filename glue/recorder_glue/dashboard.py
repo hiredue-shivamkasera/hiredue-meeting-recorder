@@ -61,14 +61,14 @@ def strip_info(bot_id: str, st: dict[str, Any]) -> dict[str, Any] | None:
     return {**{k: strip[k] for k in STRIP_KEYS}, "url": f"/r/{bot_id}/strip.jpg?v={st.get('thumb_v') or 0}"}
 
 
-def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None) -> list[dict[str, Any]]:
-    """Finished and in-flight recordings the user may see (founders, HireDue invitees, people added on the Access panel), newest first. grants is JobStore.all_viewers()."""
+def recorded_meetings(jobs: list[dict[str, Any]], user: str, admins: tuple[str, ...], email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, groups: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
+    """Finished and in-flight recordings the user may see (founders, HireDue invitees, people and groups added on the Access panel), newest first. grants is JobStore.all_viewers(); groups are the user's Google groups from sign-in."""
     out = []
     for j in jobs:
         st = j.get("state") or {}
         meta = st.get("meta") or {}
         people = [p["email"] for p in (st.get("event") or {}).get("people", [])]
-        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain, groups):
             continue
         if st.get("skipped"):
             continue
@@ -257,7 +257,7 @@ def group_series(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, hidden_events: set[str] | frozenset[str] = frozenset(), canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]") -> list[dict[str, Any]]:
+def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], user: str, admins: tuple[str, ...], recorder_email: str, start: date, end: date, now: datetime, include_scheduled: bool = False, email_domain: str = "hiredue.com", grants: dict[str, set[str]] | None = None, hidden_events: set[str] | frozenset[str] = frozenset(), canary_ids: frozenset[str] = frozenset(), no_rec_tag: str = "[no-rec]", groups: frozenset[str] = frozenset()) -> list[dict[str, Any]]:
     """Blocks for the calendar page between start (inclusive) and end (exclusive), IST dates, sorted by start. By default only calls the recorder actually recorded with someone present. include_scheduled adds calendar events with the recorder invited: 'scheduled' if not over yet, 'missed' if over with no recording. hidden_events are meetings whose recording was deleted: they show neither as recorded nor as missed. The daily check's own event never shows."""
     items: list[dict[str, Any]] = []
     recorded_events: set[str] = set(hidden_events)
@@ -266,7 +266,7 @@ def calendar_items(jobs: list[dict[str, Any]], events: list[dict[str, Any]], use
         meta = st.get("meta") or {}
         if (not st.get("attended") and st.get("source") != "upload") or st.get("skipped"):
             continue
-        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain):
+        if not can_view_recording(user, st, (grants or {}).get(j["bot_id"], set()), admins, email_domain, groups):
             continue
         if meta.get("event_id"):
             recorded_events.add(meta["event_id"])

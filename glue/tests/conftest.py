@@ -17,3 +17,9 @@ def _no_azure_network(monkeypatch):
     for name in ("start_copy_from_url", "abort_copy", "get_blob_properties", "delete_blob", "upload_blob", "download_blob"):
         monkeypatch.setattr(BlobClient, name, blocked)
     monkeypatch.setattr(ContainerClient, "list_blobs", blocked)
+
+
+@pytest.fixture(autouse=True)
+def _session_secret(monkeypatch):
+    """Every test client signs people in with tests.test_app.as_user, whose cookie is signed with this secret, whichever way the test built its Settings."""
+    monkeypatch.setenv("SESSION_SECRET", "test-session-secret")

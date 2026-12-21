@@ -161,19 +161,27 @@
 
 <dialog id="access" class="dialog sheet" aria-labelledby="access-title">
   <div class="flex h-full flex-col">
-    <div class="flex items-start justify-between gap-4 border-b p-6"><div><h2 id="access-title" class="text-lg font-semibold">Who can watch</h2><p class="mt-1 text-sm text-muted-foreground">Founders and HireDue people on the invite always can. Add anyone else at HireDue who needs it.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <div class="flex items-start justify-between gap-4 border-b p-6"><div><h2 id="access-title" class="text-lg font-semibold">Who can watch</h2><p class="mt-1 text-sm text-muted-foreground">Founders and HireDue people on the invite always can. Add anyone else at HireDue, or a whole Google group.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
     {% set everyone = r.access.everyone %}<div class="flex items-center justify-between gap-4 border-b p-6"><div class="min-w-0"><div class="text-sm font-medium" id="access-everyone-label">Everyone at HireDue</div><div class="text-xs text-muted-foreground">{% if everyone %}Anyone at HireDue can find and watch it{% if everyone.added_by %}. Turned on by {{ everyone.added_by.split('@')[0] }}{% endif %}.{% else %}Off: only the people below can watch it.{% endif %}</div></div>{% if r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access/everyone" class="inline-flex"><input type="hidden" name="on" value="{{ '0' if everyone else '1' }}"><input type="hidden" name="back" value="{{ here }}#access"><button type="submit" role="switch" aria-checked="{{ 'true' if everyone else 'false' }}" aria-labelledby="access-everyone-label" class="switch" data-state="{{ 'checked' if everyone else 'unchecked' }}" title="{{ 'Switch off' if everyone else 'Switch on' }}"><span class="switch-thumb"></span></button></form>{% else %}<span class="text-xs text-muted-foreground">{{ 'On' if everyone else 'Off' }}</span>{% endif %}</div>
     {% if r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access" class="space-y-2 border-b p-6" data-access-add>
       <input type="hidden" name="back" value="{{ here }}#access">
       <label class="label" for="access-email">Add by email</label>
       <div class="flex gap-2"><input class="input" type="email" id="access-email" name="email" required placeholder="name@hiredue.com" autocomplete="off"><button class="btn btn-primary" type="submit">Add</button></div>
       <p class="text-xs text-muted-foreground">They can watch, download and read the notes. Only @hiredue.com addresses can sign in.</p>
+    </form>
+    <form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access" class="space-y-2 border-b p-6" data-access-group data-groups-src="{{ base }}/data/groups" data-shared="{% for v in r.access.viewers if v.source == 'group' %}{{ v.email }} {% endfor %}">
+      <input type="hidden" name="back" value="{{ here }}#access">
+      <label class="label" for="access-group">Share with a group</label>
+      <div class="flex gap-2"><select class="select" id="access-group" name="group" disabled><option value="">Loading groups…</option></select><button class="btn btn-primary" type="submit" disabled>Add</button></div>
+      <p class="text-xs text-muted-foreground" data-access-group-msg role="status">Everyone in the Google group can watch, including people who join it later.</p>
     </form>{% endif %}
     <ul class="flex-1 divide-y overflow-y-auto">
       {% for v in r.access.viewers %}<li class="flex items-center gap-3 px-6 py-3">
-        <span class="avatar">{{ v.email[:2]|upper }}</span>
-        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">{{ v.email }}{% if v.email == user %} <span class="font-normal text-muted-foreground">(you)</span>{% endif %}</div><div class="text-xs text-muted-foreground">{% if v.source == 'founder' %}Founder{% elif v.source == 'invite' %}From the invite{% else %}Added{% if v.added_by %} by {{ v.added_by.split('@')[0] }}{% endif %}{% endif %}</div></div>
-        {% if v.removable and r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access/remove"><input type="hidden" name="email" value="{{ v.email }}"><input type="hidden" name="back" value="{{ here }}#access"><button class="btn btn-ghost btn-sm" type="submit" aria-label="Remove {{ v.email }}">Remove</button></form>
+        {% if v.source == 'group' %}<span class="avatar">{{ icon('users', 'h-3.5 w-3.5') }}</span>
+        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium" title="{{ v.email }}">{{ v.name }}</div><div class="text-xs text-muted-foreground">Group{% if v.name != v.email %} · {{ v.email }}{% endif %}{% if v.added_by %} · added by {{ v.added_by.split('@')[0] }}{% endif %}</div></div>
+        {% else %}<span class="avatar">{{ v.email[:2]|upper }}</span>
+        <div class="min-w-0 flex-1"><div class="truncate text-sm font-medium">{{ v.email }}{% if v.email == user %} <span class="font-normal text-muted-foreground">(you)</span>{% endif %}</div><div class="text-xs text-muted-foreground">{% if v.source == 'founder' %}Founder{% elif v.source == 'invite' %}From the invite{% else %}Added{% if v.added_by %} by {{ v.added_by.split('@')[0] }}{% endif %}{% endif %}</div></div>{% endif %}
+        {% if v.removable and r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access/remove"><input type="hidden" name="{{ 'group' if v.source == 'group' else 'email' }}" value="{{ v.email }}"><input type="hidden" name="back" value="{{ here }}#access"><button class="btn btn-ghost btn-sm" type="submit" aria-label="Remove {{ v.name or v.email }}">Remove</button></form>
         {% elif not v.removable %}<span class="text-xs text-muted-foreground" title="Comes from the invite or the founders list">{{ icon('lock', 'h-3.5 w-3.5') }}</span>{% endif %}
       </li>{% endfor %}
     </ul>

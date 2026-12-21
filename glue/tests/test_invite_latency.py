@@ -10,6 +10,7 @@ from recorder_glue import app as app_mod
 from recorder_glue.attendee import AttendeeClient
 from recorder_glue.calendar_watch import OVERLAP, CalendarWatch
 from recorder_glue.config import Settings
+from tests.test_app import as_user
 
 T0 = datetime(2026, 12, 20, 10, 0, tzinfo=timezone.utc)
 
@@ -253,7 +254,7 @@ def test_record_now_creates_its_bot_under_the_bot_lock(tmp_path):
     app_mod.app.state.settings = Settings.from_env()
     app_mod.app.state.worker = StubWorker()
     attendee.lock = app_mod.app.state.worker.bot_lock
-    r = TestClient(app_mod.app).post("/record-now", data={"meeting_url": "https://meet.google.com/abc-defg-hij"}, headers={"Cf-Access-Authenticated-User-Email": "alex.member@hiredue.com"}, follow_redirects=False)
+    r = TestClient(app_mod.app).post("/record-now", data={"meeting_url": "https://meet.google.com/abc-defg-hij"}, headers=as_user("alex.member@hiredue.com"), follow_redirects=False)
     assert "err=" not in r.headers.get("location", ""), r.headers.get("location")
     assert attendee.lock_held_on_create == [True]
 
