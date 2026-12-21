@@ -51,10 +51,22 @@
   if (embedded) {
     var origins = (document.documentElement.getAttribute("data-embed-origins") || "").split(" ").filter(Boolean);
     var tellParent = function () {
-      var msg = { type: "meeting-recorder:page", path: location.pathname + location.search, title: document.title };
+      // ok and err are one-time messages after a form post; left out so reloading the admin page does not show them again.
+      var q = new URLSearchParams(location.search);
+      q.delete("ok");
+      q.delete("err");
+      var search = q.toString();
+      var msg = { type: "meeting-recorder:page", path: location.pathname + (search ? "?" + search : ""), title: document.title };
       origins.forEach(function (o) { try { window.parent.postMessage(msg, o); } catch (err) { /* not that parent */ } });
     };
     tellParent();
+    // Tabs, search and grid/list change the address with replaceState; the parent's address follows those too.
+    var replace = history.replaceState;
+    history.replaceState = function () {
+      var out = replace.apply(history, arguments);
+      tellParent();
+      return out;
+    };
     window.addEventListener("pageshow", function (e) { if (e.persisted) tellParent(); });
   }
 
