@@ -123,6 +123,20 @@ def _decode(data: str) -> str:
     return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", errors="replace")
 
 
+# Since December 2026 the "Add people" email has no Reply-To; Google writes the inviter's account address into both the subject ("Happening now: a@b.com is inviting you to a video call") and the sender name ("a@b.com (via Google Meet)"). An account address is not something a user can set freely, unlike a display name, and both fields must name the same address.
+SUBJECT_INVITER_RE = re.compile(r"^(?:Happening now:\s*)?([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}) is inviting you\b")
+SENDER_INVITER_RE = re.compile(r"^([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}) \(via Google Meet\)$")
+
+
+def inviter_from_google_fields(subject: str, from_header: str) -> str:
+    """The inviter's address when the subject and the From display name both carry the same one, else ''."""
+    s = SUBJECT_INVITER_RE.match(subject.strip())
+    f = SENDER_INVITER_RE.match(parseaddr(from_header)[0].strip())
+    if s and f and s.group(1).lower() == f.group(1).lower():
+        return s.group(1).lower()
+    return ""
+
+
 def parse_invite(msg: dict[str, Any]) -> Invite:
     """The Meet link and the inviter of a Gmail API message (format=full). Raises NotAnInvite with the reason for anything else."""
     headers = _headers(msg)
@@ -144,9 +158,9 @@ def parse_invite(msg: dict[str, Any]) -> Invite:
     code = next((meet_code(t) for t in texts if meet_code(t)), "")
     if not code:
         raise NotAnInvite("no meet.google.com link")
-    inviter = parseaddr((headers.get("reply-to") or [""])[0])[1].lower()
+    inviter = parseaddr((headers.get("reply-to") or [""])[0])[1].lower() or inviter_from_google_fields(subject, (headers.get("from") or [""])[0])
     if "@" not in inviter:
-        raise NotAnInvite("no Reply-To, so the inviter is unknown")
+        raise NotAnInvite("no Reply-To, and the subject and sender name do not name the same inviter, so the inviter is unknown")
     received = datetime.fromtimestamp(int(msg.get("internalDate") or 0) / 1000, timezone.utc)
     return Invite(msg.get("id") or "", f"https://meet.google.com/{code}", inviter, received)
 
