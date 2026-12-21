@@ -315,7 +315,7 @@ class RecordingPipeline:
         if "meta" not in st:
             bot = self.attendee.get_bot(bot_id)
             meta = bot.get("metadata") or {}
-            if meta.get("canary"):
+            if str(meta.get("canary", "")).lower() in ("true", "1"):
                 raise _CanaryBot(bot_id)
             title = meta.get("title") or "Meeting"
             date, month = _ist_date(meta.get("start_time"))
