@@ -60,8 +60,15 @@ def default_viewers(state: dict[str, Any], admins: tuple[str, ...], email_domain
     return out
 
 
+def everyone_grant(email_domain: str) -> str:
+    """The grant row that opens a recording to every @email_domain account: stored in recording_access like a person, so every list, count and page that already reads grants honours it."""
+    return "*@" + email_domain
+
+
 def can_view_recording(user: str, state: dict[str, Any], explicit: set[str], admins: tuple[str, ...], email_domain: str) -> bool:
-    return user in explicit or user in default_viewers(state, admins, email_domain)
+    if user in explicit or (everyone_grant(email_domain) in explicit and user.endswith("@" + email_domain)):
+        return True
+    return user in default_viewers(state, admins, email_domain)
 
 
 def can_manage_recording(user: str, state: dict[str, Any], admins: tuple[str, ...], email_domain: str) -> bool:
@@ -107,15 +114,29 @@ class RecordingAccess:
         return can_manage_recording(user, job["state"], self.admins, self.email_domain)
 
     def panel(self, bot_id: str) -> list[dict[str, Any]]:
-        """Everyone who can open the recording, each with source 'founder', 'invite' or 'added'. Only 'added' rows can be removed."""
+        """Everyone who can open the recording, each with source 'founder', 'invite' or 'added'. Only 'added' rows can be removed. The everyone grant is not a person, so it is left out here and shown by everyone()."""
         st = self._state(bot_id) or {}
         rows = [{"email": e, "source": "founder" if e in self.admins else "invite", "removable": False, "added_by": "", "added_at": ""} for e in default_viewers(st, self.admins, self.email_domain)]
-        seen = {r["email"] for r in rows}
+        seen = {r["email"] for r in rows} | {everyone_grant(self.email_domain)}
         rows += [{"email": v["email"], "source": "added", "removable": True, "added_by": v["added_by"] or "", "added_at": v["added_at"]} for v in self.jobs.viewers(bot_id) if v["email"] not in seen]
         return rows
 
+    def everyone(self, bot_id: str) -> dict[str, str] | None:
+        """The everyone grant ({email, added_by, added_at}) when the recording is open to all of email_domain, else None."""
+        grant = everyone_grant(self.email_domain)
+        return next((v for v in self.jobs.viewers(bot_id) if v["email"] == grant), None)
+
+    def set_everyone(self, bot_id: str, on: bool, by: str) -> None:
+        """Opens the recording to every @email_domain account, or closes it again; people added by name keep their access either way."""
+        if on:
+            self.jobs.add_viewer(bot_id, everyone_grant(self.email_domain), by)
+        else:
+            self.jobs.remove_viewer(bot_id, everyone_grant(self.email_domain))
+
     def add(self, bot_id: str, email: str, by: str) -> None:
         email = (email or "").strip().lower()
+        if email == everyone_grant(self.email_domain):
+            raise ValueError(f"Use the 'Everyone at {self.email_domain}' switch to open a recording to everyone")
         if not EMAIL_RE.match(email):
             raise ValueError(f"'{email}' is not an email address")
         if not email.endswith("@" + self.email_domain):

@@ -74,7 +74,7 @@
         </div>{% endif %}
         {% if not r.deleted %}<div class="watch-tools{{ ' watch-tools-end' if r.attended else '' }}">
           {% if r.notes_md and not r.skipped %}<form method="post" action="{{ base }}/recordings/{{ r.bot_id }}/email" class="inline-flex"><input type="hidden" name="back" value="{{ here }}"><button class="btn btn-ghost btn-xs" type="submit" title="Sends the notes as an email to everyone on the invite and to you">{{ icon('mail', 'h-3.5 w-3.5') }}Email notes</button></form>{% endif %}
-          <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ r.access.viewers|length }}</span></a>
+          <a class="btn btn-ghost btn-xs" href="#access" data-dialog title="Who can watch this recording">{{ icon('users' if r.access.everyone else 'lock', 'h-3.5 w-3.5') }}Access<span class="act-count">{{ 'All' if r.access.everyone else r.access.viewers|length }}</span></a>
         </div>{% endif %}
       </div>{% endif %}
       <div class="watch-line" data-folder-line>
@@ -162,6 +162,7 @@
 <dialog id="access" class="dialog sheet" aria-labelledby="access-title">
   <div class="flex h-full flex-col">
     <div class="flex items-start justify-between gap-4 border-b p-6"><div><h2 id="access-title" class="text-lg font-semibold">Who can watch</h2><p class="mt-1 text-sm text-muted-foreground">Founders and HireDue people on the invite always can. Add anyone else at HireDue who needs it.</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    {% set everyone = r.access.everyone %}<div class="flex items-center justify-between gap-4 border-b p-6"><div class="min-w-0"><div class="text-sm font-medium" id="access-everyone-label">Everyone at HireDue</div><div class="text-xs text-muted-foreground">{% if everyone %}Anyone with an @hiredue.com account can find and watch it{% if everyone.added_by %}. Turned on by {{ everyone.added_by.split('@')[0] }}{% endif %}.{% else %}Off: only the people below can watch it.{% endif %}</div></div>{% if r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access/everyone" class="inline-flex"><input type="hidden" name="on" value="{{ '0' if everyone else '1' }}"><input type="hidden" name="back" value="{{ here }}#access"><button type="submit" role="switch" aria-checked="{{ 'true' if everyone else 'false' }}" aria-labelledby="access-everyone-label" class="switch" data-state="{{ 'checked' if everyone else 'unchecked' }}" title="{{ 'Switch off' if everyone else 'Switch on' }}"><span class="switch-thumb"></span></button></form>{% else %}<span class="text-xs text-muted-foreground">{{ 'On' if everyone else 'Off' }}</span>{% endif %}</div>
     {% if r.access.can_manage %}<form method="post" action="{{ base }}/data/recordings/{{ r.bot_id }}/access" class="space-y-2 border-b p-6" data-access-add>
       <input type="hidden" name="back" value="{{ here }}#access">
       <label class="label" for="access-email">Add by email</label>
