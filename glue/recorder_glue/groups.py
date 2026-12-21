@@ -17,6 +17,8 @@ GROUPS_URL = "https://admin.googleapis.com/admin/directory/v1/groups"
 CACHE_S = 600
 # After a failed load, wait this long before asking Google again, so a broken key does not slow every page.
 RETRY_AFTER_FAILURE_S = 60
+# The first load after a restart may hold one request this long; after that the picker says groups could not be loaded and the load carries on in the background.
+FIRST_LOAD_WAIT_S = 3.0
 
 
 def _service_account_token(key_file: str) -> str:
@@ -32,7 +34,7 @@ def _service_account_token(key_file: str) -> str:
 def fetch_groups(key_file: str) -> list[dict[str, str]]:
     """Every group in the Workspace account as {email, name}, sorted by name. The service account (admin-groups-reader@hiredue-admin-auth) holds the Groups Reader admin role itself, so there is no impersonation."""
     if not key_file or not os.path.exists(key_file):
-        raise RuntimeError(f"no Google service account key at {key_file or '(GOOGLE_GROUPS_SA_KEY_FILE not set)'}")
+        raise RuntimeError(f"no Google credential file at {key_file or '(GOOGLE_GROUPS_SA_KEY_FILE not set)'}")
     headers = {"Authorization": f"Bearer {_service_account_token(key_file)}"}
     out: list[dict[str, str]] = []
     page = ""
@@ -48,34 +50,53 @@ def fetch_groups(key_file: str) -> list[dict[str, str]]:
 
 
 class GroupDirectory:
-    """fetch_groups behind a cache. list() returns None when the groups could not be loaded and nothing earlier is cached, which callers must show as 'could not load', never as 'no groups'."""
+    """fetch_groups behind a cache that never holds up a request: a stale list is served while a background thread refreshes it, and only the very first load waits, for at most FIRST_LOAD_WAIT_S. list() returns None when nothing has been loaded yet, which callers must show as 'could not load', never as 'no groups'."""
 
-    def __init__(self, fetch: Callable[[], list[dict[str, str]]], clock: Callable[[], float] = time.monotonic):
+    def __init__(self, fetch: Callable[[], list[dict[str, str]]], clock: Callable[[], float] = time.monotonic, spawn: Callable[[Callable[[], None]], None] | None = None, first_wait_s: float = FIRST_LOAD_WAIT_S):
         self._fetch = fetch
         self._clock = clock
+        self._spawn = spawn or (lambda fn: threading.Thread(target=fn, name="glue-groups", daemon=True).start())
+        self._first_wait_s = first_wait_s
         self._groups: list[dict[str, str]] | None = None
         self._loaded_at = 0.0
         self._failed_at: float | None = None
+        self._refreshing = False
+        self._loaded = threading.Event()  # set after each refresh ends, success or not, so the first load can stop waiting
         self._lock = threading.Lock()
 
     @classmethod
     def from_key_file(cls, key_file: str) -> "GroupDirectory":
         return cls(lambda: fetch_groups(key_file))
 
+    def _refresh(self) -> None:
+        try:
+            groups = self._fetch()
+            with self._lock:
+                self._groups, self._loaded_at, self._failed_at = groups, self._clock(), None
+        except Exception as e:  # noqa: BLE001
+            log.warning("Google groups could not be loaded for the Access dialog: %s", e)
+            with self._lock:
+                self._failed_at = self._clock()
+        finally:
+            with self._lock:
+                self._refreshing = False
+            self._loaded.set()
+
     def list(self) -> list[dict[str, str]] | None:
         with self._lock:
             now = self._clock()
             fresh = self._groups is not None and now - self._loaded_at < CACHE_S
             backing_off = self._failed_at is not None and now - self._failed_at < RETRY_AFTER_FAILURE_S
-            if fresh or backing_off:
-                return self._groups
-            try:
-                self._groups = self._fetch()
-                self._loaded_at = now
-                self._failed_at = None
-            except Exception as e:  # noqa: BLE001
-                log.warning("Google groups could not be loaded for the Access dialog: %s", e)
-                self._failed_at = now
+            start = not (fresh or backing_off or self._refreshing)
+            if start:
+                self._refreshing = True
+                self._loaded.clear()
+            first = self._groups is None and (start or self._refreshing)
+        if start:
+            self._spawn(self._refresh)
+        if first:
+            self._loaded.wait(self._first_wait_s)
+        with self._lock:
             return self._groups
 
     def names(self) -> dict[str, str]:

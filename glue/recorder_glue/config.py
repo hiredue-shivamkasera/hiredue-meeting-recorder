@@ -54,7 +54,7 @@ class Settings:
     admin_cognito_pool_id: str = "ap-south-1_LRq66WSxj"  # the admin panel's user pool, which signs people in with Google
     admin_cognito_client_id: str = ""  # the admin web app's client id, the audience of its ID tokens; empty refuses every sign-in
     session_secret: str = ""  # signs the session cookie; empty refuses every sign-in
-    google_groups_sa_key_file: str = ""  # service account with the Workspace Groups Reader role, for the Access dialog's group picker
+    google_groups_sa_key_file: str = ""  # Google credential file (in production a Workload Identity Federation config for the VM's Azure managed identity, not a key) for the service account with the Workspace Groups Reader role, behind the Access dialog's group picker
 
     @classmethod
     def from_env(cls) -> "Settings":
