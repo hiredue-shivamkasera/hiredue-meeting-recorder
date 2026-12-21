@@ -6,6 +6,10 @@
   var origins = (root.getAttribute("data-embed-origins") || "").split(" ").filter(Boolean);
   var next = root.getAttribute("data-next") || "/meetings";
   var message = document.getElementById("auth-message");
+  // Usually this page is gone within a few milliseconds; the text only appears if signing in actually takes a while, so it does not flash on every page.
+  var box = document.getElementById("auth-box");
+  function reveal() { if (box) box.classList.remove("invisible"); }
+  setTimeout(reveal, 600);
   // A session with more than this left is reused without a token exchange; closer to its end (the admin token's expiry plus ten minutes) the token is exchanged again, so lost access and Google group changes arrive within the hour.
   var MIN_LEFT_S = 10 * 60;
 
@@ -27,6 +31,7 @@
   }
 
   function fail(reason, replyOrigin) {
+    reveal();
     document.getElementById("auth-title").textContent = "Could not sign you in";
     message.textContent = reason;
     try { window.parent.postMessage({ type: "meeting-recorder:auth-failed", reason: reason }, replyOrigin); } catch (e) { /* parent gone */ }
