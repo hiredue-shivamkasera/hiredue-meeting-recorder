@@ -166,7 +166,7 @@ def test_youtube_action_uploads_once_and_confirms(tmp_path):
     assert request_action(jobs, "bot_1", "youtube", "b@hiredue.com")[1] is False  # a second click while queued must not upload twice
     st = p.run_action("bot_1", "youtube")
     assert g.uploads[0][:3] == ("bot_1.mp4", "2026-10-20 Standup", "unlisted") and g.playlist == [("PL1", "vid123")]
-    assert "https://meetings.hiredue.com/r/bot_1" in g.uploads[0][3]  # no Doc yet, so the description points at the watch page
+    assert "https://admin.hiredue.com/meeting-recorder/r/bot_1" in g.uploads[0][3]  # no Doc yet, so the description points at the watch page, inside the admin panel where people sign in
     assert st["video_id"] == "vid123" and st["video_confirmed"] == "succeeded" and st["actions"]["youtube"]["status"] == "done"
     p.run_action("bot_1", "youtube")
     assert len(g.uploads) == 1 and len(g.playlist) == 1
