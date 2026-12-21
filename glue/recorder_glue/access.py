@@ -42,14 +42,17 @@ def can_view_recording(user: str, state: dict[str, Any], explicit: set[str], adm
         return True
     if any(group_grant(g) in explicit for g in groups):
         return True
-    if groups and groups & {(p.get("email") or "").lower() for p in (state.get("event") or {}).get("people", [])}:
-        return True  # the invite went to a group address the person belongs to: they watch like any invitee, but sharing stays with the people named on it
-    return user in default_viewers(state, admins, email_domain)
+    return can_manage_recording(user, state, admins, email_domain, groups)
 
 
-def can_manage_recording(user: str, state: dict[str, Any], admins: tuple[str, ...], email_domain: str) -> bool:
-    """Founders and invitees may add or remove extra viewers and run the sharing actions; people added on the panel may only watch."""
-    return user in default_viewers(state, admins, email_domain)
+def invited_through_group(state: dict[str, Any], groups: frozenset[str]) -> bool:
+    """The invite went to a Google group address (engineering@ and the like) the person belongs to."""
+    return bool(groups) and bool(groups & {(p.get("email") or "").lower() for p in (state.get("event") or {}).get("people", [])})
+
+
+def can_manage_recording(user: str, state: dict[str, Any], admins: tuple[str, ...], email_domain: str, groups: frozenset[str] = frozenset()) -> bool:
+    """Founders (every recording), invitees and members of a group on the invite may add or remove extra viewers and run the sharing actions; people and groups added on the panel may only watch."""
+    return user in default_viewers(state, admins, email_domain) or invited_through_group(state, groups)
 
 
 def can_delete(user: str, admins: tuple[str, ...]) -> bool:
@@ -83,11 +86,11 @@ class RecordingAccess:
             return False
         return can_view_recording(user, job["state"], {v["email"] for v in self.jobs.viewers(bot_id)}, self.admins, self.email_domain, groups)
 
-    def can_manage(self, user: str, bot_id: str) -> bool:
+    def can_manage(self, user: str, bot_id: str, groups: frozenset[str] = frozenset()) -> bool:
         job = self.jobs.get(bot_id)
         if job is None or job.get("purged_at") or (job.get("deleted_at") and user not in self.admins):
             return False
-        return can_manage_recording(user, job["state"], self.admins, self.email_domain)
+        return can_manage_recording(user, job["state"], self.admins, self.email_domain, groups)
 
     def panel(self, bot_id: str, group_names: dict[str, str] | None = None) -> list[dict[str, Any]]:
         """Everyone who can open the recording, each with source 'founder', 'invite', 'added' or 'group'. Only 'added' and 'group' rows can be removed. A group row's email is the group's address and its name comes from group_names (the Directory list), falling back to the address. The everyone grant is not a person, so it is left out here and shown by everyone()."""

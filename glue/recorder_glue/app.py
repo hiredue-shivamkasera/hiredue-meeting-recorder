@@ -998,7 +998,7 @@ async def email_notes(bot_id: str, request: Request):
             return _back(request, err=str(e.detail), path=back)
         raise
     st = worker.jobs.state(bot_id)
-    manager = _access(request).can_manage(user, bot_id)
+    manager = _access(request).can_manage(user, bot_id, _groups(request))
     if not st.get("notes_md"):
         return _back(request, err="That recording has no notes yet.", path=back)
     people = (st.get("event") or {}).get("people", [])
@@ -1209,7 +1209,7 @@ def _viewable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
 def _manageable(request: Request, user: str, bot_id: str) -> dict[str, Any]:
     """Every route that changes a recording or copies it somewhere goes through here: 404 for someone who cannot open it, 403 for a viewer who may not manage it, 409 when it is deleted (a founder must restore it first)."""
     job = _viewable(request, user, bot_id)
-    if not _access(request).can_manage(user, bot_id):
+    if not _access(request).can_manage(user, bot_id, _groups(request)):
         raise HTTPException(status_code=403, detail="only founders and people on the invite can do this")
     _not_deleted(job)
     return job
@@ -1451,7 +1451,7 @@ def recording_data(bot_id: str, request: Request) -> dict[str, Any]:
     acc = _access(request)
     series_id = job["state"].get("series_id")
     series = [r for r in _visible(request, user) if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id]
-    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
+    return dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id, _groups(request)), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=_folders(request).folders_of(bot_id), series=series)
 
 
 async def _form_or_json(request: Request, default_back: str, ok: str, work) -> Any:
@@ -1894,7 +1894,7 @@ def watch(bot_id: str, request: Request):
     options = _folder_options(request, rows)
     in_folders = fs.folders_of(bot_id)
     mine = {f["id"] for f in in_folders}
-    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
+    detail = dashboard.recording_detail(job, can_manage=acc.can_manage(user, bot_id, _groups(request)), viewers=_panel(request, bot_id), everyone=acc.everyone(bot_id), folders=in_folders, series=[r for r in rows if series_id and r["series_id"] == series_id and r["bot_id"] != bot_id])
     look = {"has_video": detail["has_video_file"], "youtube_removed": detail["youtube_removed"]}
     started = dashboard._ist(detail["meta"]["start_time"])
     shift = job["state"].get("video_shift_s")

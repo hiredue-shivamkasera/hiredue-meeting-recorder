@@ -338,7 +338,7 @@ def test_the_first_group_load_gives_up_after_a_short_wait():
     release.set()
 
 
-def test_someone_in_a_group_the_invite_went_to_can_watch_like_an_invitee(client):
+def test_someone_in_a_group_the_invite_went_to_has_every_invitee_right(client):
     c, worker = client
     worker.jobs.seed("bot_g", meta={"title": "Eng sync", "date": "2026-12-02"}, event={"people": [{"email": "a@hiredue.com"}, {"email": "Engineering@hiredue.com"}]})
     worker.jobs.mark("bot_g", "done")
@@ -346,4 +346,22 @@ def test_someone_in_a_group_the_invite_went_to_can_watch_like_an_invitee(client)
     assert c.get("/data/recordings/bot_g", headers=engineer).status_code == 200
     assert "bot_g" in [i["bot_id"] for i in c.get("/data/library", headers=engineer).json()["items"]]
     assert c.get("/data/recordings/bot_g", headers=as_user("s@hiredue.com", groups=["sales@hiredue.com"])).status_code == 404
-    assert c.post("/data/recordings/bot_g/access", json={"email": "x@hiredue.com"}, headers=engineer).status_code == 403  # sharing stays with the people named on the invite
+    # Same rights as someone named on the invite: share, open to everyone, download.
+    assert c.post("/data/recordings/bot_g/access", json={"email": "x@hiredue.com"}, headers=engineer).status_code == 200
+    assert c.post("/data/recordings/bot_g/access/everyone", json={"on": True}, headers=engineer).status_code == 200
+    assert c.get("/data/recordings/bot_g", headers=engineer).json()["access"]["can_manage"] is True
+    added = as_user("x@hiredue.com")
+    assert c.get("/data/recordings/bot_g", headers=added).json()["access"]["can_manage"] is False  # added by name: watches only
+
+
+def test_founders_can_change_access_on_every_recording(client):
+    # Founders are not on most invites; they must still be able to share or close any recording.
+    c, worker = client
+    worker.jobs.seed("bot_f", meta={"title": "Hiring sync", "date": "2026-12-03"}, event={"people": [{"email": "someone@hiredue.com"}]})
+    worker.jobs.mark("bot_f", "done")
+    founder = as_user("shivam.kasera@hiredue.com")
+    assert c.post("/data/recordings/bot_f/access", json={"email": "x@hiredue.com"}, headers=founder).status_code == 200
+    assert c.post("/data/recordings/bot_f/access", json={"group": "hiredue.team@hiredue.com"}, headers=founder).status_code == 200
+    assert c.post("/data/recordings/bot_f/access/everyone", json={"on": True}, headers=founder).status_code == 200
+    assert c.request("DELETE", "/data/recordings/bot_f/access", json={"email": "x@hiredue.com"}, headers=founder).status_code == 200
+    assert c.get("/data/recordings/bot_f", headers=founder).json()["access"]["can_manage"] is True
