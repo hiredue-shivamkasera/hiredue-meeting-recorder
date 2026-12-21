@@ -20,16 +20,17 @@ RETRY_AFTER_FAILURE_S = 60
 
 
 def _service_account_token(key_file: str) -> str:
+    import google.auth
     from google.auth.transport.requests import Request
-    from google.oauth2 import service_account
 
-    creds = service_account.Credentials.from_service_account_file(key_file, scopes=[SCOPE])
+    # The organisation blocks service-account keys, so in production this file is a Workload Identity Federation config (the VM's Azure managed identity acting as the service account); a key file still works locally.
+    creds, _ = google.auth.load_credentials_from_file(key_file, scopes=[SCOPE])
     creds.refresh(Request())
     return creds.token
 
 
 def fetch_groups(key_file: str) -> list[dict[str, str]]:
-    """Every group in the Workspace account as {email, name}, sorted by name. The service account holds the Groups Reader admin role itself, so there is no impersonation."""
+    """Every group in the Workspace account as {email, name}, sorted by name. The service account (admin-groups-reader@hiredue-admin-auth) holds the Groups Reader admin role itself, so there is no impersonation."""
     if not key_file or not os.path.exists(key_file):
         raise RuntimeError(f"no Google service account key at {key_file or '(GOOGLE_GROUPS_SA_KEY_FILE not set)'}")
     headers = {"Authorization": f"Bearer {_service_account_token(key_file)}"}
