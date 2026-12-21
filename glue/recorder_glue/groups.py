@@ -39,7 +39,8 @@ def fetch_groups(key_file: str) -> list[dict[str, str]]:
     out: list[dict[str, str]] = []
     page = ""
     while True:
-        params = {"customer": "my_customer", "maxResults": "200", **({"pageToken": page} if page else {})}
+        # A service account belongs to no Workspace, so "my_customer" answers "Domain not found"; name the domain instead.
+        params = {"domain": "hiredue.com", "maxResults": "200", **({"pageToken": page} if page else {})}
         r = httpx.get(GROUPS_URL, params=params, headers=headers, timeout=15)
         r.raise_for_status()
         body = r.json()
