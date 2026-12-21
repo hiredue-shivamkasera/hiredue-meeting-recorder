@@ -340,3 +340,35 @@ def test_dry_run_cli_insists_on_the_flag():
 
     with pytest.raises(SystemExit):
         main(["--days", "3"])
+
+
+DEC_2026_SUBJECT = "Happening now: sam.member@hiredue.com is inviting you to a video call"
+DEC_2026_FROM = '"sam.member@hiredue.com (via Google Meet)" <meetings-noreply@google.com>'
+
+
+def test_inviter_from_subject_and_sender_name_when_there_is_no_reply_to():
+    invite = parse_invite(gmail_msg(sender=DEC_2026_FROM, reply_to=None, subject=DEC_2026_SUBJECT))
+    assert invite.inviter == "sam.member@hiredue.com"
+    assert invite.meeting_url == "https://meet.google.com/abc-defg-hij"
+
+
+def test_no_reply_to_and_subject_and_sender_disagree_is_refused():
+    with pytest.raises(NotAnInvite, match="inviter is unknown"):
+        parse_invite(gmail_msg(sender='"ceo@hiredue.com (via Google Meet)" <meetings-noreply@google.com>', reply_to=None, subject=DEC_2026_SUBJECT))
+
+
+def test_no_reply_to_and_a_display_name_instead_of_an_address_is_refused():
+    with pytest.raises(NotAnInvite, match="inviter is unknown"):
+        parse_invite(gmail_msg(sender="Alex Member (via Google Meet) <meetings-noreply@google.com>", reply_to=None, subject="Happening now: Alex Member is inviting you to a video call"))
+
+
+def test_reply_to_still_wins_when_present():
+    invite = parse_invite(gmail_msg(sender=DEC_2026_FROM, subject=DEC_2026_SUBJECT, reply_to="alex.member@hiredue.com"))
+    assert invite.inviter == "alex.member@hiredue.com"
+
+
+def test_outside_inviter_from_subject_is_still_skipped(tmp_path):
+    attendee = FakeAttendee()
+    w, _ = watcher(tmp_path, FakeGoogle(gmail_msg(sender='"x@example.org (via Google Meet)" <meetings-noreply@google.com>', reply_to=None, subject="Happening now: x@example.org is inviting you to a video call")), attendee)
+    w.poll(NOW)
+    assert attendee.created == []
