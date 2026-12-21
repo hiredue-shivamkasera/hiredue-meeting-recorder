@@ -66,6 +66,9 @@
       q.delete("err");
       var search = q.toString();
       var msg = { type: "meeting-recorder:page", path: location.pathname + (search ? "?" + search : ""), title: document.title };
+      // The panel's sidebar shows the Health dot from this; pages without a health summary leave it as it was.
+      var health = document.documentElement.getAttribute("data-health");
+      if (health) { msg.health = health; msg.healthVerdict = document.documentElement.getAttribute("data-health-verdict") || ""; }
       origins.forEach(function (o) { try { window.parent.postMessage(msg, o); } catch (err) { /* not that parent */ } });
     };
     tellParent();
@@ -77,6 +80,15 @@
       return out;
     };
     window.addEventListener("pageshow", function (e) { if (e.persisted) tellParent(); });
+    // A sidebar click in the panel moves this frame straight to the page, without a new frame and its sign-in step; only a same-site path from an allowed parent is followed.
+    window.addEventListener("message", function (e) {
+      if (e.source !== window.parent || origins.indexOf(e.origin) === -1) return;
+      var data = e.data || {};
+      if (data.type !== "meeting-recorder:navigate" || typeof data.path !== "string") return;
+      var path = data.path;
+      if (path.charAt(0) !== "/" || path.charAt(1) === "/" || /[\\\s\u0000-\u001f\u007f]/.test(path) || path.indexOf("/auth") === 0) return;
+      location.assign(path);
+    });
   }
 
   document.addEventListener("change", function (e) {
