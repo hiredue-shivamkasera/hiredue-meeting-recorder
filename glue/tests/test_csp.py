@@ -89,7 +89,7 @@ def test_every_page_runs_under_the_csp(tmp_path, monkeypatch):
     for path in pages:
         r = client.get(path, headers={**me, "Accept": "text/html"})
         assert r.status_code == 200, path
-        assert r.headers["content-security-policy"] == app_mod.CSP
+        assert r.headers["content-security-policy"] == app_mod.csp_for(app_mod.app.state.settings)  # v7: CSP plus the storage account in connect-src
         assert violations(r.text) == [], path
     status = client.get("/status", headers={**me, "Accept": "text/html"})
     assert violations(status.text) == []

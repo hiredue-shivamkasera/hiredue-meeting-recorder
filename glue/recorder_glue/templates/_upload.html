@@ -1,0 +1,35 @@
+{% from "_icons.html" import icon %}
+{# Upload video (v7): HireDue people and founders add a recording made elsewhere. The file goes from the browser straight to Blob storage in 8 MB blocks (app.js), never through the site, so it can be several GB. Import with context so the macros read staff. #}
+{% macro upload_button(base, cls='btn btn-outline', label_cls='') -%}
+{%- if staff %}<a class="{{ cls }}" href="#upload-video" data-dialog title="Upload a video or audio recording made outside the recorder" aria-label="Upload video">{{ icon('cloud-upload', 'h-4 w-4') }}<span class="{{ label_cls }}">Upload video</span></a>{% endif -%}
+{%- endmacro %}
+
+{% macro upload_dialog(base, folders, accept) -%}
+{%- if staff %}<dialog id="upload-video" class="dialog" aria-labelledby="up-title" aria-describedby="up-desc">
+  <form method="post" action="{{ base }}/data/uploads" class="space-y-4" data-upload data-base="{{ base }}" novalidate>
+    <div class="flex items-start justify-between gap-4"><div><h2 id="up-title" class="text-lg font-semibold">Upload video</h2><p id="up-desc" class="mt-1 text-sm text-muted-foreground">A call recorded somewhere else, such as Zoom, Teams or a phone. It gets a transcript and notes like a recorded meeting.</p></div><a class="dialog-close" href="#" aria-label="Close" data-up-x>{{ icon('x') }}</a></div>
+    <noscript><p class="rounded-md bg-warn px-3 py-2 text-sm text-warn-foreground">Uploading needs JavaScript: the file goes straight to storage from this page.</p></noscript>
+    <div class="space-y-4" data-up-fields>
+      <div class="space-y-2">
+        <label class="label" for="up-file">File</label>
+        <input class="input h-auto py-1.5 file:mr-3 file:rounded-md file:border-0 file:bg-muted file:px-3 file:py-1 file:text-sm file:font-medium file:text-foreground" id="up-file" name="file" type="file" accept="{{ accept }}" required aria-describedby="up-file-help" data-up-file>
+        <p id="up-file-help" class="text-xs text-muted-foreground" data-up-file-help>Video: MP4, MOV, WebM or MKV. Audio (transcript only): M4A, MP3 or WAV. Up to 8 GB.</p>
+      </div>
+      <div class="space-y-2"><label class="label" for="up-title-field">Title</label><input class="input" id="up-title-field" name="title" type="text" maxlength="200" autocomplete="off" placeholder="The file's name" data-up-title></div>
+      <div class="space-y-2"><label class="label" for="up-start">When it was recorded</label><input class="input" id="up-start" name="start" type="datetime-local" data-up-start><p class="text-xs text-muted-foreground">India time. Filled from the file's date; change it to when the call happened.</p></div>
+      <div class="space-y-2"><label class="label" for="up-people">People <span class="font-normal text-muted-foreground">(optional)</span></label><input class="input" id="up-people" name="people" type="text" autocomplete="off" spellcheck="false" placeholder="asha@hiredue.com, rahul@acme.in" data-up-people><p class="text-xs text-muted-foreground">HireDue people listed here can open it, as if they were on the invite. You always can.</p></div>
+      {% if folders %}<fieldset class="space-y-2"><legend class="label">Folders <span class="font-normal text-muted-foreground">(optional)</span></legend>
+        <div class="up-folders">{% for o in folders %}<label class="up-folder" style="--depth: {{ o.depth }}"><input type="checkbox" name="folder_ids" value="{{ o.id }}" class="h-4 w-4 shrink-0 accent-primary">{{ icon('folder', 'h-4 w-4 shrink-0 text-muted-foreground') }}<span class="truncate">{{ o.name }}</span>{% if o.color %}<span class="cdot fc-{{ o.color }}" aria-hidden="true"></span>{% endif %}</label>{% endfor %}</div>
+      </fieldset>{% endif %}
+    </div>
+    <div class="hidden space-y-2" data-up-progress>
+      <div class="flex items-baseline justify-between gap-3 text-sm"><span class="min-w-0 truncate font-medium" data-up-name></span><span class="shrink-0 text-muted-foreground" data-up-pct>0%</span></div>
+      <div class="progress" role="progressbar" aria-label="Upload progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-up-bar><div class="progress-fill" data-up-fill></div></div>
+      <p class="text-xs text-muted-foreground" aria-live="polite" data-up-status>Starting…</p>
+    </div>
+    <p class="hidden text-sm text-danger-foreground" role="alert" data-up-error></p>
+    <div class="hidden items-start gap-2 rounded-md bg-success px-3 py-2 text-sm text-success-foreground" role="status" data-up-ok>{{ icon('check', 'mt-0.5 h-4 w-4 shrink-0') }}<span><span data-up-ok-text></span> <a class="font-medium underline underline-offset-4" href="#" data-up-open>Open it</a></span></div>
+    <div class="flex justify-end gap-2 pt-1"><button class="btn btn-outline" type="button" data-up-cancel>Close</button><button class="btn btn-primary" type="submit" data-up-submit>{{ icon('cloud-upload', 'h-4 w-4') }}Upload</button></div>
+  </form>
+</dialog>{% endif -%}
+{%- endmacro %}

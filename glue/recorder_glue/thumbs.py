@@ -16,6 +16,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Callable
 
+from .attendee import is_upload_id
 from .pipeline import recording_blob
 from .transcript import IST_MS
 
@@ -24,6 +25,7 @@ log = logging.getLogger(__name__)
 MAX_ATTEMPTS = 3
 EDGE_S = 5.0  # keep the frame off the very first and last seconds, which are often black or the bot's own join screen
 FALLBACK_FRACTION = 0.25
+UPLOAD_FRACTION = 0.10  # an upload has no join/leave events to find the busiest moment from; a tenth of the way in is past most intros and title cards
 THUMB_WIDTH = 640
 STRIP_MAX_FRAMES = 120
 STRIP_COLS = 10
@@ -45,6 +47,11 @@ def _clamp(t: float, duration_s: float) -> float:
 
 def _fallback(duration_s: float | None) -> float:
     return _clamp(duration_s * FALLBACK_FRACTION, duration_s) if duration_s else EDGE_S
+
+
+def upload_moment(duration_s: float | None) -> float:
+    """Seconds into an uploaded video for its thumbnail: UPLOAD_FRACTION of the way in, kept EDGE_S off both ends."""
+    return _clamp(duration_s * UPLOAD_FRACTION, duration_s) if duration_s else EDGE_S
 
 
 def head_count_segments(events: list[dict[str, Any]], bot_name: str, window: tuple[int, int] | None = None) -> list[tuple[int, int, int]]:
@@ -140,6 +147,12 @@ def strip_command(url: str, plan: dict[str, int], out: str) -> list[str]:
     return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-skip_frame", "nokey", "-i", url, "-an", "-sn", "-dn", "-vf", vf, "-frames:v", "1", "-q:v", str(STRIP_QUALITY), out]
 
 
+def serve_type(st: dict[str, Any]) -> dict[str, str]:
+    """{content_type: ...} for an uploaded file that is not an MP4 (a .mov or .webm), so its signed link says what it is; {} for everything else, which keeps video/mp4."""
+    t = (st.get("upload") or {}).get("serve_type")
+    return {"content_type": t} if t and t != "video/mp4" else {}
+
+
 def thumb_blob(bot_id: str) -> str:
     return f"thumbs/{bot_id}.jpg"
 
@@ -200,9 +213,9 @@ def _run_interruptible(popen: Runner, cmd: list[str], busy: Callable[[], bool], 
 
 
 def needs_thumbnail(job: dict[str, Any]) -> bool:
-    """A finished recording someone attended that has no thumbnail yet, is not known to lack a video, and has tries left."""
+    """A finished recording someone attended (or an upload, which has no attendance) that has no thumbnail yet, is not known to lack a video, and has tries left."""
     st = job.get("state") or {}
-    return job.get("status") == "done" and not st.get("skipped") and bool(st.get("attended")) and not st.get("thumb") and not st.get("video_missing") and int(st.get("thumb_attempts") or 0) < MAX_ATTEMPTS
+    return job.get("status") == "done" and not st.get("skipped") and (bool(st.get("attended")) or st.get("source") == "upload") and not st.get("thumb") and not st.get("video_missing") and int(st.get("thumb_attempts") or 0) < MAX_ATTEMPTS
 
 
 def needs_video_check(job: dict[str, Any]) -> bool:
@@ -242,6 +255,8 @@ class Thumbnailer:
     def _blob_name(self, bot_id: str, st: dict[str, Any]) -> str | None:
         if "blob_name" in st:
             return st["blob_name"]
+        if is_upload_id(bot_id):
+            raise RuntimeError("uploaded recording has no blob name")
         known, name = recording_blob(self.attendee.recording(bot_id), self.container)
         if not known:
             raise RuntimeError(f"Attendee's recording URL is outside container {self.container}")
@@ -279,14 +294,14 @@ class Thumbnailer:
         if not self.check_video(bot_id):
             return self.jobs.state(bot_id)
         st = self.jobs.state(bot_id)
-        url = self.blobs.playback_url(st["blob_name"])
+        url = self.blobs.playback_url(st["blob_name"], **serve_type(st))
         try:
             duration = float(_run(self.run, probe_command(url)).strip())
         except (RuntimeError, ValueError):
             duration = float(st.get("duration_s") or 0)
         if duration <= 0:
             raise RuntimeError("cannot tell how long the recording is")
-        at = peak_moment(self.attendee.participant_events(bot_id), self.bot_name, st.get("recording_started_ms"), duration)
+        at = upload_moment(duration) if is_upload_id(bot_id) else peak_moment(self.attendee.participant_events(bot_id), self.bot_name, st.get("recording_started_ms"), duration)
         os.makedirs(self.work_dir, exist_ok=True)
         safe = re.sub(r"[^A-Za-z0-9_-]", "", bot_id)
         thumb_path, strip_path = os.path.join(self.work_dir, f"{safe}.jpg"), os.path.join(self.work_dir, f"{safe}-strip.jpg")

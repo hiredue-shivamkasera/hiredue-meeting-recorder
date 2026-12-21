@@ -234,6 +234,13 @@
       .cal-fill .cal-card { @apply flex min-h-[26rem] flex-1 flex-col; } .cal-fill .cal-week { @apply flex min-h-0 flex-1 flex-col; } .cal-fill .week-scroll { @apply min-h-0 flex-1; max-height: none; }
     }
     .side-sub { @apply py-1.5; }
+    /* v7 Upload video: the folder checklist and the progress bar. The bar is ink on a muted track, like the switch; it carries no state colour because uploading is neither good nor bad yet. */
+    .up-folders { @apply max-h-44 overflow-y-auto rounded-md border p-1; } .up-folder { @apply flex cursor-pointer items-center gap-2 rounded-md py-1.5 pr-2 text-sm hover:bg-muted; padding-left: calc(0.5rem + var(--depth, 0) * 1rem); }
+    .progress { @apply h-2 w-full overflow-hidden rounded-full bg-muted; } .progress-fill { @apply h-full w-0 rounded-full bg-primary; transition: width .2s linear; }
+    /* v7 Health resources: one tile per measure, a big number, a muted line under it, and a sparkline (CPU, memory) or a meter (disk). Amber and red follow usage.THRESHOLDS; the badge beside the label carries the word. */
+    .usage-tile { @apply flex min-w-0 flex-col gap-1 rounded-lg border p-4; } .usage-value { @apply mt-1 text-2xl font-semibold tracking-tight; } .usage-of { @apply text-sm font-normal text-muted-foreground; } .usage-sub { @apply text-xs leading-5 text-muted-foreground; }
+    .spark { @apply mt-2 block h-8 w-full text-soft; } .spark-base { stroke: hsl(var(--border)); stroke-width: 1; vector-effect: non-scaling-stroke; } .spark-empty { @apply flex items-center text-xs text-muted-foreground; }
+    .meter { @apply mt-3 h-2 w-full overflow-hidden rounded-full bg-muted; } .meter-fill { @apply h-full rounded-full bg-soft; } .meter-ok { @apply bg-emerald-500; } .meter-warn { @apply bg-amber-500; } .meter-bad { @apply bg-red-500; }
   }
 
 /* Outside @layer on purpose: templates build these class names from the stored colour (fc-{{ color }}), so Tailwind's content scan never sees them and would drop them from a layer. */

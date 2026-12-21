@@ -65,9 +65,28 @@ class Worker:
         pass
 
 
+class PreviewUsage:
+    """v7: what the background sampler would hold after an hour on a busy VM (usage.UsageSampler.snapshot)."""
+
+    def snapshot(self):
+        import math
+
+        from recorder_glue import usage
+
+        cpu = [22 + 14 * math.sin(i / 9) + (40 if 70 <= i <= 95 else 0) for i in range(120)]
+        mem = [61 + 6 * math.sin(i / 25) + i * 0.08 for i in range(120)]
+        disk = {"total": 62 * 1024**3, "used": 52.4 * 1024**3, "free": 9.6 * 1024**3}
+        return {"measured": True, "cpu": 64.0, "cpu_sustained": 58.1, "cpu_level": usage.level("cpu", 58.1), "cores": 4, "load": (2.61, 2.12, 1.74),
+                "memory": {"total": 16 * 1024**3, "used": 11.7 * 1024**3, "available": 4.3 * 1024**3}, "memory_pct": 73.1, "memory_level": usage.level("memory", 73.1), "memory_lxcfs": False,
+                "disk": disk, "disk_pct": 84.5, "disk_level": usage.level("disk", 84.5), "disk_path": "/data", "disk_mount": {"mount": "/data", "fstype": "ext4", "source": "/dev/sda1"},
+                "cpu_line": usage.sparkline(cpu), "memory_line": usage.sparkline(mem), "history_minutes": 60,
+                "blob": {"bytes": 318 * 1024**3, "blobs": 612, "recordings": 141, "recording_bytes": 317.2 * 1024**3, "thumb_bytes": 0.8 * 1024**3}, "blob_error": "", "blob_as_of": "11:45"}
+
+
 app = app_mod.app
 app.state.settings = Settings.from_env()
 w = Worker()
+w.usage = PreviewUsage()
 app.state.worker = w
 app.state.folders = fs = FolderStore(DB)
 
@@ -180,10 +199,13 @@ job("inv", "Investor update: Sailboard", at(-3, 17), 38, ["shivam", "sanglap", "
 job("hpr", "Hiring pipeline review", at(4, 12), 31, everyone, ["shivam", "rishabh", "trisha"], status="failed", notes="", transcript=[])
 job("dsr", "Design review: onboarding flow", at(5, 14), 47, ["trisha", "shivam"], ["trisha", "shivam"], status="transcribing", notes="", transcript=[])
 job("adhoc", "Ad-hoc recording 02 Nov 16:10", at(-12, 16, 10), 23, ["sanglap"], ["sanglap", "shivam"], video_missing=True)
+# v7: two uploads, a Zoom call with its video and a phone memo that is audio only.
+job("up_zoomacme", "Acme Corp: procurement call (Zoom)", at(2, 18), 38, ["shivam", "sanglap"], [], source="upload", uploaded_by=TEAM["sanglap"], upload={"id": "u1", "filename": "zoom_0.mp4", "size": 412_000_000, "content_type": "video/mp4", "ext": ".mp4", "serve_type": "video/mp4", "audio_only": False}, video_shift_s=0.0, transcript=[("00:00:03", "Speaker", "Okay, can everyone hear me? Let's go through the procurement checklist."), ("00:00:41", "Speaker", "Security review is done; legal wants the DPA redlines by Friday.")])
+job("up_memo", "Voice memo: campus visit debrief", at(1, 19, 30), 12, ["rishabh"], [], source="upload", uploaded_by=TEAM["rishabh"], upload={"id": "u2", "filename": "Debrief.m4a", "size": 5_800_000, "content_type": "audio/x-m4a", "ext": ".m4a", "serve_type": "audio/mp4", "audio_only": True}, video_missing=True, video_shift_s=0.0, transcript=[("00:00:02", "Speaker", "Quick debrief from the JU visit: forty students at the session, twelve signed up on the spot.")])
 for d in range(-32, -4):  # enough recordings to need a second page of cards
     job(f"gtmold{d}", "GTM standup", at(d, 10), 12 + (d % 5), ["sanglap", "shivam", "rishabh"], ["sanglap", "shivam", "rishabh"], series="s_gtm")
 # Thumbnails and the filmstrip: every recording with a playable video has one, except the newest call, still waiting for its frame.
-for bot in ("prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(f"gtm{d}" for d in range(5)), *(f"gtmold{d}" for d in range(-32, -4))):
+for bot in ("up_zoomacme", "prod0", "prod1", "prod2", "int1", "int0", "acme", "camp", "hpr", *(f"gtm{d}" for d in range(5)), *(f"gtmold{d}" for d in range(-32, -4))):
     if w.jobs.get(bot):
         w.jobs.save_state(bot, thumb=f"thumbs/{bot}.jpg")
 w.jobs.save_state("prod2", strip={"interval_s": 30, "cols": 10, "rows": 11, "count": 104, "tile_w": 160, "tile_h": 90})
@@ -270,6 +292,7 @@ pages = {
     "watch": ("/r/prod2", None), "watch-shared": ("/r/acme?ok=Notes+emailed+to+3+people.", None), "watch-busy": ("/r/int1", None), "watch-novideo": ("/r/adhoc", None), "watch-removed": ("/r/prod1", None), "watch-failed": ("/r/hpr", None),
     "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
     "vocabulary": ("/vocabulary", None),
+    "watch-upload": ("/r/up_zoomacme", None), "watch-audio": ("/r/up_memo", None),
 }
 def rewrite(text):
     """Points images, the sprite, the video and the next page of cards at the files written next to the preview."""

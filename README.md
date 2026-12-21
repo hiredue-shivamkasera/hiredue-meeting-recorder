@@ -24,3 +24,20 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 ```
 cd glue && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/pytest
 ```
+
+## Deploying: storage CORS for Upload video
+
+Upload video sends the file from the browser straight to the `recordings` container, so the storage account must accept cross-origin block uploads from the site. Run once per storage account, with the key read from `.secrets/secrets.json` into `$KEY`:
+
+```bash
+az storage cors add --services b \
+  --account-name <AZURE_STORAGE_ACCOUNT_NAME> --account-key "$KEY" \
+  --origins https://meetings.hiredue.com \
+  --methods PUT GET HEAD OPTIONS \
+  --allowed-headers "content-type,content-length,x-ms-blob-content-type,x-ms-blob-type,x-ms-version,x-ms-date,x-ms-client-request-id" \
+  --exposed-headers "etag,x-ms-request-id,x-ms-version,content-length,date" \
+  --max-age 3600
+az storage cors list --services b --account-name <AZURE_STORAGE_ACCOUNT_NAME> --account-key "$KEY"
+```
+
+The browser gets a write link for one blob under `uploads/`, valid three hours. `/data/uploads/<id>/complete` copies the finished file to `uploaded/<recording id><ext>` inside the account and deletes the original, so the link can no longer change anything the site reads. Unfinished uploads are deleted after 24 hours.

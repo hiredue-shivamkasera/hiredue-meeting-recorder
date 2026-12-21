@@ -10,8 +10,10 @@ import html
 import logging
 import os
 import re
+import shutil
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
@@ -19,7 +21,7 @@ import httpx
 
 from . import glossary as glossary_mod
 from . import notes as notes_mod
-from .attendee import AttendeeClient
+from .attendee import AttendeeClient, is_upload_id
 from .blob import blob_name_from_url, call_seconds
 from .calendar_sync import invite_people
 from .config import Settings
@@ -127,7 +129,7 @@ def bullet_lines(section_md: str) -> str:
     return "\n".join(items) if items else "(none)"
 
 
-def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "", meeting_url: str = "") -> dict[str, str]:
+def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str], people: list[dict[str, str]], event: dict[str, Any], attended: list[str] | None, youtube_url: str = "", email_domain: str = "hiredue.com", dashboard_url: str = "", meeting_url: str = "", interaction: str = "Google Meet, recorded") -> dict[str, str]:
     """What goes into each {{PLACEHOLDER}} of the template. The video link is written only when every invitee is a colleague; outside guests can read the Doc, so a meeting with guests points staff at the dashboard instead."""
     internal_only = all(p["email"].endswith("@" + email_domain) for p in people) if people else True
     sec = notes_sections(notes_md)
@@ -137,7 +139,7 @@ def doc_values(title: str, date: str, notes_md: str, transcript_lines: list[str]
         "DATE": date_label(date),
         "TITLE": title,
         "ATTENDEES": attendees,
-        "INTERACTION": "Google Meet, recorded",
+        "INTERACTION": interaction,
         "MEET": meeting_url or "(none)",
         "CALENDAR": event.get("calendar_link") or "(none)",
         "RECORDING": (youtube_url or dashboard_url or "(none)") if internal_only else f"HireDue staff: open it on the meetings dashboard, {dashboard_url}",
@@ -278,6 +280,8 @@ class RecordingPipeline:
         self.confirm_max_seconds = 20 * 60
 
     def run(self, bot_id: str) -> dict[str, Any]:
+        if is_upload_id(bot_id):
+            raise ValueError(f"{bot_id} is an uploaded recording; uploads.UploadProcessor processes it")
         self._purge_old_mp4s()
         self.jobs.upsert(bot_id)
         self.jobs.mark(bot_id, "running", bump_attempts=True)
@@ -393,7 +397,7 @@ class RecordingPipeline:
     def backfill_times(self, bot_id: str) -> dict[str, Any]:
         """For recordings processed before v2: fills meta.start_time, duration_s, recording_started_ms and video_shift_s from Attendee once, then marks times_backfilled so the next start does not ask again. Values Attendee cannot give are stored as None. Any Attendee error except a 404 on the recording raises and stores nothing."""
         st = self.jobs.state(bot_id)
-        if st.get("times_backfilled"):
+        if st.get("times_backfilled") or is_upload_id(bot_id):
             return st
         bot = self.attendee.get_bot(bot_id)
         started_ms = st.get("recording_started_ms")
@@ -419,7 +423,7 @@ class RecordingPipeline:
     def backfill_video_shift(self, bot_id: str) -> dict[str, Any]:
         """For recordings transcribed before video_shift_s existed: asks Attendee for the recording start and the utterances once and stores the shift (None when it cannot be told). An Attendee error raises and stores nothing, so the next page view tries again."""
         st = self.jobs.state(bot_id)
-        if "video_shift_s" in st:
+        if "video_shift_s" in st or is_upload_id(bot_id):
             return st
         start = st.get("recording_started_ms") or (self.attendee.recording(bot_id) or {}).get("start_timestamp_ms")
         return self.jobs.save_state(bot_id, recording_started_ms=start, video_shift_s=video_shift_seconds(self.attendee.transcript(bot_id), start))
@@ -461,7 +465,8 @@ class RecordingPipeline:
         if "video_id" not in st:
             doc = st.get("doc")
             description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
-            video_id = self.google.upload_video(self._mp4(bot_id), doc_title, description, privacy=self.s.youtube_privacy)
+            with self._local_video(bot_id) as path:
+                video_id = self.google.upload_video(path, doc_title, description, privacy=self.s.youtube_privacy)
             # Saved before the playlist call, with video_playlisted False, so a crash between the two neither uploads again nor skips the playlist.
             st = self.jobs.save_state(bot_id, video_id=video_id, video_described=bool(doc), video_playlisted=False)
         if st.get("video_playlisted") is False:
@@ -485,7 +490,7 @@ class RecordingPipeline:
                 raise RuntimeError("DOC_TEMPLATE_ID is not set; run scripts/make_doc_template.py")
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             doc = self.google.copy_doc(self.s.doc_template_id, doc_title, folder)
-            values = doc_values(title, date, st["notes_md"], st.get("transcript_lines") or [], people, st["event"], st.get("attended"), youtube_url, self.s.email_domain, self.watch_url(bot_id), st["meta"].get("meeting_url", ""))
+            values = doc_values(title, date, st["notes_md"], st.get("transcript_lines") or [], people, st["event"], st.get("attended"), youtube_url, self.s.email_domain, self.watch_url(bot_id), st["meta"].get("meeting_url", ""), interaction="Uploaded recording" if st.get("source") == "upload" else "Google Meet, recorded")
             self.google.fill_placeholders(doc["id"], values)
             for url in (st["event"].get("calendar_link"), youtube_url, st["meta"].get("meeting_url", ""), self.watch_url(bot_id)):
                 if url:
@@ -513,26 +518,86 @@ class RecordingPipeline:
         _, _, month, doc_title = self._names(st)
         if "drive_file" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
-            f = self.google.upload_file(self._mp4(bot_id), f"{doc_title}.mp4", folder, "video/mp4")
+            up = st.get("upload") or {}
+            with self._local_video(bot_id) as path:
+                f = self.google.upload_file(path, f"{doc_title}{up.get('ext') or '.mp4'}", folder, up.get("serve_type") or "video/mp4")
             st = self.jobs.save_state(bot_id, drive_file={"id": f["id"], "link": f["link"], "public": False})
         if not st["drive_file"].get("public"):
             self.google.share_with_anyone(st["drive_file"]["id"], "reader")
             self.jobs.save_state(bot_id, drive_file={**st["drive_file"], "public": True})
 
+    def _local_path(self, bot_id: str) -> str:
+        """<work_dir>/<bot id><ext>: .mp4 for a bot's recording, the file's own extension (.mov, .webm, .mkv) for an upload, so YouTube and Drive get what it really is."""
+        ext = ((self.jobs.state(bot_id).get("upload") or {}).get("ext") or ".mp4") if is_upload_id(bot_id) else ".mp4"
+        return os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}{ext if ext in LOCAL_EXTS else '.mp4'}")
+
+    @contextmanager
+    def _local_video(self, bot_id: str):
+        """The video on local disk for one YouTube or Drive upload. When the last action using it finishes, an upload's copy or any file over BIG_LOCAL_BYTES is deleted straight away: those can be several GB, and Blob storage keeps the original. A bot's ordinary MP4 stays for keep_mp4_days so the next action reuses it."""
+        path = self._local_path(bot_id)
+        with _users_lock:
+            _users[path] = _users.get(path, 0) + 1
+        try:
+            yield self._mp4(bot_id)
+        finally:
+            with _users_lock:
+                _users[path] -= 1
+                last = _users[path] == 0
+                if last:
+                    del _users[path]
+                try:
+                    if last and os.path.exists(path) and (is_upload_id(bot_id) or os.path.getsize(path) > BIG_LOCAL_BYTES):
+                        os.remove(path)
+                        log.info("bot %s: removed the local copy %s after the upload", bot_id, path)
+                except OSError as e:
+                    log.warning("bot %s: could not remove %s: %s", bot_id, path, e)
+
+    def _expected_size(self, bot_id: str) -> int | None:
+        """Bytes the download will take: an upload's recorded size, else the blob's size when storage can be asked; None when nobody can say."""
+        st = self.jobs.state(bot_id)
+        if (st.get("upload") or {}).get("size"):
+            return int(st["upload"]["size"])
+        if st.get("blob_name") and self.blobs and self.blobs.configured:
+            try:
+                return self.blobs.size(st["blob_name"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("bot %s: could not read the video's size: %s", bot_id, e)
+        return None
+
+    def _check_room(self, bot_id: str) -> None:
+        """Refuses a download that would leave less than DISK_MARGIN_BYTES free on the VM disk, where Attendee also writes live recordings."""
+        size = self._expected_size(bot_id)
+        if not size:
+            return
+        free = shutil.disk_usage(self.s.work_dir).free
+        if free < size + DISK_MARGIN_BYTES:
+            raise RuntimeError(f"Not enough disk on the VM to copy this video: it is {size / 1024**3:.1f} GB and the VM keeps {DISK_MARGIN_BYTES // 1024**3} GB spare, but only {free / 1024**3:.1f} GB is free. Free some space (see Health) and try again.")
+
     def _mp4(self, bot_id: str) -> str:
-        """The recording on local disk, downloaded once and reused by the next action for keep_mp4_days. Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete."""
+        """The recording on local disk, downloaded once and reused by a second action running at the same time (and, for a bot's small MP4, for keep_mp4_days). Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete. Checks the disk has room first."""
         os.makedirs(self.s.work_dir, exist_ok=True)
-        path = os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}.mp4")
+        path = self._local_path(bot_id)
         with _download_lock(path):
             # YouTube and Drive actions run on different threads; the lock makes the second one wait for the first download instead of writing the same .part file.
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 return path
-            url = self.attendee.recording(bot_id).get("url")
+            self._check_room(bot_id)
+            url = self._recording_url(bot_id)
             if not url:
                 raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
             self.download(url, path + ".part")
             os.replace(path + ".part", path)
             return path
+
+    def _recording_url(self, bot_id: str) -> str | None:
+        """Where to download the video from: Attendee's signed link for a bot's recording, our own read link for an upload (Attendee never saw it)."""
+        if not is_upload_id(bot_id):
+            return self.attendee.recording(bot_id).get("url")
+        st = self.jobs.state(bot_id)
+        if not (self.blobs and self.blobs.configured and st.get("blob_name")):
+            raise RuntimeError(f"uploaded recording {bot_id} has no file in storage the glue can read")
+        t = (st.get("upload") or {}).get("serve_type")
+        return self.blobs.playback_url(st["blob_name"], **({"content_type": t} if t and t != "video/mp4" else {}))
 
     def _confirm_video(self, video_id: str) -> str:
         """Blocks until YouTube reports the video processed. Raises when YouTube rejected, failed or removed it, so the local MP4 survives and the action shows as failed."""
@@ -555,7 +620,7 @@ class RecordingPipeline:
         try:
             for name in os.listdir(self.s.work_dir):
                 path = os.path.join(self.s.work_dir, name)
-                if (name.endswith(".mp4") or name.endswith(".mp4.part")) and os.path.getmtime(path) < cutoff:
+                if name.removesuffix(".part").endswith(LOCAL_EXTS) and os.path.isfile(path) and os.path.getmtime(path) < cutoff:
                     os.remove(path)
         except OSError:
             pass
@@ -567,6 +632,12 @@ class RecordingPipeline:
                     return ev
         return None
 
+
+LOCAL_EXTS = (".mp4", ".m4v", ".mov", ".webm", ".mkv")
+BIG_LOCAL_BYTES = 1024**3  # over 1 GB a local copy is deleted as soon as the action that needed it ends
+DISK_MARGIN_BYTES = 5 * 1024**3
+_users_lock = threading.Lock()
+_users: dict[str, int] = {}  # local video path -> actions using it now, so YouTube finishing does not delete the file under a running Drive upload
 
 _locks_guard = threading.Lock()
 _locks: dict[str, threading.Lock] = {}
@@ -598,7 +669,7 @@ def recorded_start(meta: dict[str, Any], bot: dict[str, Any], recording_started_
 def needs_times(job: dict[str, Any]) -> bool:
     """A finished recording someone attended that is missing a start time, a length, the recording start or the video shift, and has not been backfilled yet."""
     st = job.get("state") or {}
-    if job.get("status") != "done" or st.get("skipped") or not st.get("attended") or st.get("times_backfilled"):
+    if job.get("status") != "done" or st.get("skipped") or not st.get("attended") or st.get("times_backfilled") or is_upload_id(job.get("bot_id")):
         return False
     return not (st.get("meta") or {}).get("start_time") or st.get("duration_s") is None or "recording_started_ms" not in st or ("video_shift_s" not in st and bool(st.get("transcript_lines")))
 

@@ -155,6 +155,7 @@ LABELS = {
     "recording_now": "Recording right now",
     "gmail_invites": "Meet email invites (Add people)",
     "needs_bot": "Recorders waiting to be re-sent",
+    "disk_usage": "VM disk use",
 }
 
 
@@ -172,6 +173,7 @@ RECOVERY = {
     "upcoming": "Open the invite: add recorder@hiredue.com, make sure it has a Google Meet link, and switch recording on in the Meetings page.",
     "recent_jobs": "Open Meetings, find the failed row and press Retry; it reruns from the failed step.",
     "recording_now": "Informational.",
+    "disk_usage": "Above 80% the VM is filling up; above 90% recordings and uploads may fail. On the VM: `docker image prune`, `docker builder prune`, and delete MP4s older than three days from the glue's work directory.",
     "gmail_invites": "Re-run scripts/google_oauth_bootstrap.py and sign in as recorder@ (it asks for gmail.readonly), then `scripts/render-env.sh` and redeploy the glue.",
 }
 

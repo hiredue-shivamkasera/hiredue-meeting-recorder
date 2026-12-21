@@ -40,7 +40,11 @@ from .access import RecordingAccess
 from .blob import RecordingBlobs, download_filename
 from .folders import COLORS as FOLDER_COLORS, FolderError, FolderStore
 from .imagecache import ImageCache
-from .thumbs import Thumbnailer
+from .thumbs import Thumbnailer, serve_type
+from . import uploads as uploads_mod
+from . import usage as usage_mod
+from .uploads import UploadProcessor, UploadStore, is_upload
+from .usage import UsageSampler
 from .calendar_sync import build_bot_request  # noqa: F401  (re-exported for tests)
 
 class _JsonFormatter(logging.Formatter):
@@ -89,6 +93,11 @@ class Worker:
         self._timer_lock = threading.Lock()
         self.blobs = RecordingBlobs(settings.azure_storage_account_name, settings.azure_storage_account_key, settings.azure_recording_container)
         self.thumbs = Thumbnailer(jobs=self.jobs, blobs=self.blobs, attendee=self.attendee, bot_name=settings.bot_name, container=settings.azure_recording_container, work_dir=settings.work_dir, busy=self.bot_in_a_call)
+        # Uploaded recordings (uploads.py): their own record table and their own lane, paused like thumbnails while a bot is in a call.
+        self.upload_store = UploadStore(settings.db_path)
+        self.uploads = UploadProcessor(jobs=self.jobs, blobs=self.blobs, settings=settings, pipeline=self.pipeline, busy=self.bot_in_a_call, store=self.upload_store, on_done=self.thumbs.wake)
+        # CPU, memory and disk for the Health page, sampled in the background (usage.py). /data is the glue's volume; outside Docker (tests, a laptop) the work directory's filesystem stands in.
+        self.usage = UsageSampler(data_path=os.path.dirname(settings.db_path) or "/", blobs=self.blobs)
 
     def bot_in_a_call(self) -> bool:
         """True while any bot is joining, waiting, recording or leaving a call: background work that eats CPU (thumbnails) waits for it to end."""
@@ -106,7 +115,10 @@ class Worker:
         except Exception:
             log.exception("blurb backfill failed; list rows show no summary for older recordings until it runs")
         for bot_id in self.jobs.pending():
-            self._q.put(("recording", bot_id))
+            if is_upload(bot_id):
+                self.uploads.enqueue(bot_id)
+            else:
+                self._q.put(("recording", bot_id))
         for bot_id, action in self.jobs.pending_actions():
             self._action_queue(action).put((bot_id, action))
         self._sync_wanted.set()
@@ -119,6 +131,8 @@ class Worker:
         threading.Thread(target=self._backfill_times, name="glue-backfill", daemon=True).start()
         threading.Thread(target=self.thumbs.loop, name="glue-thumbs", daemon=True).start()
         threading.Thread(target=self._youtube_check_loop, name="glue-youtube-check", daemon=True).start()
+        threading.Thread(target=self.uploads.loop, name="glue-uploads", daemon=True).start()
+        threading.Thread(target=self.usage.loop, name="glue-usage", daemon=True).start()
 
     def _youtube_check_loop(self) -> None:
         """At start-up and then daily: flag recordings whose YouTube copy YouTube removed (youtube_check.py)."""
@@ -205,6 +219,11 @@ class Worker:
             return
         if kind == "recording":
             self.jobs.upsert(ref)
+            if is_upload(ref):
+                self.uploads.enqueue(ref)  # Retry and reprocess of an upload: its own lane, never the Attendee pipeline
+                return
+        if kind == "video_shift" and is_upload(ref):
+            return  # an upload's transcript is timed from the file; there is nothing to ask Attendee
         self._q.put((kind, ref))
 
     def _loop(self) -> None:
@@ -408,7 +427,7 @@ async def asset_cache_headers(request: Request, call_next):
         # no-cache, not no-store: every normal load still asks the server, but Back and Forward can restore the page from the browser's back/forward cache instantly (no-store keeps pages out of it). private keeps Cloudflare and any proxy from storing a person's page.
         # The watch page is no-store on purpose: it holds the transcript and notes, so Back after a Cloudflare sign-out or a revoked share must not show it from the browser's cache.
         response.headers["Cache-Control"] = "no-store" if WATCH_PAGE.fullmatch(request.url.path) else "private, no-cache"
-        response.headers["Content-Security-Policy"] = CSP
+        response.headers["Content-Security-Policy"] = csp_for(request.app.state.settings)
         response.headers["Speculation-Rules"] = f'"{request.app.state.settings.public_base_url}{SPECULATION_PATH}?v={SPECULATION_VERSION}"'
     return response
 
@@ -462,6 +481,12 @@ def timed(request: Request, name: str):
         request.scope.setdefault("state", {}).setdefault("timings", []).append((name, (time.perf_counter() - t0) * 1000))
 
 
+def csp_for(settings: Settings) -> str:
+    """CSP plus the storage account's own host in connect-src, so the Upload video dialog can send blocks straight to Blob storage. Only that one account, never *.blob.core.windows.net: a script that slipped in could otherwise post data to any storage account."""
+    host = RecordingBlobs(settings.azure_storage_account_name, "", "").host
+    return CSP.replace("connect-src 'self'", f"connect-src 'self' {host}") if host else CSP
+
+
 # Pages run only our own scripts (assets/boot.js and assets/app.js); the notes come from a model, so an injected <script> or javascript: link must not execute even if escaping ever slips. style-src keeps 'unsafe-inline' for the style="" positions on calendar blocks and folder indents. The video redirects to the Blob container, hence media-src; thumbnails come from the glue itself. Text is set in system fonts, so nothing loads from a font host.
 CSP = "; ".join((
     "default-src 'self'",
@@ -497,6 +522,8 @@ async def attendee_webhook(request: Request) -> dict[str, Any]:
         _invalidate_events(worker)
         worker.enqueue("sync")
         return {"status": "sync queued"}
+    if is_upload(payload.get("bot_id")):
+        return {"status": "ignored"}  # Attendee never issues up_ ids; a webhook naming one must not touch an uploaded recording
     if trigger == "bot.state_change" and data.get("event_type") == "post_processing_completed":
         worker.enqueue("recording", payload["bot_id"])
         return {"status": "recording queued", "bot_id": payload["bot_id"]}
@@ -591,14 +618,21 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "recording_now": recording_now,
         "gmail_invites": lambda: status_mod.check_gmail_watch(getattr(worker, "gmail_invites", None)),
         "needs_bot": lambda: status_mod.check_needs_bot(worker.jobs.needs_bot()),
+        "disk_usage": lambda: usage_mod.disk_check(_usage_snapshot(worker)),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
+
+
+def _usage_snapshot(worker: Any) -> dict[str, Any] | None:
+    """The background sampler's last readings (usage.py); None for a worker without one (tests, previews)."""
+    sampler = getattr(worker, "usage", None)
+    return sampler.snapshot() if sampler is not None else None
 
 
 def _render(request: Request, name: str, **ctx: Any) -> HTMLResponse:
     s: Settings = request.app.state.settings
     with timed(request, "render"):
-        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
+        return templates.TemplateResponse(request, name, {"base": s.public_base_url, "static_base": s.public_base_url + "/assets", "static_v": STATIC_VERSION, "flash": request.query_params.get("ok", ""), "flash_bad": False, "staff": _staff(s, str(ctx.get("user") or "")), "upload_accept": uploads_mod.ACCEPT, **ctx} | ({"flash": request.query_params.get("err", ""), "flash_bad": True} if request.query_params.get("err") else {}))
 
 
 @app.get("/status")
@@ -606,7 +640,7 @@ def status(request: Request):
     """Live pre-meeting check. HTML for a browser, JSON for everything else."""
     summary = _health(request)
     if "text/html" in request.headers.get("accept", ""):
-        return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS, clock=datetime.now(timezone.utc).astimezone(dashboard.IST).strftime("%H:%M IST"))
+        return _render(request, "status.html", page="status", user=_user(request), health=summary, critical=status_mod.CRITICAL, labels=status_mod.LABELS, clock=datetime.now(timezone.utc).astimezone(dashboard.IST).strftime("%H:%M IST"), usage=_usage_snapshot(request.app.state.worker), human_bytes=usage_mod.human_bytes)
     return summary
 
 
@@ -843,6 +877,120 @@ async def retry_recording(bot_id: str, request: Request):
     return _back(request, ok="Retrying from the failed step. Reload in a minute.", path=back)
 
 
+# Upload video (uploads.py): the browser sends the file straight to Blob storage with a write-only link for one blob, then asks for it to be processed like a recording.
+
+
+def _upload_store(request: Request) -> UploadStore:
+    worker = request.app.state.worker
+    store = getattr(worker, "upload_store", None)
+    if store is None:
+        store = worker.upload_store = UploadStore(request.app.state.settings.db_path)
+    return store
+
+
+def _own_upload(request: Request, user: str, upload_id: str) -> dict[str, Any]:
+    """The upload record, for the person who started it (or a founder); 404 for anyone else, whether or not it exists."""
+    up = _upload_store(request).get(upload_id)
+    if not up or (up["created_by"] != user and user not in request.app.state.settings.admin_emails):
+        raise HTTPException(status_code=404, detail="no such upload")
+    return up
+
+
+def _staff_only(request: Request, user: str) -> None:
+    if not _staff(request.app.state.settings, user):
+        raise HTTPException(status_code=403, detail="Only HireDue people can upload recordings.")
+
+
+@app.post("/data/uploads")
+async def start_upload(request: Request):
+    """Body {filename, size, content_type, title?, start? (YYYY-MM-DDTHH:MM, India time), people?, folder_ids?}. 201 {id, upload_url, block_bytes, expires_in_s}: upload_url may create and write one blob, uploads/<id>/<name>, for UPLOAD_TTL. 400 with a sentence when the file or a field is refused, 403 for anyone but HireDue people and founders."""
+    user = _user(request)
+    _staff_only(request, user)
+    body = await _payload(request)
+    try:
+        req = uploads_mod.check_request(body, datetime.now(timezone.utc))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+    for fid in req["folder_ids"]:
+        _folder_call(_folders(request).get, fid)
+    blobs = _blobs(request)
+    if not blobs.configured:
+        raise HTTPException(status_code=503, detail="Storage is not configured on this server, so nothing can be uploaded.")
+    up = _upload_store(request).create(req, user)
+    log.info("upload %s started by %s: %s, %d bytes", up["id"], user, up["filename"], up["size"])
+    from .blob import UPLOAD_TTL
+
+    return JSONResponse({"id": up["id"], "upload_url": blobs.upload_url(up["blob_name"]), "block_bytes": uploads_mod.BLOCK_BYTES, "expires_in_s": int(UPLOAD_TTL.total_seconds())}, status_code=201)
+
+
+@app.post("/data/uploads/{upload_id}/complete")
+def complete_upload(upload_id: str, request: Request):
+    """Called by the browser after Put Block List. Checks that the blob is in storage at the size the browser declared, copies it to uploaded/<bot id><ext> (a name the browser's write link cannot touch) and deletes the original, marks the upload complete with the recording's id, then creates the job (id up_..., state source='upload', uploader = whoever started the upload), files it in the chosen folders and queues it. 201 {bot_id, url, message}; calling it again returns the same recording. 409 when the file is not complete in storage or the upload was cancelled, 502 when storage fails."""
+    worker = request.app.state.worker
+    user = _user(request)
+    _staff_only(request, user)
+    up = _own_upload(request, user, upload_id)
+    store = _upload_store(request)
+    done = lambda u: JSONResponse({"bot_id": u["bot_id"], "url": f"/r/{u['bot_id']}", "message": f"Uploaded. {u['title']} is being transcribed; notes follow in a few minutes."}, status_code=201)  # noqa: E731
+    if up["status"] == "complete":
+        return done(up)
+    if not store.claim(upload_id):
+        up = store.get(upload_id) or up
+        if up["status"] == "complete":
+            return done(up)
+        raise HTTPException(status_code=409, detail=f"This upload is {up['status']}; start it again.")
+    blobs = _blobs(request)
+    try:
+        size = blobs.size(up["blob_name"])
+    except Exception as e:  # noqa: BLE001
+        store.release(upload_id)
+        log.warning("upload %s: could not check the blob: %s", upload_id, e)
+        raise HTTPException(status_code=502, detail="Storage did not answer. Press Finish again in a moment.") from e
+    if size is None or size != up["size"]:
+        store.release(upload_id)
+        if size is not None and size > uploads_mod.MAX_BYTES:
+            blobs.delete_upload(up["blob_name"])
+        raise HTTPException(status_code=409, detail="The file has not fully arrived in storage" + (f" ({size:,} of {up['size']:,} bytes)" if size else "") + ". Upload it again.")
+    bot_id = uploads_mod.new_bot_id()
+    final = uploads_mod.final_blob(bot_id, up["filename"])
+    try:
+        size = blobs.finalize_upload(up["blob_name"], final, up["size"])
+    except Exception as e:  # noqa: BLE001
+        store.release(upload_id)
+        log.warning("upload %s: could not move the file to %s: %s", upload_id, final, e)
+        raise HTTPException(status_code=502, detail=f"Storage could not finish the file ({e}). Press Finish again in a moment.") from e
+    if not store.finish(upload_id, bot_id):
+        raise HTTPException(status_code=409, detail="This upload was cancelled while it was being finished.")
+    worker.jobs.seed(bot_id, **uploads_mod.job_state(up, size, pipeline_mod.pretty_name, final))
+    for fid in up["folder_ids"]:
+        try:
+            _folders(request).add(bot_id, fid, up["created_by"])
+        except (KeyError, FolderError):
+            pass  # the folder was deleted while the file uploaded; the recording lands in Unfiled
+    worker.enqueue("recording", bot_id)
+    log.info("upload %s complete: recording %s at %s, %d bytes, started by %s", upload_id, bot_id, final, size, up["created_by"])
+    return done(store.get(upload_id))
+
+
+@app.post("/data/uploads/{upload_id}/cancel")
+def cancel_upload(upload_id: str, request: Request):
+    """Cancel in the dialog: marks a pending upload cancelled and deletes whatever reached storage (Azure drops uncommitted blocks by itself after a week). 409 with the status when the upload is already being finished or finished: that file is a recording now."""
+    user = _user(request)
+    _staff_only(request, user)
+    up = _own_upload(request, user, upload_id)
+    store = _upload_store(request)
+    if up["status"] == "cancelled":
+        return {"status": "cancelled"}
+    if not store.cancel(upload_id):
+        status = (store.get(upload_id) or up)["status"]
+        return JSONResponse({"detail": f"This upload is {status} and cannot be cancelled.", "status": status}, status_code=409)
+    try:
+        _blobs(request).delete_upload(up["blob_name"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("upload %s: could not delete the cancelled blob (the hourly sweep will): %s", upload_id, e)
+    return {"status": "cancelled"}
+
+
 # Recording pages and their data. Caddy sends /api/* to Attendee, so the glue's JSON lives under /data/. Every route answers 404 when the person may not open the recording, whether or not it exists.
 
 
@@ -1023,7 +1171,7 @@ def stream_recording(bot_id: str, request: Request):
     name = blob_name(request, bot_id)
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
-    return _signed_redirect(_blobs(request).playback_url(name))
+    return _signed_redirect(_blobs(request).playback_url(name, **serve_type(job["state"])))
 
 
 IMAGES = ImageCache()
@@ -1072,7 +1220,8 @@ def download_recording(bot_id: str, request: Request):
     if not name:
         raise HTTPException(status_code=404, detail="this recording has no video file")
     meta = job["state"].get("meta") or {}
-    return _signed_redirect(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""))))
+    up = job["state"].get("upload") or {}
+    return _signed_redirect(_blobs(request).download_url(name, download_filename(meta.get("date", ""), meta.get("title", ""), up.get("ext") or ".mp4"), **serve_type(job["state"])))
 
 
 @app.post("/r/{bot_id}/actions/{action}")

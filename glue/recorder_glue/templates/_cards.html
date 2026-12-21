@@ -52,7 +52,7 @@
       <h3 class="rec-title"><a href="{{ base }}/r/{{ c.bot_id }}">{{ c.title }}</a></h3>
       <p class="rec-meta">{% if c.color %}<span class="cdot fc-{{ c.color }}" data-color-dot></span>{% endif %}<span>{{ c.date_short }}</span>{% if c.who.shown %}<span aria-hidden="true">·</span><span title="{{ c.who.all }}">{{ c.who.shown }}{% if c.who.more %} +{{ c.who.more }}{% endif %}</span>{% endif %}</p>
       <div class="rec-desc"><span class="rec-folders" data-chips>{% for f in c.folders %}{{ chip(f, base) }}{% endfor %}</span>{% if c.blurb %}<p class="rec-blurb">{{ c.blurb }}</p>{% endif %}</div>
-      <div class="rec-tags">{% if c.series_size > 1 %}<span class="tag" title="{{ c.series_size }} recordings of this repeating meeting">{{ icon('repeat', 'h-3 w-3') }}Series · {{ c.series_size }}</span>{% endif %}{% if c.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% elif c.status not in ('done', '') %}{{ badge('Processing', 'info') }}{% endif %}</div>
+      <div class="rec-tags">{% if c.source == 'upload' %}<span class="tag" title="Uploaded{{ ' by ' ~ c.uploaded_by if c.uploaded_by else '' }}, not recorded by the bot">{{ icon('cloud-upload', 'h-3 w-3') }}Uploaded</span>{% endif %}{% if c.series_size > 1 %}<span class="tag" title="{{ c.series_size }} recordings of this repeating meeting">{{ icon('repeat', 'h-3 w-3') }}Series · {{ c.series_size }}</span>{% endif %}{% if c.status == 'failed' %}{{ badge('Failed', 'destructive') }}{% elif c.status not in ('done', '') %}{{ badge('Processing', 'info') }}{% endif %}</div>
     </div>
     <span class="rec-col rec-col-date">{{ c.date_short }}</span>
     <span class="rec-col rec-col-len">{{ c.duration or '—' }}</span>
