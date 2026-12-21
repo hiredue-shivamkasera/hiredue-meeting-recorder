@@ -42,6 +42,8 @@ def can_view_recording(user: str, state: dict[str, Any], explicit: set[str], adm
         return True
     if any(group_grant(g) in explicit for g in groups):
         return True
+    if groups and groups & {(p.get("email") or "").lower() for p in (state.get("event") or {}).get("people", [])}:
+        return True  # the invite went to a group address the person belongs to: they watch like any invitee, but sharing stays with the people named on it
     return user in default_viewers(state, admins, email_domain)
 
 
