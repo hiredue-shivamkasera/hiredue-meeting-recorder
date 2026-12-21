@@ -925,8 +925,7 @@ async def start_upload(request: Request):
 
 @app.post("/data/uploads/{upload_id}/complete")
 def complete_upload(upload_id: str, request: Request):
-    """Called by the browser after Put Block List. Checks that the blob is in storage at the size the browser declared, then creates the recording's job (id up_..., state source='upload'), files it in the chosen folders and queues it. 201 {bot_id, url, message}; calling it again returns the same recording. 409 when the file is not complete in storage."""
-    s: Settings = request.app.state.settings
+    """Called by the browser after Put Block List. Checks that the blob is in storage at the size the browser declared, copies it to uploaded/<bot id><ext> (a name the browser's write link cannot touch) and deletes the original, marks the upload complete with the recording's id, then creates the job (id up_..., state source='upload', uploader = whoever started the upload), files it in the chosen folders and queues it. 201 {bot_id, url, message}; calling it again returns the same recording. 409 when the file is not complete in storage or the upload was cancelled, 502 when storage fails."""
     worker = request.app.state.worker
     user = _user(request)
     _staff_only(request, user)
@@ -944,40 +943,52 @@ def complete_upload(upload_id: str, request: Request):
     try:
         size = blobs.size(up["blob_name"])
     except Exception as e:  # noqa: BLE001
-        store.set_status(upload_id, "pending")
+        store.release(upload_id)
         log.warning("upload %s: could not check the blob: %s", upload_id, e)
         raise HTTPException(status_code=502, detail="Storage did not answer. Press Finish again in a moment.") from e
     if size is None or size != up["size"]:
-        store.set_status(upload_id, "pending")
+        store.release(upload_id)
         if size is not None and size > uploads_mod.MAX_BYTES:
             blobs.delete_upload(up["blob_name"])
         raise HTTPException(status_code=409, detail="The file has not fully arrived in storage" + (f" ({size:,} of {up['size']:,} bytes)" if size else "") + ". Upload it again.")
     bot_id = uploads_mod.new_bot_id()
-    worker.jobs.seed(bot_id, **uploads_mod.job_state(up, user, size, pipeline_mod.pretty_name))
+    final = uploads_mod.final_blob(bot_id, up["filename"])
+    try:
+        size = blobs.finalize_upload(up["blob_name"], final, up["size"])
+    except Exception as e:  # noqa: BLE001
+        store.release(upload_id)
+        log.warning("upload %s: could not move the file to %s: %s", upload_id, final, e)
+        raise HTTPException(status_code=502, detail=f"Storage could not finish the file ({e}). Press Finish again in a moment.") from e
+    if not store.finish(upload_id, bot_id):
+        raise HTTPException(status_code=409, detail="This upload was cancelled while it was being finished.")
+    worker.jobs.seed(bot_id, **uploads_mod.job_state(up, size, pipeline_mod.pretty_name, final))
     for fid in up["folder_ids"]:
         try:
-            _folders(request).add(bot_id, fid, user)
+            _folders(request).add(bot_id, fid, up["created_by"])
         except (KeyError, FolderError):
             pass  # the folder was deleted while the file uploaded; the recording lands in Unfiled
-    store.set_status(upload_id, "complete", bot_id)
     worker.enqueue("recording", bot_id)
-    log.info("upload %s complete: recording %s, %d bytes, by %s", upload_id, bot_id, size, user)
+    log.info("upload %s complete: recording %s at %s, %d bytes, started by %s", upload_id, bot_id, final, size, up["created_by"])
     return done(store.get(upload_id))
 
 
 @app.post("/data/uploads/{upload_id}/cancel")
-def cancel_upload(upload_id: str, request: Request) -> dict[str, str]:
-    """Cancel in the dialog: marks the upload cancelled and deletes whatever reached storage (Azure drops uncommitted blocks by itself after a week)."""
+def cancel_upload(upload_id: str, request: Request):
+    """Cancel in the dialog: marks a pending upload cancelled and deletes whatever reached storage (Azure drops uncommitted blocks by itself after a week). 409 with the status when the upload is already being finished or finished: that file is a recording now."""
     user = _user(request)
     _staff_only(request, user)
     up = _own_upload(request, user, upload_id)
-    if up["status"] in ("pending", "completing"):
-        _upload_store(request).set_status(upload_id, "cancelled")
-        try:
-            _blobs(request).delete_upload(up["blob_name"])
-        except Exception as e:  # noqa: BLE001
-            log.warning("upload %s: could not delete the cancelled blob (the hourly sweep will): %s", upload_id, e)
-    return {"status": (_upload_store(request).get(upload_id) or up)["status"]}
+    store = _upload_store(request)
+    if up["status"] == "cancelled":
+        return {"status": "cancelled"}
+    if not store.cancel(upload_id):
+        status = (store.get(upload_id) or up)["status"]
+        return JSONResponse({"detail": f"This upload is {status} and cannot be cancelled.", "status": status}, status_code=409)
+    try:
+        _blobs(request).delete_upload(up["blob_name"])
+    except Exception as e:  # noqa: BLE001
+        log.warning("upload %s: could not delete the cancelled blob (the hourly sweep will): %s", upload_id, e)
+    return {"status": "cancelled"}
 
 
 # Recording pages and their data. Caddy sends /api/* to Attendee, so the glue's JSON lives under /data/. Every route answers 404 when the person may not open the recording, whether or not it exists.

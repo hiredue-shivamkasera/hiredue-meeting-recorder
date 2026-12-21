@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+import time
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -17,6 +18,9 @@ DOWNLOAD_TTL = timedelta(minutes=15)
 # A browser upload's write link: 8 GB at 1 MB/s takes a little over two hours, and the link must last until Put Block List, the last request.
 UPLOAD_TTL = timedelta(hours=3)
 UPLOAD_PREFIX = "uploads/"
+# Where a finished upload is copied by /complete. The browser's write link names one blob under uploads/ and stays valid for UPLOAD_TTL; once the file is copied here and the original deleted, that link can no longer change what the site plays and processes.
+FINAL_PREFIX = "uploaded/"
+COPY_TIMEOUT_S = 120  # a copy inside one storage account is a metadata operation for block blobs and usually finishes in seconds, even for 8 GB
 
 
 def blob_name_from_url(url: str | None, container: str) -> str | None:
@@ -100,9 +104,44 @@ class RecordingBlobs:
         except ResourceNotFoundError:
             return False
 
+    def finalize_upload(self, src: str, dst: str, expect_size: int, timeout_s: float = COPY_TIMEOUT_S, sleep=time.sleep) -> int:
+        """Copies a finished upload from uploads/ to dst under uploaded/ inside the account, waits for the copy, checks its size and deletes the original. Returns the copy's size. Raises RuntimeError (after aborting the copy and removing a partial one) when it fails or takes longer than timeout_s; the original is then left for the caller to retry or the sweep to clear."""
+        if not src.startswith(UPLOAD_PREFIX) or not dst.startswith(FINAL_PREFIX):
+            raise ValueError(f"uploads are copied from {UPLOAD_PREFIX} to {FINAL_PREFIX} only")
+        source = self._signed(src, timedelta(minutes=30), None, content_type=None)
+        target = self._client(dst)
+        copy = target.start_copy_from_url(source)
+        waited = 0.0
+        status = copy.get("copy_status")
+        while status == "pending":
+            if waited >= timeout_s:
+                try:
+                    target.abort_copy(copy["copy_id"])
+                finally:
+                    self._delete(dst)
+                raise RuntimeError(f"copying the upload took longer than {int(timeout_s)}s")
+            sleep(1.0)
+            waited += 1.0
+            status = target.get_blob_properties().copy.status
+        if status != "success":
+            self._delete(dst)
+            raise RuntimeError(f"copying the upload ended with status {status}")
+        size = int(target.get_blob_properties().size)
+        if size != expect_size:
+            self._delete(dst)
+            raise RuntimeError(f"the copy has {size} bytes, expected {expect_size}")
+        self.delete_upload(src)
+        return size
+
+    def _delete(self, name: str) -> None:
+        try:
+            self._client(name).delete_blob()
+        except ResourceNotFoundError:
+            pass
+
     def usage(self) -> dict[str, int]:
-        """Bytes and blob counts in the container, from one listing: recordings (everything outside thumbs/: Attendee's MP4s and uploads) and thumbnails. Slow on a big container, so callers cache it (usage.py)."""
-        out = {"bytes": 0, "blobs": 0, "recordings": 0, "recording_bytes": 0, "thumb_bytes": 0}
+        """Bytes and blob counts in the container, from one listing: recordings (Attendee's MP4s and finished uploads under uploaded/), thumbnails, and uploads still arriving under uploads/, counted apart. Slow on a big container, so callers cache it (usage.py)."""
+        out = {"bytes": 0, "blobs": 0, "recordings": 0, "recording_bytes": 0, "thumb_bytes": 0, "in_progress": 0, "in_progress_bytes": 0}
         cc = ContainerClient(account_url=self.host, container_name=self.container, credential={"account_name": self.account_name, "account_key": self.account_key})
         for b in cc.list_blobs():
             size = int(b.size or 0)
@@ -110,6 +149,9 @@ class RecordingBlobs:
             out["blobs"] += 1
             if b.name.startswith("thumbs/"):
                 out["thumb_bytes"] += size
+            elif b.name.startswith(UPLOAD_PREFIX):
+                out["in_progress"] += 1
+                out["in_progress_bytes"] += size
             else:
                 out["recordings"] += 1
                 out["recording_bytes"] += size
@@ -137,7 +179,7 @@ class RecordingBlobs:
         with open(path, "rb") as f:
             self._client(blob_name).upload_blob(f, overwrite=True, content_settings=ContentSettings(content_type=content_type, cache_control="private, max-age=86400"))
 
-    def _signed(self, blob_name: str, ttl: timedelta, now: datetime | None, content_disposition: str | None = None, content_type: str = "video/mp4") -> str:
+    def _signed(self, blob_name: str, ttl: timedelta, now: datetime | None, content_disposition: str | None = None, content_type: str | None = "video/mp4") -> str:
         if not self.configured:
             raise RuntimeError("AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY are not set")
         now = now or datetime.now(timezone.utc)

@@ -28,19 +28,19 @@
     <section class="usage-tile" aria-labelledby="use-mem">
       <div class="flex items-center justify-between gap-2"><h3 id="use-mem" class="text-sm font-medium text-muted-foreground">Memory</h3>{% if u.memory_level %}{{ badge(word[u.memory_level], tone[u.memory_level]) }}{% endif %}</div>
       <p class="usage-value {{ ink.get(u.memory_level, '') }}">{% if u.memory %}{{ human_bytes(u.memory.used) }} <span class="usage-of">of {{ human_bytes(u.memory.total) }}</span>{% else %}—{% endif %}</p>
-      <p class="usage-sub">{% if u.memory %}{{ '%.0f'|format(u.memory_pct) }}% used · {{ human_bytes(u.memory.available) }} available{% if u.memory_lxcfs %} · container's view (LXCFS){% endif %}{% else %}Could not read /proc/meminfo{% endif %}</p>
+      <p class="usage-sub">{% if u.memory %}{% if u.memory_pct is number %}{{ '%.0f'|format(u.memory_pct) }}% used · {% endif %}{{ human_bytes(u.memory.available) }} available{% if u.memory_lxcfs %} · container's view (LXCFS){% endif %}{% else %}Could not read /proc/meminfo{% endif %}</p>
       {{ spark(u.memory_line, 'Memory used over the last hour') }}
     </section>
     <section class="usage-tile" aria-labelledby="use-disk">
       <div class="flex items-center justify-between gap-2"><h3 id="use-disk" class="text-sm font-medium text-muted-foreground">Disk</h3>{% if u.disk_level %}{{ badge(word[u.disk_level], tone[u.disk_level]) }}{% endif %}</div>
       <p class="usage-value {{ ink.get(u.disk_level, '') }}">{% if u.disk %}{{ human_bytes(u.disk.used) }} <span class="usage-of">of {{ human_bytes(u.disk.used + u.disk.free) }}</span>{% else %}—{% endif %}</p>
-      <p class="usage-sub">{% if u.disk %}{{ '%.0f'|format(u.disk_pct) }}% used · {{ human_bytes(u.disk.free) }} free{% if u.disk_mount %} · {{ u.disk_mount.fstype }} on {{ u.disk_mount.source }}{% endif %}, the VM disk that holds {{ u.disk_path }}{% else %}Could not read the data disk{% endif %}</p>
-      {% if u.disk %}{{ meter(u.disk_pct, u.disk_level) }}{% endif %}
+      <p class="usage-sub">{% if u.disk %}{% if u.disk_pct is number %}{{ '%.0f'|format(u.disk_pct) }}% used · {% endif %}{{ human_bytes(u.disk.free) }} free{% if u.disk_mount %} · {{ u.disk_mount.fstype }} on {{ u.disk_mount.source }}{% endif %}, the VM disk that holds {{ u.disk_path }}{% else %}Could not read the data disk{% endif %}</p>
+      {% if u.disk and u.disk_pct is number %}{{ meter(u.disk_pct, u.disk_level) }}{% endif %}
     </section>
     <section class="usage-tile" aria-labelledby="use-blob">
       <div class="flex items-center justify-between gap-2"><h3 id="use-blob" class="text-sm font-medium text-muted-foreground">Blob storage</h3>{% if u.blob_as_of %}<span class="text-xs text-muted-foreground">as of {{ u.blob_as_of }}</span>{% endif %}</div>
       <p class="usage-value">{% if u.blob %}{{ human_bytes(u.blob.bytes) }}{% else %}—{% endif %}</p>
-      <p class="usage-sub">{% if u.blob %}{{ u.blob.recordings }} recording{{ '' if u.blob.recordings == 1 else 's' }} ({{ human_bytes(u.blob.recording_bytes) }}) and {{ human_bytes(u.blob.thumb_bytes) }} of thumbnails in the recordings container. Listed every 15 minutes.{% elif u.blob_error %}Could not list the container: {{ u.blob_error }}{% else %}Not listed yet; the container is counted every 15 minutes.{% endif %}</p>
+      <p class="usage-sub">{% if u.blob %}{{ u.blob.recordings }} recording{{ '' if u.blob.recordings == 1 else 's' }} ({{ human_bytes(u.blob.recording_bytes) }}) and {{ human_bytes(u.blob.thumb_bytes) }} of thumbnails in the recordings container{% if u.blob.in_progress %}, plus {{ u.blob.in_progress }} upload{{ '' if u.blob.in_progress == 1 else 's' }} still arriving ({{ human_bytes(u.blob.in_progress_bytes) }}){% endif %}. Listed every 15 minutes.{% elif u.blob_error %}Could not list the container: {{ u.blob_error }}{% else %}Not listed yet; the container is counted every 15 minutes.{% endif %}</p>
     </section>
   </div></div>
 </div>

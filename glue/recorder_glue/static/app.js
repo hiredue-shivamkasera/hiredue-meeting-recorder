@@ -720,47 +720,53 @@
       upEls.help.textContent = f.name + ", " + upBytes(f.size) + (/^audio\//.test(f.type) || /\.(m4a|mp3|wav)$/i.test(f.name) ? ". Audio: it gets a transcript and notes, no video." : ".");
     });
     if (upEls.start && !upEls.start.value) upEls.start.value = istInput(Date.now());
-    function upSend(method, url, body, headers, onProgress) {
+    // Every function below takes the upload it belongs to (me, captured once per submit): a chain left over from a cancelled upload must never touch, cancel or report on a newer one.
+    function upSend(me, method, url, body, headers, onProgress) {
       return new Promise(function (resolve, reject) {
         var x = new XMLHttpRequest();
-        if (up) up.xhr = x;
+        me.xhr = x;
         x.open(method, url);
         Object.keys(headers || {}).forEach(function (k) { x.setRequestHeader(k, headers[k]); });
-        if (onProgress) x.upload.onprogress = function (e) { onProgress(e.loaded); };
-        x.onload = function () { if (x.status >= 200 && x.status < 300) resolve(x); else reject(new Error("Storage answered " + x.status)); };
+        if (onProgress) x.upload.onprogress = function (e) { if (!me.stopped) onProgress(e.loaded); };
+        x.onload = function () { if (x.status >= 200 && x.status < 300) resolve(x); else { var err = new Error("Storage answered " + x.status); err.status = x.status; reject(err); } };
         x.onerror = function () { reject(new Error("Network error")); };
         x.onabort = function () { reject(new Error("aborted")); };
         x.send(body);
       });
     }
-    function upRetry(work, label) {
+    // A 4xx means the request itself is wrong (an expired or refused link, a file that does not match), so trying again cannot help; 408 and 429 are the exceptions.
+    function upRetryable(e) { return !e.status || e.status >= 500 || e.status === 408 || e.status === 429; }
+    function upRetry(me, work, label) {
       var attempt = 0;
       function go() {
         attempt += 1;
         return work().catch(function (e) {
-          if (!up || up.stopped || attempt >= UP_TRIES) throw e;
+          if (me.stopped || attempt >= UP_TRIES || !upRetryable(e)) throw e;
           upEls.status.textContent = label + " failed (" + e.message + "). Trying again, " + (attempt + 1) + " of " + UP_TRIES + "…";
-          return new Promise(function (r) { setTimeout(r, 1000 * Math.pow(2, attempt)); }).then(go);
+          return new Promise(function (r) { setTimeout(r, 1000 * Math.pow(2, attempt)); }).then(function () { if (me.stopped) throw new Error("aborted"); return go(); });
         });
       }
       return go();
     }
     function blockId(i) { return btoa("block-" + ("00000" + i).slice(-6)); }  // every id in a blob must be the same length
-    function upBlocks(f, url, size) {
+    function upBlocks(me, f, url, size) {
       var ids = [], count = Math.ceil(f.size / size), i = 0;
       function next() {
-        if (!up || up.stopped) return Promise.reject(new Error("aborted"));
+        if (me.stopped) return Promise.reject(new Error("aborted"));
         if (i >= count) return Promise.resolve(ids);
         var n = i, from = n * size, to = Math.min(f.size, from + size), id = blockId(n);
-        return upRetry(function () {
-          return upSend("PUT", url + "&comp=block&blockid=" + encodeURIComponent(id), f.slice(from, to), {}, function (loaded) { upProgress(from + loaded, f.size); });
+        return upRetry(me, function () {
+          return upSend(me, "PUT", url + "&comp=block&blockid=" + encodeURIComponent(id), f.slice(from, to), {}, function (loaded) { upProgress(from + loaded, f.size); });
         }, "Block " + (n + 1) + " of " + count).then(function () { ids.push(id); i += 1; return next(); });
       }
       return next();
     }
     function upJson(url, body) {
       return fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body || {}) }).then(function (r) {
-        return r.json().catch(function () { return {}; }).then(function (d) { if (!r.ok) throw new Error(typeof d.detail === "string" ? d.detail : "The site answered " + r.status + "."); return d; });
+        return r.json().catch(function () { return {}; }).then(function (d) {
+          if (!r.ok) { var err = new Error(typeof d.detail === "string" ? d.detail : "The site answered " + r.status + "."); err.status = r.status; throw err; }
+          return d;
+        });
       });
     }
     upForm.addEventListener("submit", function (e) {
@@ -771,23 +777,26 @@
       if (!f) { upEls.file.focus(); return upError("Choose a file to upload."); }
       var base = upForm.dataset.base;
       var folders = $$("input[name=folder_ids]:checked", upForm).map(function (c) { return c.value; });
-      up = { id: "", xhr: null, stopped: false };
+      var me = up = { id: "", xhr: null, stopped: false };
       upBusy(true);
       upEls.progress.classList.remove("hidden");
       upEls.name.textContent = f.name;
       upProgress(0, f.size, "Asking for an upload link…");
       var type = f.type || "";
       upJson(base + "/data/uploads", { filename: f.name, size: f.size, content_type: type, title: upEls.title.value, start: upEls.start.value, people: upEls.people.value, folder_ids: folders }).then(function (d) {
-        up.id = d.id;
-        return upBlocks(f, d.upload_url, d.block_bytes).then(function (ids) {
+        if (me.stopped) throw new Error("aborted");
+        me.id = d.id;
+        return upBlocks(me, f, d.upload_url, d.block_bytes).then(function (ids) {
           upProgress(f.size, f.size, "Putting the file together in storage…");
           var xml = '<?xml version="1.0" encoding="utf-8"?><BlockList>' + ids.map(function (id) { return "<Latest>" + id + "</Latest>"; }).join("") + "</BlockList>";
-          return upRetry(function () { return upSend("PUT", d.upload_url + "&comp=blocklist", xml, { "Content-Type": "application/xml", "x-ms-blob-content-type": type || "application/octet-stream" }); }, "Finishing");
+          return upRetry(me, function () { return upSend(me, "PUT", d.upload_url + "&comp=blocklist", xml, { "Content-Type": "application/xml", "x-ms-blob-content-type": type || "application/octet-stream" }); }, "Finishing");
         });
       }).then(function () {
+        if (me.stopped) throw new Error("aborted");
         upEls.status.textContent = "Checking the file…";
-        return upRetry(function () { return upJson(base + "/data/uploads/" + up.id + "/complete"); }, "Checking");
+        return upRetry(me, function () { return upJson(base + "/data/uploads/" + me.id + "/complete"); }, "Checking");
       }).then(function (d) {
+        if (me.stopped || up !== me) return;  // cancelled meanwhile: the cancel message stays
         upReset();
         upForm.reset();
         upTitleTyped = false;
@@ -797,16 +806,17 @@
         upEls.open.href = base + d.url;
         upEls.ok.classList.remove("hidden"); upEls.ok.classList.add("flex");
       }, function (err) {
-        var stopped = up && up.stopped;
+        if (me.stopped || up !== me) return;  // the cancel already said what happened; a stale chain must not overwrite it
         upReset();
-        if (!stopped) upError(err.message === "aborted" ? "The upload stopped." : err.message + ". Nothing was added; try again.");
+        upError(err.message === "aborted" ? "The upload stopped." : err.message + ". Nothing was added; try again.");
       });
     });
     function upStop() {
-      if (!up) return false;
-      up.stopped = true;
-      if (up.xhr) up.xhr.abort();
-      if (up.id) upJson(upForm.dataset.base + "/data/uploads/" + up.id + "/cancel").catch(function () { /* the hourly sweep clears it */ });
+      var me = up;
+      if (!me) return false;
+      me.stopped = true;
+      if (me.xhr) me.xhr.abort();
+      if (me.id) upJson(upForm.dataset.base + "/data/uploads/" + me.id + "/cancel").catch(function (e) { if (e.status === 409 && up === null) upError("Too late to cancel: the file was already being added. Reload to see it."); });
       upReset();
       upError("Upload cancelled. Nothing was added.");
       return true;

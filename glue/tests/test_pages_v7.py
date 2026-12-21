@@ -71,7 +71,7 @@ def test_only_hiredue_people_and_founders_see_and_use_upload(site, monkeypatch):
 @pytest.mark.parametrize("change, words", [
     ({"filename": "notes.pdf", "content_type": "application/pdf"}, "not a file the recorder takes"),
     ({"filename": "call.mp4", "content_type": "video/quicktime"}, "does not match"),
-    ({"filename": "call.mov", "content_type": ""}, "does not match"),
+    ({"filename": "call.mov", "content_type": "audio/mpeg"}, "does not match"),
     ({"size": 0}, "empty"),
     ({"size": 9 * 1024**3}, "limit is 8 GB"),
     ({"size": "lots"}, "size is missing"),
@@ -103,6 +103,24 @@ def test_an_unknown_folder_is_refused_before_anything_is_signed(site):
 
 # Complete: the blob is checked and becomes a recording.
 
+class Storage:
+    """RecordingBlobs' storage calls, faked: sizes by blob name, copies made by finalize_upload, deletes."""
+
+    def __init__(self, monkeypatch, size=None):
+        self.sizes, self.copies, self.deleted = {}, [], []
+        self.default = size
+        store = self
+        monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: store.sizes.get(name, store.default if name.startswith("uploads/") else None))
+
+        def finalize(self, src, dst, expect):
+            store.copies.append((src, dst))
+            store.sizes[dst] = store.sizes.pop(src, store.default)
+            return store.sizes[dst]
+
+        monkeypatch.setattr(RecordingBlobs, "finalize_upload", finalize)
+        monkeypatch.setattr(RecordingBlobs, "delete_upload", lambda self, name: store.deleted.append(name) or True)
+
+
 def start(client, **change):
     r = client.post("/data/uploads", json={**GOOD, **change}, headers=JSON)
     assert r.status_code == 201, r.text
@@ -114,8 +132,8 @@ def test_complete_makes_a_recording_from_the_blob(site, monkeypatch):
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=JSON).json()
     started = start(client, folder_ids=[folder["id"]])
     assert started["block_bytes"] == 8 * 1024 * 1024 and started["expires_in_s"] == 3 * 3600
-    sizes = {}
-    monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: sizes.get(name))
+    storage = Storage(monkeypatch)
+    sizes = storage.sizes
     r = client.post(f"/data/uploads/{started['id']}/complete", headers=JSON)
     assert r.status_code == 409 and worker.queued == []  # nothing in storage yet
     record = app_mod.UploadStore(worker.jobs._path).get(started["id"])
@@ -128,7 +146,9 @@ def test_complete_makes_a_recording_from_the_blob(site, monkeypatch):
     assert bot_id.startswith("up_") and r.json()["url"] == f"/r/{bot_id}"
     assert worker.queued == [("recording", bot_id)]
     st = worker.jobs.state(bot_id)
-    assert st["source"] == "upload" and st["uploaded_by"] == "a@hiredue.com" and st["blob_name"] == record["blob_name"]
+    assert st["source"] == "upload" and st["uploaded_by"] == "a@hiredue.com" and st["blob_name"] == f"uploaded/{bot_id}.mp4"
+    assert storage.copies == [(record["blob_name"], f"uploaded/{bot_id}.mp4")]  # every later reader uses the copy the write link cannot reach
+    assert app_mod.UploadStore(worker.jobs._path).get(started["id"])["bot_id"] == bot_id
     assert st["meta"]["title"] == "Acme call" and st["meta"]["date"] == "2026-12-18" and st["meta"]["start_time"] == "2026-12-18T10:00:00+00:00"
     assert [p["email"] for p in st["event"]["people"]] == ["a@hiredue.com", "rahul@acme.in", "b@hiredue.com"]
     assert st["upload"]["size"] == GOOD["size"] and st["upload"]["audio_only"] is False and "video_missing" not in st
@@ -143,7 +163,7 @@ def test_complete_makes_a_recording_from_the_blob(site, monkeypatch):
 def test_an_audio_upload_is_transcript_only(site, monkeypatch):
     client, worker = site
     s = start(client, filename="voice memo.m4a", content_type="audio/x-m4a")
-    monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: GOOD["size"])
+    Storage(monkeypatch, GOOD["size"])
     bot_id = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).json()["bot_id"]
     st = worker.jobs.state(bot_id)
     assert st["video_missing"] is True and st["upload"]["audio_only"] and st["upload"]["serve_type"] == "audio/mp4"
@@ -279,7 +299,7 @@ class FakeBlobs:
 
 def seed_upload(jobs, bot_id="up_test1", filename="Acme call.mp4"):
     up_row = {"id": "u1", "filename": filename, "content_type": "video/mp4", "title": "Acme call", "start_time": "2026-12-18T10:00:00+00:00", "people": [], "blob_name": f"uploads/u1/{up.safe_name(filename)}"}
-    jobs.seed(bot_id, **up.job_state(up_row, "a@hiredue.com", 100, lambda e: e.split("@")[0].title()))
+    jobs.seed(bot_id, **up.job_state({**up_row, "created_by": "a@hiredue.com"}, 100, lambda e: e.split("@")[0].title(), up.final_blob(bot_id, filename)))
     return bot_id
 
 
@@ -359,7 +379,10 @@ def test_an_audio_upload_skips_the_video_and_a_bot_in_a_call_pauses_the_cut(tmp_
     assert proc2.process(bot2) is False and jobs2.get(bot2)["status"] == "queued"  # back in the queue, no error, no try used up
 
 
-def test_nothing_with_an_up_id_reaches_attendee(tmp_path):
+def test_nothing_with_an_up_id_reaches_attendee(tmp_path, monkeypatch):
+    from recorder_glue import pipeline as pipeline_mod
+
+    monkeypatch.setattr(pipeline_mod.shutil, "disk_usage", lambda p: type("U", (), {"free": 100 * 1024**3})())
     seen = []
     client = AttendeeClient("http://attendee", "k")
     client._http = httpx.Client(base_url="http://attendee/api/v1", transport=httpx.MockTransport(lambda req: seen.append(req.url.path) or httpx.Response(200, json={})))
@@ -379,7 +402,7 @@ def test_nothing_with_an_up_id_reaches_attendee(tmp_path):
     got = []
     p.download = lambda url, path: got.append(url) or open(path, "wb").write(b"mp4")
     p._mp4(bot)
-    assert got[0].startswith("https://stmeetrec.blob.core.windows.net/recordings/uploads/u1/") and att.recording_calls == 0
+    assert got[0].startswith("https://stmeetrec.blob.core.windows.net/recordings/uploaded/up_y.mp4") and att.recording_calls == 0
 
 
 def test_the_worker_routes_uploads_to_their_own_lane(tmp_path, monkeypatch):
@@ -396,7 +419,7 @@ def test_the_worker_routes_uploads_to_their_own_lane(tmp_path, monkeypatch):
 def test_retry_of_a_failed_upload_goes_back_through_the_queue(site, monkeypatch):
     client, worker = site
     s = start(client)
-    monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: GOOD["size"])
+    Storage(monkeypatch, GOOD["size"])
     bot = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).json()["bot_id"]
     worker.jobs.mark(bot, "failed", error="RuntimeError: transcription answered 500")
     worker.queued.clear()
@@ -444,7 +467,7 @@ def test_an_upload_thumbnail_is_a_tenth_of_the_way_in_without_asking_attendee(tm
 def test_an_upload_has_a_tag_on_its_card_and_says_who_uploaded_it(site, monkeypatch):
     client, worker = site
     s = start(client)
-    monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: GOOD["size"])
+    Storage(monkeypatch, GOOD["size"])
     bot = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).json()["bot_id"]
     worker.jobs.save_state(bot, transcript_lines=["[00:00:01] Speaker: hello"], notes_md="## Summary\n- Pilot scope agreed.", duration_s=840)
     worker.jobs.mark(bot, "done")
@@ -454,7 +477,7 @@ def test_an_upload_has_a_tag_on_its_card_and_says_who_uploaded_it(site, monkeypa
     assert "Uploaded by A" in watch and "Speaker" in watch and worker.queued == [("recording", bot)]  # the page did not ask for a video-shift backfill
     r = client.get(f"/r/{bot}/download", headers=ME, follow_redirects=False)
     loc = unquote(r.headers["location"])
-    assert r.status_code == 302 and "/recordings/uploads/" in loc and "2026-12-18 Acme call.mp4" in loc
+    assert r.status_code == 302 and f"/recordings/uploaded/{bot}.mp4" in loc and "2026-12-18 Acme call.mp4" in loc
     # Every on-demand action may run on it, as on a bot's recording.
     for action in ("youtube", "doc", "drive_share", "notes"):
         assert client.post(f"/r/{bot}/actions/{action}", headers=JSON).status_code == 200, action
@@ -465,7 +488,7 @@ def test_an_upload_has_a_tag_on_its_card_and_says_who_uploaded_it(site, monkeypa
 def test_a_mov_upload_is_served_as_quicktime_under_its_own_extension(site, monkeypatch):
     client, worker = site
     s = start(client, filename="screen.mov", content_type="video/quicktime")
-    monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: GOOD["size"])
+    Storage(monkeypatch, GOOD["size"])
     bot = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).json()["bot_id"]
     loc = unquote(client.get(f"/r/{bot}/download", headers=ME, follow_redirects=False).headers["location"])
     assert "rsct=video/quicktime" in loc and ".mov" in loc
@@ -598,3 +621,173 @@ def test_the_health_page_shows_the_cached_readings_without_reading_anything(site
     assert "300 GB" in html and "412 recordings" in html and "as of 11:45" in html
     assert 'class="usage-value text-warn-foreground"' in html and 'class="usage-value text-danger-foreground"' in html and ">High<" in html and ">Critical<" in html
     assert html.count("<polyline") == 2 and "meter-ok" in html
+
+
+# Review fixes.
+
+def test_cancel_is_refused_while_the_upload_is_being_finished(site, monkeypatch):
+    client, worker = site
+    s = start(client)
+    storage = Storage(monkeypatch, GOOD["size"])
+    store = app_mod.UploadStore(worker.jobs._path)
+    assert store.claim(s["id"])  # a /complete is in flight
+    r = client.post(f"/data/uploads/{s['id']}/cancel", headers=JSON)
+    assert r.status_code == 409 and r.json()["status"] == "completing" and storage.deleted == []
+    store.release(s["id"])
+    # A cancel that lands between the copy and the final write leaves no recording behind.
+    real_finish = app_mod.UploadStore.finish
+    monkeypatch.setattr(app_mod.UploadStore, "finish", lambda self, uid, bot: (store.set_status(uid, "cancelled"), real_finish(self, uid, bot))[1])
+    r = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON)
+    assert r.status_code == 409 and worker.queued == [] and not [j for j in worker.jobs.listing() if j["bot_id"].startswith("up_")]
+
+
+def test_the_uploader_is_who_started_the_upload_not_who_finished_it(site, monkeypatch):
+    client, worker = site
+    s = start(client)  # a@hiredue.com
+    Storage(monkeypatch, GOOD["size"])
+    founder = {**as_user("shivam.kasera@hiredue.com"), "Accept": "application/json"}
+    bot = client.post(f"/data/uploads/{s['id']}/complete", headers=founder).json()["bot_id"]
+    st = worker.jobs.state(bot)
+    assert st["uploaded_by"] == "a@hiredue.com" and st["organizer"] == "a@hiredue.com" and st["meta"]["requested_by"] == "a@hiredue.com"
+    assert st["event"]["people"][0]["email"] == "a@hiredue.com" and "shivam.kasera@hiredue.com" not in [p["email"] for p in st["event"]["people"]]
+
+
+def test_the_sweep_never_touches_a_row_with_a_recording(tmp_path):
+    store = up.UploadStore(str(tmp_path / "j.sqlite3"))
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    req = up.check_request({"filename": "a.mp4", "size": 1, "content_type": "video/mp4"}, now)
+    row = store.create(req, "a@hiredue.com", now=now - timedelta(hours=30))
+    store.claim(row["id"])
+    assert store.finish(row["id"], "up_x") and not store.finish(row["id"], "up_y")
+    store.set_status(row["id"], "completing")  # even if a row were stuck mid-way, its bot_id protects it
+
+    class Blobs:
+        def delete_upload(self, name):
+            raise AssertionError("deleted a recording's blob")
+
+    assert up.sweep(store, Blobs(), now) == 0
+
+
+def test_an_empty_mime_type_is_fine_for_any_listed_extension():
+    now = datetime(2026, 12, 21, tzinfo=timezone.utc)
+    for name in ("call.mov", "memo.m4a", "a.mp4", "a.webm", "a.mp3", "a.wav"):
+        assert up.check_request({"filename": name, "size": 10, "content_type": ""}, now)["content_type"] == ""
+    with pytest.raises(ValueError):
+        up.check_request({"filename": "notes.pdf", "size": 10, "content_type": ""}, now)
+    st = up.job_state({"id": "u", "filename": "call.mov", "content_type": "", "title": "t", "start_time": now.isoformat(), "people": [], "created_by": "a@hiredue.com"}, 10, str, "uploaded/up_a.mov")
+    assert st["upload"]["content_type"] == "video/quicktime" and st["upload"]["serve_type"] == "video/quicktime"
+
+
+def test_a_final_sliver_of_audio_is_not_sent(tmp_path):
+    media = FakeMedia(chunks=(600.0, 0.3))
+    sent = []
+    proc, jobs, _, _ = processor(tmp_path, media, lambda path, prompt: sent.append(os.path.basename(path)) or {"text": "Hi."})
+    bot = seed_upload(jobs)
+    assert proc.process(bot)
+    assert sent == ["chunk_0000.mp3"] and jobs.state(bot)["transcript_lines"] == ["[00:00:00] Speaker: Hi."]
+
+
+def test_finalize_copies_inside_the_account_checks_the_size_and_deletes_the_original(monkeypatch):
+    blobs = RecordingBlobs("stmeetrec", KEY, "recordings")
+    calls = []
+
+    class Client:
+        def __init__(self, name, status=("pending", "success"), size=100):
+            self.name, self.status, self.size = name, list(status), size
+
+        def start_copy_from_url(self, url):
+            calls.append(("copy", self.name, urlsplit(url).path))
+            return {"copy_status": self.status.pop(0), "copy_id": "c1"}
+
+        def get_blob_properties(self):
+            st = self.status.pop(0) if self.status else "success"
+            return type("P", (), {"size": self.size, "copy": type("C", (), {"status": st})()})()
+
+        def abort_copy(self, cid):
+            calls.append(("abort", self.name))
+
+        def delete_blob(self):
+            calls.append(("delete", self.name))
+
+    clients = {"uploaded/up_a.mp4": Client("uploaded/up_a.mp4"), "uploads/u/a.mp4": Client("uploads/u/a.mp4")}
+    monkeypatch.setattr(RecordingBlobs, "_client", lambda self, name: clients[name])
+    assert blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, sleep=lambda s: None) == 100
+    assert calls == [("copy", "uploaded/up_a.mp4", "/recordings/uploads/u/a.mp4"), ("delete", "uploads/u/a.mp4")]
+    calls.clear()
+    clients["uploaded/up_a.mp4"] = Client("uploaded/up_a.mp4", status=["pending"] * 10)
+    with pytest.raises(RuntimeError, match="longer than 3s"):
+        blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, timeout_s=3, sleep=lambda s: None)
+    assert ("abort", "uploaded/up_a.mp4") in calls and ("delete", "uploaded/up_a.mp4") in calls and ("delete", "uploads/u/a.mp4") not in calls
+    calls.clear()
+    clients["uploaded/up_a.mp4"] = Client("uploaded/up_a.mp4", status=["success"], size=99)
+    with pytest.raises(RuntimeError, match="99 bytes"):
+        blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, sleep=lambda s: None)
+    assert ("delete", "uploads/u/a.mp4") not in calls
+    with pytest.raises(ValueError):
+        blobs.finalize_upload("bot_1-rec.mp4", "uploaded/x.mp4", 1)
+    with pytest.raises(ValueError):
+        blobs.upload_url("uploaded/up_a.mp4")  # the final copy never gets a write link
+
+
+def test_a_failed_copy_leaves_the_upload_pending_and_makes_no_recording(site, monkeypatch):
+    client, worker = site
+    s = start(client)
+    Storage(monkeypatch, GOOD["size"])
+    monkeypatch.setattr(RecordingBlobs, "finalize_upload", lambda self, *a: (_ for _ in ()).throw(RuntimeError("copying the upload took longer than 120s")))
+    r = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON)
+    assert r.status_code == 502 and "longer than 120s" in r.json()["detail"] and worker.queued == []
+    assert app_mod.UploadStore(worker.jobs._path).get(s["id"])["status"] == "pending"
+
+
+def test_youtube_and_drive_delete_an_uploads_local_copy_and_check_the_disk_first(tmp_path, monkeypatch):
+    from recorder_glue import pipeline as pipeline_mod
+
+    free = {"bytes": 100 * 1024**3}
+    monkeypatch.setattr(pipeline_mod.shutil, "disk_usage", lambda p: type("U", (), {"free": free["bytes"]})())
+    p, att, g, jobs = make_pipeline(tmp_path)
+    p.blobs = FakeBlobs()
+    bot = seed_upload(jobs, "up_mov", "screen.mov")
+    jobs.save_state(bot, notes_md="## Summary\n- x", transcript_lines=["[00:00:01] Speaker: x"])
+    jobs.mark(bot, "done")
+    seen = []
+    p.download = lambda url, path: seen.append(path) or open(path, "wb").write(b"mov")
+    p.run_action(bot, "drive_share")
+    assert seen[0].endswith("/up_mov.mov.part") and g.drive_uploads[0][0].endswith(".mov") and g.drive_uploads[0][2] == "video/quicktime"
+    assert not [n for n in os.listdir(p.s.work_dir) if n.startswith("up_mov")]  # gone as soon as the action ended
+    jobs.save_state(bot, upload={**jobs.state(bot)["upload"], "size": 4 * 1024**3})
+    free["bytes"] = 8 * 1024**3  # 4 GB file + 5 GB margin does not fit
+    with pytest.raises(RuntimeError, match="Not enough disk"):
+        p.run_action(bot, "youtube")
+    assert jobs.state(bot)["actions"]["youtube"]["status"] == "failed" and len(seen) == 1
+    # A bot's ordinary MP4 stays for the next action; one over 1 GB does not.
+    monkeypatch.setattr(pipeline_mod, "BIG_LOCAL_BYTES", 2)
+    os.makedirs(tmp_path / "two")
+    p2, _, g2, jobs2 = make_pipeline(tmp_path / "two")
+    p2.run("bot_1")
+    p2.run_action("bot_1", "drive_share")
+    assert not os.path.exists(os.path.join(p2.s.work_dir, "bot_1.mp4"))
+
+
+def test_the_container_count_leaves_out_uploads_still_arriving(monkeypatch):
+    from azure.storage.blob import ContainerClient
+
+    names = [("bot_1-rec.mp4", 100), ("uploaded/up_a.mov", 50), ("thumbs/bot_1.jpg", 5), ("uploads/u9/b.mp4", 70)]
+    monkeypatch.setattr(ContainerClient, "list_blobs", lambda self: [type("B", (), {"name": n, "size": z})() for n, z in names])
+    u = RecordingBlobs("stmeetrec", KEY, "recordings").usage()
+    assert u["recordings"] == 2 and u["recording_bytes"] == 150 and u["thumb_bytes"] == 5 and u["in_progress"] == 1 and u["in_progress_bytes"] == 70 and u["bytes"] == 225
+
+
+def test_the_health_page_survives_zero_totals(site, monkeypatch, tmp_path):
+    client, worker = site
+    monkeypatch.setattr(app_mod, "_health", lambda request: {"ready": True, "verdict": "READY", "warnings": [], "checked_at": "now", "checks": {}})
+    d = proc_dir(tmp_path)
+    (d / "meminfo").write_text("MemTotal: 0 kB\nMemAvailable: 0 kB\n")
+    s = usage.UsageSampler(proc=str(d), data_path=str(tmp_path))
+    monkeypatch.setattr(usage.os, "statvfs", lambda p: type("V", (), {"f_blocks": 0, "f_bfree": 0, "f_bavail": 0, "f_frsize": 4096})())
+    snap = s.sample()
+    assert snap["memory_pct"] is None and snap["disk_pct"] is None
+    worker.usage = s
+    s.blob = {"bytes": 10, "recordings": 1, "recording_bytes": 10, "thumb_bytes": 0, "in_progress": 2, "in_progress_bytes": 3 * 1024**3, "at": 1766300000.0}
+    html = client.get("/status", headers=HTML).text
+    assert "Resources" in html and "2 uploads still arriving (3.0 GB)" in html
+    assert usage.disk_check(s.snapshot())["ok"]

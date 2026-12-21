@@ -10,8 +10,10 @@ import html
 import logging
 import os
 import re
+import shutil
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
@@ -463,7 +465,8 @@ class RecordingPipeline:
         if "video_id" not in st:
             doc = st.get("doc")
             description = video_description(doc_title, doc["id"], date) if doc else plain_video_description(date, self.watch_url(bot_id))
-            video_id = self.google.upload_video(self._mp4(bot_id), doc_title, description, privacy=self.s.youtube_privacy)
+            with self._local_video(bot_id) as path:
+                video_id = self.google.upload_video(path, doc_title, description, privacy=self.s.youtube_privacy)
             # Saved before the playlist call, with video_playlisted False, so a crash between the two neither uploads again nor skips the playlist.
             st = self.jobs.save_state(bot_id, video_id=video_id, video_described=bool(doc), video_playlisted=False)
         if st.get("video_playlisted") is False:
@@ -516,20 +519,69 @@ class RecordingPipeline:
         if "drive_file" not in st:
             folder = self.google.ensure_folder(month, self.s.drive_root_folder_id or None)
             up = st.get("upload") or {}
-            f = self.google.upload_file(self._mp4(bot_id), f"{doc_title}{up.get('ext') or '.mp4'}", folder, up.get("serve_type") or "video/mp4")
+            with self._local_video(bot_id) as path:
+                f = self.google.upload_file(path, f"{doc_title}{up.get('ext') or '.mp4'}", folder, up.get("serve_type") or "video/mp4")
             st = self.jobs.save_state(bot_id, drive_file={"id": f["id"], "link": f["link"], "public": False})
         if not st["drive_file"].get("public"):
             self.google.share_with_anyone(st["drive_file"]["id"], "reader")
             self.jobs.save_state(bot_id, drive_file={**st["drive_file"], "public": True})
 
+    def _local_path(self, bot_id: str) -> str:
+        """<work_dir>/<bot id><ext>: .mp4 for a bot's recording, the file's own extension (.mov, .webm, .mkv) for an upload, so YouTube and Drive get what it really is."""
+        ext = ((self.jobs.state(bot_id).get("upload") or {}).get("ext") or ".mp4") if is_upload_id(bot_id) else ".mp4"
+        return os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}{ext if ext in LOCAL_EXTS else '.mp4'}")
+
+    @contextmanager
+    def _local_video(self, bot_id: str):
+        """The video on local disk for one YouTube or Drive upload. When the last action using it finishes, an upload's copy or any file over BIG_LOCAL_BYTES is deleted straight away: those can be several GB, and Blob storage keeps the original. A bot's ordinary MP4 stays for keep_mp4_days so the next action reuses it."""
+        path = self._local_path(bot_id)
+        with _users_lock:
+            _users[path] = _users.get(path, 0) + 1
+        try:
+            yield self._mp4(bot_id)
+        finally:
+            with _users_lock:
+                _users[path] -= 1
+                last = _users[path] == 0
+                if last:
+                    del _users[path]
+                try:
+                    if last and os.path.exists(path) and (is_upload_id(bot_id) or os.path.getsize(path) > BIG_LOCAL_BYTES):
+                        os.remove(path)
+                        log.info("bot %s: removed the local copy %s after the upload", bot_id, path)
+                except OSError as e:
+                    log.warning("bot %s: could not remove %s: %s", bot_id, path, e)
+
+    def _expected_size(self, bot_id: str) -> int | None:
+        """Bytes the download will take: an upload's recorded size, else the blob's size when storage can be asked; None when nobody can say."""
+        st = self.jobs.state(bot_id)
+        if (st.get("upload") or {}).get("size"):
+            return int(st["upload"]["size"])
+        if st.get("blob_name") and self.blobs and self.blobs.configured:
+            try:
+                return self.blobs.size(st["blob_name"])
+            except Exception as e:  # noqa: BLE001
+                log.warning("bot %s: could not read the video's size: %s", bot_id, e)
+        return None
+
+    def _check_room(self, bot_id: str) -> None:
+        """Refuses a download that would leave less than DISK_MARGIN_BYTES free on the VM disk, where Attendee also writes live recordings."""
+        size = self._expected_size(bot_id)
+        if not size:
+            return
+        free = shutil.disk_usage(self.s.work_dir).free
+        if free < size + DISK_MARGIN_BYTES:
+            raise RuntimeError(f"Not enough disk on the VM to copy this video: it is {size / 1024**3:.1f} GB and the VM keeps {DISK_MARGIN_BYTES // 1024**3} GB spare, but only {free / 1024**3:.1f} GB is free. Free some space (see Health) and try again.")
+
     def _mp4(self, bot_id: str) -> str:
-        """The recording on local disk, downloaded once and reused by the next action for keep_mp4_days. Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete."""
+        """The recording on local disk, downloaded once and reused by a second action running at the same time (and, for a bot's small MP4, for keep_mp4_days). Written under a .part name first so a crash mid-download never leaves a truncated file that looks complete. Checks the disk has room first."""
         os.makedirs(self.s.work_dir, exist_ok=True)
-        path = os.path.join(self.s.work_dir, f"{re.sub(r'[^A-Za-z0-9_-]', '', bot_id)}.mp4")
+        path = self._local_path(bot_id)
         with _download_lock(path):
             # YouTube and Drive actions run on different threads; the lock makes the second one wait for the first download instead of writing the same .part file.
             if os.path.exists(path) and os.path.getsize(path) > 0:
                 return path
+            self._check_room(bot_id)
             url = self._recording_url(bot_id)
             if not url:
                 raise RuntimeError(f"Attendee has no recording file for bot {bot_id}")
@@ -568,7 +620,7 @@ class RecordingPipeline:
         try:
             for name in os.listdir(self.s.work_dir):
                 path = os.path.join(self.s.work_dir, name)
-                if (name.endswith(".mp4") or name.endswith(".mp4.part")) and os.path.getmtime(path) < cutoff:
+                if name.removesuffix(".part").endswith(LOCAL_EXTS) and os.path.isfile(path) and os.path.getmtime(path) < cutoff:
                     os.remove(path)
         except OSError:
             pass
@@ -580,6 +632,12 @@ class RecordingPipeline:
                     return ev
         return None
 
+
+LOCAL_EXTS = (".mp4", ".m4v", ".mov", ".webm", ".mkv")
+BIG_LOCAL_BYTES = 1024**3  # over 1 GB a local copy is deleted as soon as the action that needed it ends
+DISK_MARGIN_BYTES = 5 * 1024**3
+_users_lock = threading.Lock()
+_users: dict[str, int] = {}  # local video path -> actions using it now, so YouTube finishing does not delete the file under a running Drive upload
 
 _locks_guard = threading.Lock()
 _locks: dict[str, threading.Lock] = {}

@@ -251,5 +251,7 @@ def disk_check(snapshot: dict[str, Any] | None) -> dict[str, Any]:
     pct, d = snap.get("disk_pct"), snap.get("disk")
     if pct is None or not d:
         return {"ok": True, "detail": "not measured yet; the first reading comes within a minute of start-up"}
+    if not isinstance(pct, (int, float)):
+        return {"ok": True, "detail": "disk size reads as zero; nothing to judge"}
     detail = f"{pct:.0f}% used: {human_bytes(d['used'])} of {human_bytes(d['used'] + d['free'])} on {snap.get('disk_path')}"
     return {"ok": pct <= THRESHOLDS["disk"][0], "detail": detail}

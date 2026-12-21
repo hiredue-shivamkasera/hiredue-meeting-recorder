@@ -29,7 +29,7 @@ import httpx
 
 from . import glossary as glossary_mod
 from .attendee import UPLOAD_ID_PREFIX, is_upload_id
-from .blob import UPLOAD_PREFIX
+from .blob import FINAL_PREFIX, UPLOAD_PREFIX
 from .thumbs import NICE, Interrupted, _run, _run_interruptible, scrub, serve_type
 from .transcript import _hms
 
@@ -43,8 +43,8 @@ SWEEP_EVERY_S = 3600
 MAX_TITLE = 200
 MAX_PEOPLE = 50
 
-# Extension -> content types a browser may report for it. An empty type is accepted only for .mkv, which Chrome and Safari often cannot name.
-VIDEO_TYPES = {".mp4": ("video/mp4",), ".m4v": ("video/mp4", "video/x-m4v"), ".mov": ("video/quicktime",), ".webm": ("video/webm",), ".mkv": ("video/x-matroska", "video/matroska", "application/x-matroska", "")}
+# Extension -> content types a browser may report for it. A browser that cannot name the type sends "" (Chrome on Windows does for .mov and .m4a), which is accepted for any extension on this list.
+VIDEO_TYPES = {".mp4": ("video/mp4",), ".m4v": ("video/mp4", "video/x-m4v"), ".mov": ("video/quicktime",), ".webm": ("video/webm",), ".mkv": ("video/x-matroska", "video/matroska", "application/x-matroska")}
 AUDIO_TYPES = {".m4a": ("audio/mp4", "audio/x-m4a", "audio/m4a", "audio/aac"), ".mp3": ("audio/mpeg", "audio/mp3"), ".wav": ("audio/wav", "audio/x-wav", "audio/wave", "audio/vnd.wave")}
 ACCEPT = ",".join([*VIDEO_TYPES, *AUDIO_TYPES, "video/mp4", "video/quicktime", "video/webm", "video/x-matroska", "audio/mp4", "audio/mpeg", "audio/wav"])
 # What the stream and download links say the file is, by extension; a .mov served as video/mp4 still plays in Chrome, but the right type lets Safari and players pick the right decoder.
@@ -59,6 +59,7 @@ API_FILE_LIMIT = 25 * 1024 * 1024
 TRANSCRIBE_TIMEOUT_S = 600
 TRANSCRIBE_TRIES = 3
 SPEAKER = "Speaker"
+MIN_LAST_CHUNK_S = 0.5  # the segment muxer can leave a sliver at the end; the API refuses audio that short
 LINE_CHARS = 240  # a text-only answer is cut into lines about this long, roughly one spoken turn
 BUSY_WAIT_S = 60
 
@@ -109,7 +110,7 @@ def check_request(body: dict[str, Any], now: datetime) -> dict[str, Any]:
     if not allowed:
         raise ValueError(f"{filename} is not a file the recorder takes. Upload a video (.mp4, .mov, .webm, .mkv) or audio (.m4a, .mp3, .wav).")
     ctype = str(body.get("content_type") or "").strip().lower()
-    if ctype not in allowed:
+    if ctype and ctype not in allowed:
         raise ValueError(f"{filename} says it is {ctype or 'an unknown type'}, which does not match a {ext} file.")
     try:
         size = int(body.get("size"))
@@ -178,10 +179,29 @@ class UploadStore:
         with self._lock, self._conn() as c:
             return c.execute("UPDATE uploads SET status = 'completing' WHERE id = ? AND status = 'pending'", (uid,)).rowcount == 1
 
+    def finish(self, uid: str, bot_id: str) -> bool:
+        """completing -> complete with the recording's id, only if nothing (a cancel) changed it meanwhile. Done before the job is seeded, so the sweep never sees a row with a recording as abandoned."""
+        with self._lock, self._conn() as c:
+            return c.execute("UPDATE uploads SET status = 'complete', bot_id = ? WHERE id = ? AND status = 'completing'", (bot_id, uid)).rowcount == 1
+
+    def release(self, uid: str) -> None:
+        """completing -> pending after a failed check, so Finish can be tried again."""
+        with self._lock, self._conn() as c:
+            c.execute("UPDATE uploads SET status = 'pending' WHERE id = ? AND status = 'completing'", (uid,))
+
+    def cancel(self, uid: str) -> bool:
+        """pending -> cancelled. A row that is completing or complete is not cancelled: its file is being, or has been, made into a recording."""
+        with self._lock, self._conn() as c:
+            return c.execute("UPDATE uploads SET status = 'cancelled' WHERE id = ? AND status = 'pending'", (uid,)).rowcount == 1
+
+    def abandon(self, uid: str) -> None:
+        with self._lock, self._conn() as c:
+            c.execute("UPDATE uploads SET status = 'abandoned' WHERE id = ? AND bot_id IS NULL AND status <> 'complete'", (uid,))
+
     def stale(self, before: datetime) -> list[dict[str, Any]]:
-        """Uploads that never finished (pending, cancelled, or stuck completing) started before `before`."""
+        """Uploads that never finished (pending, cancelled, or stuck completing) started before `before`. A row with a bot_id belongs to a recording and is never stale."""
         with self._conn() as c:
-            rows = c.execute("SELECT id FROM uploads WHERE status IN ('pending', 'cancelled', 'completing') AND created_at < ?", (before.isoformat(),)).fetchall()
+            rows = c.execute("SELECT id FROM uploads WHERE status IN ('pending', 'cancelled', 'completing') AND bot_id IS NULL AND created_at < ?", (before.isoformat(),)).fetchall()
         return [self.get(r["id"]) for r in rows]  # type: ignore[misc]
 
 
@@ -195,13 +215,19 @@ def sweep(store: UploadStore, blobs: Any, now: datetime | None = None) -> int:
         except Exception as e:  # noqa: BLE001
             log.warning("upload %s: could not delete abandoned blob: %s", u["id"], e)
             continue
-        store.set_status(u["id"], "abandoned")
+        store.abandon(u["id"])
         done += 1
     return done
 
 
-def job_state(up: dict[str, Any], user: str, size: int, pretty: Callable[[str], str]) -> dict[str, Any]:
-    """The job state an upload starts with: the same keys the pipeline writes for a bot, so every page and action reads it the same way. The uploader and the people named get access as invitees do (event.people)."""
+def final_blob(bot_id: str, filename: str) -> str:
+    """Where /complete copies the file: uploaded/<bot id><ext>, a name no write link was ever signed for."""
+    return f"{FINAL_PREFIX}{bot_id}{re.sub(r'[^a-z0-9.]', '', extension(filename))}"
+
+
+def job_state(up: dict[str, Any], size: int, pretty: Callable[[str], str], blob_name: str) -> dict[str, Any]:
+    """The job state an upload starts with: the same keys the pipeline writes for a bot, so every page and action reads it the same way. The uploader is whoever started the upload (created_by), not whoever finished it; they and the people named get access as invitees do (event.people). blob_name is the final copy (final_blob)."""
+    user = up["created_by"]
     start = datetime.fromisoformat(up["start_time"]).astimezone(IST)
     people = [{"email": e, "name": pretty(e)} for e in [user, *up["people"]]]
     seen: set[str] = set()
@@ -210,13 +236,13 @@ def job_state(up: dict[str, Any], user: str, size: int, pretty: Callable[[str], 
     return {
         "source": "upload",
         "uploaded_by": user,
-        "upload": {"id": up["id"], "filename": up["filename"], "size": size, "content_type": up["content_type"], "ext": ext, "serve_type": SERVE_TYPE.get(ext, "video/mp4"), "audio_only": ext in AUDIO_TYPES},
+        "upload": {"id": up["id"], "filename": up["filename"], "size": size, "content_type": up["content_type"] or SERVE_TYPE.get(ext, ""), "ext": ext, "serve_type": SERVE_TYPE.get(ext, "video/mp4"), "audio_only": ext in AUDIO_TYPES},
         "meta": {"title": up["title"], "date": start.strftime("%Y-%m-%d"), "month": start.strftime("%Y-%m"), "event_id": "", "meeting_url": "", "start_time": up["start_time"], "requested_by": user},
         "event": {"people": people, "calendar_link": "", "agenda": f"Uploaded by {pretty(user)} from {up['filename']}."},
         "series_id": "",
         "organizer": user,
         "attended": [],
-        "blob_name": up["blob_name"],
+        "blob_name": blob_name,
         "video_shift_s": 0.0,  # the transcript is timed from the file itself, so transcript time is video time
         "times_backfilled": True,
         **({"video_missing": True, "video_checked_at": datetime.now(timezone.utc).isoformat()} if ext in AUDIO_TYPES else {}),
@@ -419,6 +445,10 @@ class UploadProcessor:
         try:
             _run_interruptible(self.popen, extract_command(self._url(st), tmp), self.busy)
             chunks = sorted(os.path.join(tmp, n) for n in os.listdir(tmp) if n.endswith(".mp3"))
+            if len(chunks) > 1:
+                tail = float(_run(self.run, chunk_duration_command(chunks[-1])).strip() or 0)
+                if tail < MIN_LAST_CHUNK_S:
+                    chunks.pop()
             if not chunks:
                 raise RuntimeError("ffmpeg produced no audio")
             prompt = glossary_mod.transcription_prompt(glossary_mod.load(self.jobs))
