@@ -416,19 +416,33 @@ def test_the_watch_page_offers_regenerate_and_says_the_doc_keeps_its_text(site):
 
 # Watch page layout.
 
-def test_the_four_ways_out_share_one_line_and_the_rest_sit_below(site):
+def test_the_action_box_is_one_row_and_the_quiet_buttons_sit_on_the_lines_above(site):
     client, worker = site
     _seed(worker)
     html = client.get("/r/bot_03", headers=HTML).text
-    row = re.search(r'<div class="act-row">(.*?)</div>\s*<div class="act-sub">(.*?)</div>', html, re.S)
-    main, sub = row.group(1), row.group(2)
+    box = re.search(r'<div id="actions"(.*?)<section', html, re.S).group(1)
+    main = re.search(r'<div class="act-row">(.*?)</div>', box, re.S).group(1)
+    assert "act-sub" not in html and box.count('class="act-row"') == 1
     for words in ("Download", "Upload to YouTube", "Upload to Drive", "Create Google Doc"):
         assert f">{words}</span>" in main, words
-    for words in ("Email notes", "Folders", "Access"):
-        assert words in sub and words not in re.sub(r'aria-label="[^"]*"|title="[^"]*"', "", main), words
     assert 'aria-label="Upload to YouTube"' in main  # icon-only on a narrow bar still says what it does
+    people = re.search(r'data-people-line>(.*?)<div class="watch-line" data-folder-line>', html, re.S).group(1)
+    folder = re.search(r'data-folder-line>(.*?)</div>\s*</div>', html, re.S).group(1)
+    assert "Email notes" in people and 'href="#access"' in people and "attended" in people
+    assert 'href="#folder-picker"' in folder and ">Folders" in folder
+    for words in ("Email notes", 'href="#access"', 'href="#folder-picker"'):
+        assert words not in box, words
     css = open(app_mod.os.path.join(app_mod.os.path.dirname(app_mod.__file__), "static", "app.css")).read()
     assert ".act-row{" in css and "flex-wrap:nowrap" in css.split(".act-row{", 1)[1].split("}", 1)[0]
+
+
+def test_open_on_drive_is_an_icon_joined_to_copy_drive_link(site):
+    client, worker = site
+    _seed(worker)
+    worker.jobs.save_state("bot_03", drive_file={"link": "https://drive/03", "public": True}, actions={"drive_share": {"status": "done"}})
+    html = client.get("/r/bot_03", headers=HTML).text
+    split = re.search(r'<span class="act-split">(.*?)</span>\s*\n', html, re.S).group(1)
+    assert 'data-copy-text="https://drive/03"' in split and 'href="https://drive/03" target="_blank"' in split and 'aria-label="Open on Drive (new tab)"' in split
 
 
 def test_notes_scroll_in_their_own_box_like_the_transcript(site):

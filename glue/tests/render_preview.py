@@ -1,4 +1,4 @@
-"""Renders every page with realistic fake data into .impeccable/review/v6/*.html (or $PREVIEW_OUT) so they can be screenshotted without the VM. Run from the repo root. Not a test."""
+"""Renders every page with realistic fake data (as a founder unless the page names someone else) into .impeccable/review/v6/*.html (or $PREVIEW_OUT) so they can be screenshotted without the VM. Run from the repo root. Not a test."""
 import os
 import re
 import shutil
@@ -321,6 +321,7 @@ pages = {
     "vocabulary": ("/vocabulary", None),
     "watch-upload": ("/r/up_zoomacme", None), "watch-audio": ("/r/up_memo", None),
     "directories-deleted": ("/directories/deleted", None), "watch-deleted": ("/r/inv", None),
+    "watch-staff": ("/r/prod2", None, TEAM["trisha"]), "watch-viewer": ("/r/acme", None, TEAM["mazhar"]),
 }
 def rewrite(text):
     """Points images, the sprite, the video and the next page of cards at the files written next to the preview."""
@@ -333,9 +334,9 @@ def rewrite(text):
 
 r = TestClient(app).get("/data/cards?folder=all&q=&offset=24", headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"]})
 open(f"{OUT}/cards-2.html", "w").write(rewrite(r.text))
-for name, (path, h) in pages.items():
+for name, (path, h, *who) in pages.items():
     app_mod._health = lambda request, h=h or health_ok: h
-    r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": TEAM["shivam"], "Accept": "text/html"})
+    r = TestClient(app).get(path, headers={"Cf-Access-Authenticated-User-Email": who[0] if who else TEAM["shivam"], "Accept": "text/html"})
     assert r.status_code == 200, (name, r.status_code, r.text[:300])
     html = rewrite(r.text)
     html = html.replace('src="https://meetings.hiredue.com/r/prod2/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/prod1/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/acme/stream"', 'poster="./poster.svg"').replace('src="https://meetings.hiredue.com/r/int1/stream"', 'poster="./poster.svg"')
