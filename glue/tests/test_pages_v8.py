@@ -192,7 +192,7 @@ def test_a_passing_check_creates_a_quiet_meet_call_and_a_tagged_bot_then_cleans_
     assert ev["summary"] == "[no-rec] Recorder daily check" and ev["attendees"] == [] and ev["send_updates"] == "none"
     assert datetime.fromisoformat(ev["end_iso"]) - datetime.fromisoformat(ev["start_iso"]) == timedelta(minutes=15)
     req = att.created[0]
-    assert req["meeting_url"] == "https://meet.google.com/abc-defg-hij" and req["bot_name"] == "HireDue Recorder" and req["metadata"]["canary"] is True and req["google_meet_settings"]["use_login"] is True
+    assert req["meeting_url"] == "https://meet.google.com/abc-defg-hij" and req["bot_name"] == "HireDue Recorder" and req["metadata"]["canary"] == "true" and all(isinstance(v, str) for v in req["metadata"].values()) and req["google_meet_settings"]["use_login"] is True
     assert store.is_canary("bot_canary1") and run["bot_id"] == "bot_canary1" and run["meet_url"] == "https://meet.google.com/abc-defg-hij"
     assert att.left == ["bot_canary1"] and att.deleted == ["bot_canary1"] and g.deleted == g.made
     assert g.emails == []

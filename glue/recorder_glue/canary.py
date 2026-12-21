@@ -40,7 +40,7 @@ EMAIL_SUBJECT = "Meeting recorder: daily Meet check failed"
 
 
 def is_canary_bot(bot: dict[str, Any] | None) -> bool:
-    return bool(((bot or {}).get("metadata") or {}).get("canary"))
+    return str(((bot or {}).get("metadata") or {}).get("canary", "")).lower() in ("true", "1")
 
 
 def event_title(no_rec_tag: str = "[no-rec]") -> str:
@@ -348,7 +348,7 @@ class CanaryRunner:
             "meeting_url": meet_url,
             "bot_name": self.s.bot_name,
             "deduplication_key": f"canary:{meet_url}",
-            "metadata": {"canary": True, "title": TITLE},
+            "metadata": {"canary": "true", "title": TITLE},  # Attendee accepts only string metadata values
             "recording_settings": {"format": "mp4", "view": "speaker_view"},
             "google_meet_settings": {"use_login": True, "login_mode": "always"},
             "automatic_leave_settings": {"only_participant_in_meeting_timeout_seconds": WAIT_S + 300, "waiting_room_timeout_seconds": WAIT_S, "silence_timeout_seconds": 1800, "silence_activate_after_seconds": 1800},
