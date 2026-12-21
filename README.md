@@ -49,3 +49,7 @@ az storage cors list --services b --account-name <AZURE_STORAGE_ACCOUNT_NAME> --
 ```
 
 The browser gets a write link for one blob under `uploads/`, valid three hours. `/data/uploads/<id>/complete` copies the finished file to `uploaded/<recording id><ext>` inside the account and deletes the original, so the link can no longer change anything the site reads. Unfinished uploads are deleted after 24 hours.
+
+## Inside the admin panel
+
+admin.hiredue.com/meeting-recorder shows these same pages in a frame (admin panel repo `hiredue-dev/hiredue-crm`). This app stays where it is: the CSP `frame-ancestors` lists `EMBED_ORIGINS` (default `https://admin.hiredue.com`), a framed page hides its own sidebar, tab bar and footer (`html[data-embed]`, set by `boot.js` before paint), and `app.js` posts `{type: "meeting-recorder:page", path, title}` to the parent after each load and each `replaceState`, so the admin address bar follows. Sign-in stays Cloudflare Access.
