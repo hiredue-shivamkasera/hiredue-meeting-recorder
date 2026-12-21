@@ -97,7 +97,7 @@ def test_without_a_client_id_every_sign_in_is_refused():
 def test_session_cookie_is_signed_and_expires():
     p = signin.Person("a@hiredue.com", frozenset({"g@hiredue.com"}), int(time.time()))
     value = signin.session_value("s1", p)
-    assert signin.read_session("s1", value) == p
+    assert signin.read_session("s1", value) == signin.Person(p.email, p.groups, p.issued_at, p.until)
     assert signin.read_session("s2", value) is None
     payload, sig = value.split(".")
     assert signin.read_session("s1", payload[:-2] + "xx." + sig) is None
@@ -110,10 +110,13 @@ def test_session_route_sets_both_cookies_with_the_right_flags(client):
     r = c.post("/auth/session", json={"token": token()}, headers=OWN)
     assert r.status_code == 204
     cookies = r.headers.get_list("set-cookie")
-    session = next(x for x in cookies if x.startswith("mr_session="))
-    companion = next(x for x in cookies if x.startswith("mr_who="))
-    for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/", "Max-Age=28800"):
+    session = next(x for x in cookies if x.startswith("__Host-mr_session="))
+    companion = next(x for x in cookies if x.startswith("__Host-mr_who="))
+    max_age = int(session.split("Max-Age=")[1].split(";")[0])
+    assert 3600 + 600 - 5 <= max_age <= 3600 + 600  # the token had an hour left: the session ends ten minutes after it, not after eight hours
+    for flag in ("HttpOnly", "Secure", "SameSite=lax", "Path=/"):
         assert flag.lower() in session.lower(), flag
+    assert "domain=" not in session.lower() and "domain=" not in companion.lower()  # __Host- cookies are refused by browsers if they name a Domain
     assert "httponly" not in companion.lower() and "secure" in companion.lower()
     value = session.split(";")[0].split("=", 1)[1]
     assert signin.read_session(SESSION_SECRET, value).email == "asha.rao@hiredue.com"
@@ -129,18 +132,42 @@ def test_session_route_refuses_other_origins_and_says_why(client):
     assert c.post("/auth/session", json={}, headers=OWN).status_code == 401
 
 
+def test_a_session_ends_soon_after_the_admin_token_and_never_after_eight_hours():
+    # Someone who loses admin access keeps a recorder session only until their last token runs out, plus ten minutes.
+    now = int(time.time())
+    short = verifier().verify(token(exp=now + 300))
+    assert short.until == now + 300 + signin.PAST_TOKEN_S
+    long = verifier().verify(token(exp=now + 48 * 3600))
+    assert abs(long.until - (now + signin.SESSION_TTL_S)) <= 2
+    value = signin.session_value("s1", short)
+    assert signin.read_session("s1", value, now=now + 899) is not None
+    assert signin.read_session("s1", value, now=now + 901) is None
+
+
 def test_logout_clears_both_cookies_from_the_admin_page(client):
     c, _ = client
     r = c.post("/auth/logout", headers={"Origin": "https://admin.hiredue.com"})
     assert r.status_code == 204
-    cleared = " ".join(r.headers.get_list("set-cookie"))
-    assert 'mr_session=""' in cleared and 'mr_who=""' in cleared and "Max-Age=0" in cleared
+    cleared = r.headers.get_list("set-cookie")
+    assert all("secure" in x.lower() and "path=/" in x.lower() and "max-age=0" in x.lower() for x in cleared)  # a __Host- cookie is only cleared by a Set-Cookie that is itself Secure with Path=/
+    assert {x.split("=")[0] for x in cleared} == {"__Host-mr_session", "__Host-mr_who"}
+    assert c.post("/auth/logout", headers={"Origin": "https://meetings.hiredue.com"}).status_code == 204
+
+
+def test_logout_from_any_other_site_is_refused(client):
+    # Without this any page on the internet could sign people out of the recorder over and over.
+    c, _ = client
+    assert c.post("/auth/logout", headers={"Origin": "https://evil.example"}).status_code == 403
+    assert c.post("/auth/logout", headers={"Origin": "https://crm.hiredue.com"}).status_code == 403
+    assert c.post("/auth/logout").status_code == 403
 
 
 @pytest.mark.parametrize("raw, expect", [
     ("/r/bot_x?t=5", "/r/bot_x?t=5"), ("/meetings", "/meetings"), (None, "/meetings"), ("", "/meetings"),
     ("//evil.example/x", "/meetings"), ("/\\evil.example", "/meetings"), ("https://evil.example", "/meetings"),
-    ("/auth/embed?next=/x", "/meetings"), ("/auth", "/meetings"), ("meetings", "/meetings"),
+    ("/auth/embed?next=/x", "/meetings"), ("/auth", "/meetings"), ("/auth?x=1", "/meetings"), ("meetings", "/meetings"),
+    ("/\t/evil.com", "/meetings"), ("/\n/evil.com", "/meetings"), ("/\r/evil.com", "/meetings"), ("/ /evil.com", "/meetings"), ("/\x00/evil.com", "/meetings"),
+    ("/x\\y", "/meetings"), ("/\u2028/evil.com", "/meetings"), ("/r/bot_1?q=a%20b", "/r/bot_1?q=a%20b"),
 ])
 def test_next_must_stay_on_this_site_and_off_the_sign_in_page(raw, expect):
     assert signin.safe_next(raw) == expect
@@ -165,7 +192,7 @@ def test_a_page_without_a_session_runs_the_sign_in_handshake(client, path):
     c, _ = client
     r = c.get(path, headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "iframe", "Accept": "text/html"}, follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"].startswith("https://meetings.hiredue.com/auth/embed?next=")
-    assert "mr_who=" in r.headers.get("set-cookie", "")  # a stale companion would let the sign-in page skip the exchange and loop
+    assert "__Host-mr_who=" in r.headers.get("set-cookie", "") and "secure" in r.headers.get("set-cookie", "").lower()  # a stale companion would let the sign-in page skip the exchange and loop
 
 
 @pytest.mark.parametrize("method, path", DATA)
@@ -251,19 +278,19 @@ def test_groups_list_is_live_and_cached_and_says_when_it_failed(client):
         calls.append(1)
         return listed
 
-    app_mod.app.state.groups = GroupDirectory(fetch, clock=lambda: clock[0])
+    app_mod.app.state.groups = GroupDirectory(fetch, clock=lambda: clock[0], spawn=lambda fn: fn())
     me = as_user("a@hiredue.com")
     assert c.get("/data/groups", headers=me).json() == listed and len(calls) == 1
     c.get("/data/groups", headers=me)
     assert len(calls) == 1  # served from the cache
     clock[0] = 601
     c.get("/data/groups", headers=me)
-    assert len(calls) == 2  # older than ten minutes: asked Google again
+    assert len(calls) == 2  # older than ten minutes: asked Google again (in the background in production; inline here)
 
     def broken():
         raise RuntimeError("no key")
 
-    app_mod.app.state.groups = GroupDirectory(broken)
+    app_mod.app.state.groups = GroupDirectory(broken, spawn=lambda fn: fn())
     r = c.get("/data/groups", headers=me)
     assert r.status_code == 503 and "could not be loaded" in r.json()["detail"]
 
@@ -275,3 +302,48 @@ def test_watch_page_names_shared_groups_and_offers_the_group_picker(client):
     html = c.get("/r/bot_1", headers=as_user("a@hiredue.com")).text
     assert "Share with a group" in html and "data-access-group" in html and 'data-shared="hiredue.team@hiredue.com ' in html
     assert ">Central team<" in html and ">Group" in html and 'name="group" value="hiredue.team@hiredue.com"' in html
+
+
+def test_a_slow_group_list_never_holds_up_a_page():
+    # A hung Directory call once a cache is warm must not slow the watch page; only the first load may wait, and only briefly.
+    import threading
+
+    release = threading.Event()
+    calls = []
+    clock = [0.0]
+
+    def fetch():
+        calls.append(1)
+        if len(calls) > 1:
+            release.wait(5)
+        return [{"email": f"g{len(calls)}@hiredue.com", "name": "G"}]
+
+    d = GroupDirectory(fetch, clock=lambda: clock[0], first_wait_s=2)
+    assert d.list() == [{"email": "g1@hiredue.com", "name": "G"}]
+    clock[0] = 601
+    t0 = time.monotonic()
+    assert d.list() == [{"email": "g1@hiredue.com", "name": "G"}]  # stale list served at once while the refresh hangs
+    assert d.list() == [{"email": "g1@hiredue.com", "name": "G"}] and len(calls) == 2  # one refresh at a time
+    assert time.monotonic() - t0 < 0.5
+    release.set()
+
+
+def test_the_first_group_load_gives_up_after_a_short_wait():
+    import threading
+
+    release = threading.Event()
+    d = GroupDirectory(lambda: release.wait(5) and [], first_wait_s=0.1)
+    t0 = time.monotonic()
+    assert d.list() is None and time.monotonic() - t0 < 1
+    release.set()
+
+
+def test_someone_in_a_group_the_invite_went_to_can_watch_like_an_invitee(client):
+    c, worker = client
+    worker.jobs.seed("bot_g", meta={"title": "Eng sync", "date": "2026-12-02"}, event={"people": [{"email": "a@hiredue.com"}, {"email": "Engineering@hiredue.com"}]})
+    worker.jobs.mark("bot_g", "done")
+    engineer = as_user("e@hiredue.com", groups=["engineering@hiredue.com"])
+    assert c.get("/data/recordings/bot_g", headers=engineer).status_code == 200
+    assert "bot_g" in [i["bot_id"] for i in c.get("/data/library", headers=engineer).json()["items"]]
+    assert c.get("/data/recordings/bot_g", headers=as_user("s@hiredue.com", groups=["sales@hiredue.com"])).status_code == 404
+    assert c.post("/data/recordings/bot_g/access", json={"email": "x@hiredue.com"}, headers=engineer).status_code == 403  # sharing stays with the people named on the invite
