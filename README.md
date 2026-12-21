@@ -18,6 +18,14 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 | `scripts/google_setup.py` | One-time, after the bootstrap: creates the YouTube playlist and the Drive folder and stores their ids |
 | `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
 | `ATTENDEE_COMMIT` | The upstream commit the image is built from |
+| `scripts/attendee-upstream.sh` | Lists Attendee upstream commits that touch Google Meet code since `ATTENDEE_COMMIT` and keeps one GitHub issue (label `attendee-upstream`) up to date. Runs every Monday from `.github/workflows/attendee-upstream.yml`; `--dry-run` prints the issue locally and writes nothing |
+
+## Watching for Google Meet changes (v8)
+
+Google Meet changes its page without notice, and a pinned Attendee that does not know the new page joins calls but never records (27 Oct to 26 Nov 2026). Two things now catch that:
+
+- The daily Meet check (`glue/recorder_glue/canary.py`): at `CANARY_AT` (default `07:00` IST; `CANARY_ENABLED=false` turns it off) the glue makes a 15-minute `[no-rec] Recorder daily check` event on recorder@'s calendar with nobody invited, sends a bot into its Meet link and waits up to 10 minutes for `joined_recording`. It then makes the bot leave, deletes the bot's data in Attendee and deletes the event. A failure logs `recorder canary failed` at ERROR (alert on it in Grafana: Loki `{service_name="recorder-glue"} |= "recorder canary failed"`), emails the founders, and turns the Daily Meet check row on Health red. Founders can run it from Health with Run check now. Set `ATTENDEE_COMMIT` in the glue's env to have the failure email quote the pin.
+- The weekly upstream check above, which says when Attendee has shipped a Meet fix to move to.
 
 ## Running the glue tests
 

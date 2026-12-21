@@ -12,7 +12,7 @@
   {% else %}<div class="flex items-center gap-3"><span class="flex h-10 w-10 items-center justify-center rounded-full bg-danger text-danger-foreground">{{ icon('alert', 'h-5 w-5') }}</span><div><div class="text-lg font-semibold text-danger-foreground">Not ready</div><div class="text-sm text-muted-foreground">Failed: {{ health.failed|join(', ') }}. The rows below say what happened and what to do.</div></div></div>{% endif %}
 </div></div>
 {% set tone = {'ok': 'success', 'warn': 'warning', 'bad': 'destructive'} %}{% set word = {'ok': 'OK', 'warn': 'High', 'bad': 'Critical'} %}{% set ink = {'warn': 'text-warn-foreground', 'bad': 'text-danger-foreground'} %}
-{# The meter fill class is built from the level, so name each for Tailwind: meter-ok meter-warn meter-bad meter-none. #}
+{# The meter fill class is built from the level, so name each for Tailwind: meter-ok meter-warn meter-bad meter-none. The check dots likewise: run-dot-pass run-dot-fail run-dot-none. #}
 {% macro meter(pct, lvl) -%}<div class="meter" aria-hidden="true"><div class="meter-fill meter-{{ lvl or 'none' }}" style="width: {{ [pct or 0, 100]|min }}%"></div></div>{%- endmacro %}
 {% macro spark(points, label) -%}{% if points %}<svg class="spark" viewBox="0 0 160 32" preserveAspectRatio="none" role="img" aria-label="{{ label }}"><line x1="0" y1="31.5" x2="160" y2="31.5" class="spark-base"/><polyline points="{{ points }}" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" vector-effect="non-scaling-stroke"/></svg>{% else %}<div class="spark spark-empty">The line starts after a minute of readings.</div>{% endif %}{%- endmacro %}
 <div class="card mb-6" data-usage>
@@ -50,9 +50,11 @@
     <thead><tr><th class="pl-6 w-28">Result</th><th>Check</th><th>Detail</th></tr></thead>
     <tbody>
     {% for name, c in health.checks.items() %}<tr>
-      <td class="pl-6 align-top">{% if c.ok %}{{ badge('OK', 'success') }}{% elif name in critical %}{{ badge('Fail', 'destructive') }}{% else %}{{ badge('Check', 'warning') }}{% endif %}</td>
+      <td class="pl-6 align-top">{% if c.ok %}{{ badge('OK', 'success') }}{% elif name in critical and not c.warn %}{{ badge('Fail', 'destructive') }}{% else %}{{ badge('Check', 'warning') }}{% endif %}</td>
       <td class="align-top font-medium">{{ labels.get(name, name) }}</td>
-      <td class="align-top"><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="text-xs text-muted-foreground">{{ r }}</div>{% endfor %}{% if not c.ok and c.fix %}<div class="mt-2 rounded-md bg-muted px-3 py-2 text-xs"><span class="font-medium">To fix:</span> {{ c.fix|replace('`', '') }}</div>{% endif %}</td>
+      <td class="align-top"><div>{{ c.detail }}</div>{% for r in c.rows or [] %}<div class="text-xs text-muted-foreground">{{ r }}</div>{% endfor %}
+        {% if c.dots %}<div class="run-dots" role="img" aria-label="Last {{ c.dots|length }} checks, oldest first: {{ c.dots|selectattr('tone', 'equalto', 'pass')|list|length }} passed, {{ c.dots|selectattr('tone', 'equalto', 'fail')|list|length }} failed">{% for d in c.dots %}<span class="run-dot run-dot-{{ d.tone }}" title="{{ d.label }}"></span>{% endfor %}<span class="ml-1 text-xs text-muted-foreground">last {{ c.dots|length }}</span></div>{% endif %}
+        {% if name == 'canary' and founder %}<div class="mt-2 flex flex-wrap items-center gap-2">{% if c.shot_run %}<a class="btn btn-outline btn-xs" href="{{ base }}/status/canary/{{ c.shot_run }}/screenshot" target="_blank" rel="noopener" data-no-prefetch>{{ icon('external', 'h-3.5 w-3.5') }}Bot's screenshot</a>{% endif %}<form method="post" action="{{ base }}/status/canary/run"><button class="btn btn-outline btn-xs" type="submit"{% if c.running %} disabled title="A check is running now"{% endif %}>{{ icon('play', 'h-3.5 w-3.5') }}{{ 'Check running…' if c.running else 'Run check now' }}</button></form></div>{% endif %}{% if not c.ok and c.fix %}<div class="mt-2 rounded-md bg-muted px-3 py-2 text-xs"><span class="font-medium">To fix:</span> {{ c.fix|replace('`', '') }}</div>{% endif %}</td>
     </tr>{% endfor %}
     </tbody>
   </table></div></div>

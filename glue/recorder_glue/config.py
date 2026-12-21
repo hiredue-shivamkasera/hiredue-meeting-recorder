@@ -47,6 +47,9 @@ class Settings:
     azure_storage_account_name: str = ""
     azure_storage_account_key: str = ""
     azure_recording_container: str = "recordings"
+    canary_enabled: bool = True
+    canary_at: str = "07:00"  # India time, HH:MM
+    attendee_commit: str = ""  # the pinned Attendee commit, quoted in the daily check's failure email when set
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -88,4 +91,7 @@ class Settings:
             azure_storage_account_name=e("AZURE_STORAGE_ACCOUNT_NAME", ""),
             azure_storage_account_key=e("AZURE_STORAGE_ACCOUNT_KEY", ""),
             azure_recording_container=e("AZURE_RECORDING_CONTAINER", "recordings"),
+            canary_enabled=e("CANARY_ENABLED", "true").lower() == "true",
+            canary_at=e("CANARY_AT", "07:00"),
+            attendee_commit=e("ATTENDEE_COMMIT", ""),
         )

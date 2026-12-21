@@ -264,6 +264,10 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+class _CanaryBot(Exception):
+    """The bot's metadata says the daily check made it (canary.py)."""
+
+
 class RecordingPipeline:
     def __init__(self, settings: Settings, attendee: AttendeeClient, google: Google, jobs: JobStore, notes: NotesGenerator | None = None, download: Any = None, blobs: Any = None):
         """blobs (a RecordingBlobs) lets the run check the MP4's size when it first learns the blob name; without it the thumbnailer's check pass finds an empty file later."""
@@ -278,10 +282,17 @@ class RecordingPipeline:
         self.blobs = blobs
         self.confirm_poll_seconds = 30
         self.confirm_max_seconds = 20 * 60
+        self.is_canary: Callable[[str], bool] = lambda bot_id: False  # the worker points this at CanaryStore.is_canary
 
     def run(self, bot_id: str) -> dict[str, Any]:
         if is_upload_id(bot_id):
             raise ValueError(f"{bot_id} is an uploaded recording; uploads.UploadProcessor processes it")
+        if self.is_canary(bot_id):
+            log.info("bot %s is a daily-check bot; not a recording", bot_id)
+            return {}
+        if self.jobs.is_deleted(bot_id):
+            log.info("bot %s: the recording was deleted; not processing it", bot_id)
+            return self.jobs.state(bot_id)
         self._purge_old_mp4s()
         self.jobs.upsert(bot_id)
         self.jobs.mark(bot_id, "running", bump_attempts=True)
@@ -289,6 +300,10 @@ class RecordingPipeline:
             state = self._run_steps(bot_id)
             self.jobs.mark(bot_id, "done")
             return state
+        except _CanaryBot:
+            self.jobs.forget(bot_id)  # Attendee says it was a daily-check bot: it must leave no row behind
+            log.info("bot %s is a daily-check bot (metadata); dropped", bot_id)
+            return {}
         except Exception as e:
             log.exception("pipeline failed for bot %s", bot_id)
             self.jobs.mark(bot_id, "failed", error=f"{type(e).__name__}: {e}"[:2000])
@@ -300,6 +315,8 @@ class RecordingPipeline:
         if "meta" not in st:
             bot = self.attendee.get_bot(bot_id)
             meta = bot.get("metadata") or {}
+            if meta.get("canary"):
+                raise _CanaryBot(bot_id)
             title = meta.get("title") or "Meeting"
             date, month = _ist_date(meta.get("start_time"))
             st = self.jobs.save_state(bot_id, meta={"title": title, "date": date, "month": month, "event_id": meta.get("event_id", ""), "meeting_url": bot.get("meeting_url", ""), "start_time": meta.get("start_time", ""), "requested_by": meta.get("requested_by", "")})
@@ -430,6 +447,10 @@ class RecordingPipeline:
 
     def run_action(self, bot_id: str, action: str) -> dict[str, Any]:
         """Runs one on-demand action to the end, recording running/done/failed with the error in state['actions'][action]. Re-raises so the worker logs the failure."""
+        if self.jobs.is_deleted(bot_id):
+            self.jobs.set_action(bot_id, action, status="", error=None, touch=False)
+            log.info("action %s on %s skipped: the recording was deleted", action, bot_id)
+            return self.jobs.state(bot_id)
         reason = action_blocker(self.jobs.state(bot_id), action)
         touch = action not in AGAIN  # Regenerate notes moves updated_at once, when the new notes are written, not on every status change
         if reason:

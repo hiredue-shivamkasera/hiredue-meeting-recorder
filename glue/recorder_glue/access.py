@@ -69,6 +69,11 @@ def can_manage_recording(user: str, state: dict[str, Any], admins: tuple[str, ..
     return user in default_viewers(state, admins, email_domain)
 
 
+def can_delete(user: str, admins: tuple[str, ...]) -> bool:
+    """Only founders delete, restore and purge recordings."""
+    return bool(user) and user in admins
+
+
 class _Store(Protocol):
     def get(self, bot_id: str) -> dict[str, Any] | None: ...
     def viewers(self, bot_id: str) -> list[dict[str, str]]: ...
@@ -89,12 +94,17 @@ class RecordingAccess:
         return job["state"] if job else None
 
     def can_view(self, user: str, bot_id: str) -> bool:
-        st = self._state(bot_id)
-        return st is not None and can_view_recording(user, st, {v["email"] for v in self.jobs.viewers(bot_id)}, self.admins, self.email_domain)
+        """A deleted recording is visible to founders only, and a purged one to nobody."""
+        job = self.jobs.get(bot_id)
+        if job is None or job.get("purged_at") or (job.get("deleted_at") and user not in self.admins):
+            return False
+        return can_view_recording(user, job["state"], {v["email"] for v in self.jobs.viewers(bot_id)}, self.admins, self.email_domain)
 
     def can_manage(self, user: str, bot_id: str) -> bool:
-        st = self._state(bot_id)
-        return st is not None and can_manage_recording(user, st, self.admins, self.email_domain)
+        job = self.jobs.get(bot_id)
+        if job is None or job.get("purged_at") or (job.get("deleted_at") and user not in self.admins):
+            return False
+        return can_manage_recording(user, job["state"], self.admins, self.email_domain)
 
     def panel(self, bot_id: str) -> list[dict[str, Any]]:
         """Everyone who can open the recording, each with source 'founder', 'invite' or 'added'. Only 'added' rows can be removed."""

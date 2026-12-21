@@ -1,4 +1,4 @@
-"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue. It writes its own thumbnails under thumbs/, and since v7 signs write-only links for one blob under uploads/ so a browser can upload a video straight to storage. It never writes or deletes a recording; the only blobs it deletes are abandoned uploads under uploads/."""
+"""Short-lived read links to recording MP4s in the Azure Blob container Attendee writes to. The glue signs its own links with the account key so the website can play and download a recording without the file passing through the glue. It writes its own thumbnails under thumbs/, and since v7 signs write-only links for one blob under uploads/ so a browser can upload a video straight to storage. It deletes abandoned uploads under uploads/, and since v8 the files of a recording a founder deleted more than 30 days ago (delete_blobs, called only by deletion.purge), plus the daily check's saved screenshots under canary/."""
 from __future__ import annotations
 
 import re
@@ -156,6 +156,37 @@ class RecordingBlobs:
                 out["recordings"] += 1
                 out["recording_bytes"] += size
         return out
+
+    def delete_blobs(self, names: list[str]) -> list[str]:
+        """Deletes these blobs; a name already gone is not an error. Returns the names that existed. Refuses empty names and anything that looks like a path trick, so a bad state field cannot widen what is removed. Other storage errors raise, so a purge that could not finish is tried again."""
+        gone = []
+        for name in names:
+            if not name or name.endswith("/") or ".." in name.split("/") or name.startswith("/"):
+                raise ValueError(f"refusing to delete blob {name!r}")
+            try:
+                self._client(name).delete_blob(delete_snapshots="include")
+                gone.append(name)
+            except ResourceNotFoundError:
+                pass
+        return gone
+
+    def list_recent(self, prefix: str, since: datetime) -> list[dict[str, Any]]:
+        """Blobs whose name starts with prefix, created at or after since: [{name, created}]. For Attendee's debug screenshots (canary.py)."""
+        cc = ContainerClient(account_url=self.host, container_name=self.container, credential={"account_name": self.account_name, "account_key": self.account_key})
+        out = []
+        for b in cc.list_blobs(name_starts_with=prefix):
+            created = b.creation_time or b.last_modified
+            if created and created >= since:
+                out.append({"name": b.name, "created": created})
+        return out
+
+    def put_bytes(self, blob_name: str, data: bytes, content_type: str) -> None:
+        """Writes a small blob from memory (the daily check's copy of a debug screenshot)."""
+        self._client(blob_name).upload_blob(data, overwrite=True, content_settings=ContentSettings(content_type=content_type, cache_control="private, max-age=86400"))
+
+    def image_url(self, blob_name: str, now: datetime | None = None) -> str:
+        """A 15-minute read link served as a PNG, for the daily check's screenshot."""
+        return self._signed(blob_name, DOWNLOAD_TTL, now, content_type="image/png")
 
     def _client(self, blob_name: str) -> BlobClient:
         return BlobClient(account_url=self.host, container_name=self.container, blob_name=blob_name, credential={"account_name": self.account_name, "account_key": self.account_key})

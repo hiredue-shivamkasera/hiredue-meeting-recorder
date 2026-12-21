@@ -22,6 +22,7 @@
     {% if c.drive %}<a class="menu-item" href="{{ c.drive }}" target="_blank" rel="noopener" title="Opens the Google Drive copy in a new tab.">{{ icon('cloud-upload', 'h-4 w-4') }}Open on Drive{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
     {% if c.doc %}<a class="menu-item" href="{{ c.doc }}" target="_blank" rel="noopener">{{ icon('file', 'h-4 w-4') }}Open Google Doc{{ icon('external', 'ml-auto h-3.5 w-3.5 text-muted-foreground') }}</a>{% endif %}
     {% if c.status == 'failed' and c.can_manage %}<div class="menu-sep"></div><form method="post" action="{{ base }}/recordings/{{ c.bot_id }}/retry" data-row-action="retry"><input type="hidden" name="back" value="/r/{{ c.bot_id }}"><button class="menu-item w-full text-danger-foreground" type="submit">{{ icon('retry', 'h-4 w-4') }}Retry processing</button></form>{% endif %}
+    {% if c.can_delete %}<div class="menu-sep"></div><a class="menu-item text-danger-foreground" href="{{ base }}/r/{{ c.bot_id }}#delete-recording" data-delete-for="{{ c.bot_id }}" data-title="{{ c.title }}" data-copies="{{ c.copies|join('|') }}">{{ icon('trash', 'h-4 w-4') }}Delete recording…</a>{% endif %}
   </div>
 </details>
 {%- endmacro %}
@@ -111,5 +112,35 @@
     <p class="hidden text-xs text-danger-foreground" role="alert" data-fp-error></p>
     <div class="flex items-center justify-between gap-2 border-t pt-4"><a class="btn btn-ghost btn-sm" href="{{ base }}/directories#new-folder">{{ icon('folder-plus', 'h-3.5 w-3.5') }}New folder</a><a class="btn btn-primary btn-sm" href="#" data-close>Done</a></div>
   </div>
+</dialog>
+{%- endmacro %}
+
+
+{# Founders only. One dialog per page: on Meetings and Directories the script points it at the recording whose menu opened it (data-delete-for); without the script that menu item opens the watch page, which renders this dialog for its own recording and opens it from #delete-recording. The form posts and redirects, so it works without JavaScript. #}
+{% macro delete_dialog(base, back, bot_id='', title='', copies=()) -%}
+<dialog id="delete-recording" class="dialog" aria-labelledby="del-title" data-delete-dialog data-base="{{ base }}">
+  <form method="post" action="{{ base }}/r/{{ bot_id or '_' }}/delete" class="space-y-4" data-delete-form>
+    <input type="hidden" name="back" value="{{ back }}" data-delete-back>
+    <div class="flex items-start justify-between gap-4"><div class="min-w-0"><h2 id="del-title" class="text-lg font-semibold">Delete this recording?</h2><p class="mt-1 truncate text-sm text-muted-foreground" data-del-name>{{ title }}</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <ul class="list-disc space-y-1.5 pl-5 text-sm">
+      <li>It disappears now for everyone except founders.</li>
+      <li>For 30 days a founder can restore it from Directories, Recently deleted.</li>
+      <li>After that the video, thumbnails, transcript and notes on this site are removed for good.</li>
+    </ul>
+    <p class="rounded-md bg-muted px-3 py-2 text-xs" data-del-copies>{% if copies %}Not removed: the {{ copies|join(' and ') if copies|length < 3 else copies[:-1]|join(', ') ~ ' and ' ~ copies[-1] }} made from it. Delete {{ 'that' if copies|length == 1 else 'those' }} on Google's side if {{ 'it' if copies|length == 1 else 'they' }} should go too.{% else %}It has no copy on YouTube, in Google Drive or in a Google Doc.{% endif %}</p>
+    <div class="flex justify-end gap-2 pt-2"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-destructive-outline" type="submit">{{ icon('trash', 'h-4 w-4') }}Delete recording</button></div>
+  </form>
+</dialog>
+{%- endmacro %}
+
+{# Delete now for one recording in Recently deleted (and on its watch page): a confirmation, then a plain form post. #}
+{% macro purge_dialog(base, d) -%}
+<dialog id="purge-{{ d.bot_id }}" class="dialog" aria-labelledby="purge-{{ d.bot_id }}-title">
+  <form method="post" action="{{ base }}/r/{{ d.bot_id }}/purge" class="space-y-4">
+    <div class="flex items-start justify-between gap-4"><div class="min-w-0"><h2 id="purge-{{ d.bot_id }}-title" class="text-lg font-semibold">Delete for good now?</h2><p class="mt-1 truncate text-sm text-muted-foreground">{{ d.title }}</p></div><a class="dialog-close" href="#" data-close aria-label="Close">{{ icon('x') }}</a></div>
+    <p class="text-sm">The video, thumbnails, transcript and notes on this site are removed now instead of on {{ d.deleted.purge_label }}. This cannot be undone.</p>
+    <p class="rounded-md bg-muted px-3 py-2 text-xs">{% if d.copies %}Not removed: the {{ d.copies|join(', ') }}.{% else %}It has no copy on YouTube, in Google Drive or in a Google Doc.{% endif %}</p>
+    <div class="flex justify-end gap-2 pt-2"><a class="btn btn-outline" href="#" data-close>Cancel</a><button class="btn btn-destructive-outline" type="submit">{{ icon('trash', 'h-4 w-4') }}Delete for good</button></div>
+  </form>
 </dialog>
 {%- endmacro %}

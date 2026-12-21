@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import time
 from datetime import datetime
 from email.mime.text import MIMEText
 from typing import Any
@@ -58,8 +59,8 @@ class GoogleClients:
                 log.info("youtube upload %d%%", int(status.progress() * 100))
         return response["id"]
 
-    def create_event(self, summary: str, start_iso: str, end_iso: str, attendees: list[str], description: str = "", timezone: str = "Asia/Kolkata") -> dict[str, str]:
-        """A calendar event on recorder@'s own calendar with a fresh Google Meet link, invitations sent to the attendees. Needs the calendar.events scope on the account token."""
+    def create_event(self, summary: str, start_iso: str, end_iso: str, attendees: list[str], description: str = "", timezone: str = "Asia/Kolkata", send_updates: str = "all") -> dict[str, str]:
+        """A calendar event on recorder@'s own calendar with a fresh Google Meet link, invitations sent to the attendees (send_updates='none' for the daily check, which invites nobody). Needs the calendar.events scope on the account token. Google sometimes answers before the Meet link exists; then the event is read again for a few seconds."""
         import uuid
 
         body: dict[str, Any] = {
@@ -71,8 +72,22 @@ class GoogleClients:
             "conferenceData": {"createRequest": {"requestId": uuid.uuid4().hex, "conferenceSolutionKey": {"type": "hangoutsMeet"}}},
             "guestsCanModify": True,
         }
-        ev = self._svc("calendar", "v3").events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates="all").execute()
+        svc = self._svc("calendar", "v3")
+        ev = svc.events().insert(calendarId="primary", body=body, conferenceDataVersion=1, sendUpdates=send_updates).execute()
+        for _ in range(5):
+            if ev.get("hangoutLink") or ((ev.get("conferenceData") or {}).get("createRequest") or {}).get("status", {}).get("statusCode") == "failure":
+                break
+            time.sleep(1)
+            ev = svc.events().get(calendarId="primary", eventId=ev["id"]).execute()
         return {"id": ev["id"], "link": ev.get("htmlLink", ""), "meet": ev.get("hangoutLink", "")}
+
+    def delete_event(self, event_id: str) -> None:
+        """Deletes an event from recorder@'s calendar without notifying anyone; an event already gone is not an error."""
+        try:
+            self._svc("calendar", "v3").events().delete(calendarId="primary", eventId=event_id, sendUpdates="none").execute()
+        except HttpError as e:
+            if getattr(e, "status_code", None) not in (404, 410) and getattr(getattr(e, "resp", None), "status", None) not in (404, 410):
+                raise
 
     def calendar_changes(self, updated_min: datetime) -> list[dict[str, str]]:
         """Id and last-modified time of every event on recorder@'s calendar edited since updated_min, deleted ones included. Asks for two fields only, so a quiet minute costs one small read."""

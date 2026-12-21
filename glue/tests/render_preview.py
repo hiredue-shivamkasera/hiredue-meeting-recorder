@@ -238,7 +238,34 @@ checks_ok = {
     "calendar": status_mod.check_calendar({"state": "connected", "last_successful_sync_at": NOW.isoformat()}), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["Mon 10:00 GTM standup: bot scheduled", "Mon 11:30 Weekly product sync: bot scheduled"]),
     "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("gpt-4o-mini-transcribe and deepseek-v4-flash available"),
     "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: GTM standup", "failed: Hiring pipeline review (transcription timed out)"]), "recording_now": status_mod.ok("0 bot(s) in a call", rows=[])}
-checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant: Token has been expired or revoked."))
+# v8: the daily Meet check (13 passes, one busy skip, today's pass) and the last bot that recorded; the not-ready page shows a failed check.
+from recorder_glue import canary as canary_mod  # noqa: E402
+
+cstore = canary_mod.CanaryStore(DB)
+for i in range(14, 0, -1):
+    day = NOW - timedelta(days=i - 1)
+    t = canary_mod.slot(day, "07:00") + timedelta(seconds=20)
+    rid = cstore.start("schedule", t, result="skipped" if i == 9 else "pass")
+    cstore.update(rid, seconds_to_recording=44 + (i * 3) % 11, error="3 bots were in calls" if i == 9 else "")
+checks_ok["canary"] = canary_mod.check(cstore, NOW)
+checks_ok["last_recording"] = status_mod.check_last_recording(w.jobs.listing(), [], NOW)
+BAD_DB = "/tmp/preview-canary-bad.sqlite3"
+if os.path.exists(BAD_DB):
+    os.remove(BAD_DB)
+cbad = canary_mod.CanaryStore(BAD_DB)
+for i in range(6, 0, -1):
+    t = canary_mod.slot(NOW - timedelta(days=i - 1), "07:00") + timedelta(seconds=20)
+    rid = cbad.start("schedule", t, result="fail" if i <= 2 else "pass")
+    cbad.update(rid, seconds_to_recording=47, state="joining" if i <= 2 else "joined_recording", sub_state="fatal_error: ui_element_not_found" if i <= 2 else "", error="ui_element_not_found" if i <= 2 else "", screenshot="canary/bot_x.png" if i == 1 else "")
+checks_bad = dict(checks_ok, google=status_mod.fail("RefreshError: invalid_grant: Token has been expired or revoked."), canary=canary_mod.check(cbad, NOW), last_recording=status_mod.fail("GTM standup, 19 Dec 10:00 IST (2 days ago); but 3 meeting(s) with a bot in the last 24 hours produced no recording", rows=["21 Dec 10:00 GTM standup: fatal_error", "21 Dec 11:30 Weekly product sync: fatal_error"]))
+# v8: two recordings in Recently deleted.
+w.jobs.soft_delete("inv", TEAM["shivam"])
+w.jobs.soft_delete("int0", TEAM["rishabh"])
+c = sqlite3.connect(DB)
+c.execute("UPDATE jobs SET deleted_at = ? WHERE bot_id = 'int0'", ((NOW - timedelta(days=26)).isoformat(),))
+c.commit()
+c.close()
+w.jobs.save_state("acme", video_id="qz2N8IBflaU")
 health_ok = status_mod.summarize({k: dict(v) for k, v in checks_ok.items()}, NOW)
 health_bad = status_mod.summarize({k: dict(v) for k, v in checks_bad.items()}, NOW)
 
@@ -274,7 +301,7 @@ def frame_svg(seed, initials, x=0, y=0, w=1280, h=720):
 
 
 PEOPLE = [["TM", "SK", "SG", "RB"], ["SG", "SK", "RB"], ["RB", "PN"], ["SK", "SG", "RV"], ["RB", "AD", "RS", "MP"]]
-for i, bot in enumerate(r["bot_id"] for r in w.jobs.listing()):
+for i, bot in enumerate(r["bot_id"] for r in w.jobs.recent(5000, include_deleted=True)):
     with open(f"{OUT}/thumbs/{bot}.svg", "w") as f:
         f.write('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720">' + frame_svg(i, PEOPLE[i % len(PEOPLE)]) + "</svg>")
 with open(f"{OUT}/strip.svg", "w") as f:
@@ -293,6 +320,7 @@ pages = {
     "calendar": ("/calendar", None), "calendar-all": ("/calendar?all=1", None), "calendar-month": ("/calendar?view=month&all=1", None),
     "vocabulary": ("/vocabulary", None),
     "watch-upload": ("/r/up_zoomacme", None), "watch-audio": ("/r/up_memo", None),
+    "directories-deleted": ("/directories/deleted", None), "watch-deleted": ("/r/inv", None),
 }
 def rewrite(text):
     """Points images, the sprite, the video and the next page of cards at the files written next to the preview."""

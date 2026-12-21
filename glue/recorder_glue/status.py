@@ -9,9 +9,11 @@ from typing import Any, Callable
 
 import httpx
 
+from .canary import TITLE as TITLE_CANARY
+
 CheckFn = Callable[[], dict[str, Any]]
 IST = timezone(timedelta(hours=5, minutes=30))
-CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk")
+CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk", "canary")
 EXPECTED_CONTAINERS = ("attendee-app", "attendee-worker", "attendee-scheduler", "postgres", "redis", "caddy")
 
 
@@ -66,7 +68,7 @@ def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datet
             start = datetime.fromisoformat(ev.get("start_time", "").replace("Z", "+00:00"))
         except ValueError:
             continue
-        if not (now - timedelta(hours=1) <= start <= now + timedelta(hours=24)) or ev.get("is_deleted"):
+        if not (now - timedelta(hours=1) <= start <= now + timedelta(hours=24)) or ev.get("is_deleted") or TITLE_CANARY.lower() in (ev.get("name") or "").lower():
             continue
         invited = any((a.get("email") or "").lower() == recorder_email for a in ev.get("attendees") or [])
         bots = [b.get("state") for b in ev.get("bots") or []]
@@ -121,6 +123,48 @@ def check_gmail_watch(watcher: Any) -> dict[str, Any]:
     return ok(f"reading recorder@'s inbox every minute, last read {last.astimezone(IST).strftime('%H:%M IST')}" if last else "on, first read within a minute of start-up")
 
 
+def check_last_recording(jobs: list[dict[str, Any]], events: list[dict[str, Any]] | None, now: datetime) -> dict[str, Any]:
+    """The newest bot (not an upload, not a daily check) that reached recording, from the job listing already cached for the pages. A warning when none recorded in the last 24 hours although the calendar (the cached events, no new call) had a meeting with a bot in that window that ended at least 30 minutes ago. Reached recording: someone was seen in the call, or Attendee reported when recording started."""
+    best, best_t = None, None
+    for j in jobs:
+        st = j.get("state") or {}
+        if st.get("source") == "upload" or str(j.get("bot_id", "")).startswith("up_"):
+            continue
+        if not (st.get("attended") or st.get("recording_started_ms")):
+            continue
+        meta = st.get("meta") or {}
+        try:
+            t = datetime.fromisoformat((meta.get("start_time") or j.get("created_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if t > now:
+            continue
+        if best_t is None or t > best_t:
+            best, best_t = j, t
+    expected = []
+    for ev in events or []:
+        try:
+            start = datetime.fromisoformat((ev.get("start_time") or "").replace("Z", "+00:00"))
+            end = datetime.fromisoformat((ev.get("end_time") or "").replace("Z", "+00:00")) if ev.get("end_time") else start + timedelta(minutes=30)
+        except ValueError:
+            continue
+        if ev.get("is_deleted") or not ev.get("bots") or TITLE_CANARY.lower() in (ev.get("name") or "").lower():
+            continue
+        if now - timedelta(hours=24) <= start and end <= now - timedelta(minutes=30):
+            expected.append(ev)
+    recent = best_t is not None and now - best_t <= timedelta(hours=24)
+    if best is None:
+        detail = "no bot has recorded a meeting yet"
+    else:
+        title = ((best.get("state") or {}).get("meta") or {}).get("title") or best["bot_id"]
+        ago = now - best_t
+        hours = int(ago.total_seconds() // 3600)
+        detail = f"{title}, {best_t.astimezone(IST).strftime('%d %b %H:%M IST')} ({'under an hour' if hours < 1 else f'{hours} h' if hours < 48 else f'{hours // 24} days'} ago)"
+    if not recent and expected:
+        return fail(f"{detail}; but {len(expected)} meeting(s) with a bot in the last 24 hours produced no recording", rows=[f"{datetime.fromisoformat(e['start_time'].replace('Z', '+00:00')).astimezone(IST).strftime('%d %b %H:%M')} {e.get('name') or '(untitled)'}: {', '.join(b.get('state') or '?' for b in e.get('bots') or [])}" for e in expected[:5]])
+    return ok(detail)
+
+
 def check_needs_bot(pending: dict[str, dict[str, str]]) -> dict[str, Any]:
     """Meetings whose recorder could not be created (JobStore.needs_bot); every calendar sync retries them, so this clears itself once Attendee accepts the bot."""
     if not pending:
@@ -156,11 +200,13 @@ LABELS = {
     "gmail_invites": "Meet email invites (Add people)",
     "needs_bot": "Recorders waiting to be re-sent",
     "disk_usage": "VM disk use",
+    "canary": "Daily Meet check",
+    "last_recording": "Last bot that recorded",
 }
 
 
 # One-phrase names for the verdict line, where the full label's own colon would read as a second label.
-SHORT_LABELS = {"attendee_api": "Attendee API", "attendee_containers": "Attendee containers", "calendar": "calendar connection", "google": "Google (Drive, Docs, YouTube)", "ai_models": "AI models", "disk": "VM disk"}
+SHORT_LABELS = {"canary": "daily Meet check", "attendee_api": "Attendee API", "attendee_containers": "Attendee containers", "calendar": "calendar connection", "google": "Google (Drive, Docs, YouTube)", "ai_models": "AI models", "disk": "VM disk"}
 
 RECOVERY = {
     "attendee_api": "On the VM: `docker compose logs attendee-app` and `docker compose up -d attendee-app`.",
@@ -174,13 +220,20 @@ RECOVERY = {
     "recent_jobs": "Open Meetings, find the failed row and press Retry; it reruns from the failed step.",
     "recording_now": "Informational.",
     "disk_usage": "Above 80% the VM is filling up; above 90% recordings and uploads may fail. On the VM: `docker image prune`, `docker builder prune`, and delete MP4s older than three days from the glue's work directory.",
+    "canary": "A bot sent into a fresh Meet call did not start recording, so real meetings are probably failing too. Check Attendee upstream (github.com/attendee-labs/attendee, bots/google_meet_bot_adapter) for a Google Meet fix, bump ATTENDEE_COMMIT, make sure patches/ still apply, deploy outside meeting hours, then press Run check now.",
+    "last_recording": "Open the Attendee bots for those meetings (state and events) and compare with the Daily Meet check row; if bots join but never record, Google Meet may have changed again.",
     "gmail_invites": "Re-run scripts/google_oauth_bootstrap.py and sign in as recorder@ (it asks for gmail.readonly), then `scripts/render-env.sh` and redeploy the glue.",
 }
 
 
+def is_critical(name: str, check: dict[str, Any]) -> bool:
+    """A failed check counts against "ready" when its name is in CRITICAL and it did not mark itself a warning ('warn': the daily check before its first run, or switched off)."""
+    return name in CRITICAL and not check.get("warn")
+
+
 def summarize(checks: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any]:
-    critical_failed = [n for n in CRITICAL if n in checks and not checks[n]["ok"]]
-    warnings = [n for n, c in checks.items() if not c["ok"] and n not in CRITICAL]
+    critical_failed = [n for n in CRITICAL if n in checks and not checks[n]["ok"] and is_critical(n, checks[n])]
+    warnings = [n for n, c in checks.items() if not c["ok"] and not is_critical(n, c)]
     for name, c in checks.items():
         if not c["ok"]:
             c["fix"] = RECOVERY.get(name, "")
