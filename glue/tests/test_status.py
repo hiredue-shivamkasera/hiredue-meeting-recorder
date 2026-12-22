@@ -41,3 +41,30 @@ def test_summary_and_html():
 def test_models_check():
     assert status.check_models(["gpt-4o-mini-transcribe", "deepseek-v4-flash"], "gpt-4o-mini-transcribe", "deepseek-v4-flash")["ok"]
     assert "deepseek-v4-flash" in status.check_models(["gpt-4o-mini-transcribe"], "gpt-4o-mini-transcribe", "deepseek-v4-flash")["detail"]
+
+
+def _pp_bot(bot_id, last_event_at, state="post_processing", title="LinkedIn Operations Connect", metadata=None):
+    return {"id": bot_id, "state": state, "join_at": "2026-12-21T16:30:00Z", "metadata": metadata or {"title": title}, "events": [{"type": "joined_meeting", "created_at": "2026-12-21T16:29:47Z"}, {"type": "meeting_ended", "created_at": last_event_at}]}
+
+
+def test_stuck_post_processing_flags_a_bot_an_hour_past_its_last_event():
+    now = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+    bots = [_pp_bot("bot_old", "2026-12-21T18:00:07Z"), _pp_bot("bot_fresh", "2026-12-22T07:30:00Z"), _pp_bot("bot_live", "2026-12-21T18:00:07Z", state="joined_recording")]
+    r = status.check_stuck_post_processing(bots, now)
+    assert not r["ok"] and len(r["rows"]) == 1 and "bot_old" in r["rows"][0] and "LinkedIn Operations Connect" in r["rows"][0] and "14.0 h" in r["rows"][0]
+
+
+def test_stuck_post_processing_ignores_daily_check_bots_and_bots_without_events():
+    now = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+    canary = _pp_bot("bot_canary", "2026-12-21T18:00:07Z", metadata={"title": "Daily Meet check", "canary": "true"})
+    no_events = {"id": "bot_x", "state": "post_processing", "join_at": "2026-12-21T16:30:00Z", "metadata": {}, "events": []}
+    assert status.check_stuck_post_processing([canary, no_events], now)["ok"]
+    assert status.check_stuck_post_processing([], now)["detail"] == "no bot stuck in post-processing"
+
+
+def test_stuck_post_processing_makes_health_not_ready_with_a_fix():
+    now = datetime(2026, 12, 22, 8, 0, tzinfo=timezone.utc)
+    checks = status.run_checks({"attendee_api": lambda: status.ok("HTTP 200"), "stuck_post_processing": lambda: status.check_stuck_post_processing([_pp_bot("bot_old", "2026-12-21T18:00:07Z")], now)})
+    s = status.summarize(checks, now)
+    assert not s["ready"] and s["verdict"] == "NOT READY: bots stuck after the call"
+    assert "POST_PROCESSING_COMPLETED" in checks["stuck_post_processing"]["fix"] and "Do NOT restart attendee-worker" in checks["stuck_post_processing"]["fix"]

@@ -778,6 +778,7 @@ def compute_health(s: Settings, worker: Any) -> dict[str, Any]:
         "needs_bot": lambda: status_mod.check_needs_bot(worker.jobs.needs_bot()),
         "disk_usage": lambda: usage_mod.disk_check(_usage_snapshot(worker)),
         "canary": lambda: canary_mod.check(getattr(worker, "canary_store", None), now, enabled=s.canary_enabled, at=s.canary_at),
+        "stuck_post_processing": lambda: status_mod.check_stuck_post_processing(worker.attendee.active_bots(), now),
         "last_recording": lambda: status_mod.check_last_recording(worker.jobs.memo("listing_all", lambda: worker.jobs.listing(5000, include_deleted=True)), (getattr(worker, "events_cache", None) or (0, []))[1], now, canary_ids=_canary_ids(worker), no_rec_tag=s.no_rec_tag),
     }
     return status_mod.summarize(status_mod.run_checks(deps), now)
