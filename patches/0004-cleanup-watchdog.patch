@@ -1,0 +1,13 @@
+diff --git a/bots/bot_controller/bot_controller.py b/bots/bot_controller/bot_controller.py
+index 87e1280..1890ac0 100644
+--- a/bots/bot_controller/bot_controller.py
++++ b/bots/bot_controller/bot_controller.py
+@@ -775,7 +775,7 @@ class BotController:
+         def terminate_worker():
+             import time
+ 
+-            time.sleep(600)
++            time.sleep(2400)  # HireDue: must outlast UTTERANCE_TERMINATION_WAIT_TIME_SECONDS (1800, patch 0002), or this kills the bot before post_processing_completed and the recording never reaches the site
+             if normal_quitting_process_worked:
+                 logger.info("Normal quitting process worked, not force terminating worker")
+                 return

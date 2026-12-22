@@ -9,11 +9,11 @@ from typing import Any, Callable
 
 import httpx
 
-from .canary import is_canary_event
+from .canary import is_canary_bot, is_canary_event
 
 CheckFn = Callable[[], dict[str, Any]]
 IST = timezone(timedelta(hours=5, minutes=30))
-CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk", "canary")
+CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk", "canary", "stuck_post_processing")
 EXPECTED_CONTAINERS = ("attendee-app", "attendee-worker", "attendee-scheduler", "postgres", "redis", "caddy")
 
 
@@ -172,6 +172,33 @@ def check_needs_bot(pending: dict[str, dict[str, str]]) -> dict[str, Any]:
     return fail(f"{len(pending)} meeting(s) waiting for a recorder; every calendar sync retries them", rows=[f"{v['title'] or eid}: {v['reason']}" for eid, v in pending.items()])
 
 
+STUCK_AFTER = timedelta(hours=1)
+
+
+def _parse(iso: str | None) -> datetime | None:
+    try:
+        return datetime.fromisoformat(iso.replace("Z", "+00:00")) if iso else None
+    except ValueError:
+        return None
+
+
+def check_stuck_post_processing(bots: list[dict[str, Any]], now: datetime, stuck_after: timedelta = STUCK_AFTER) -> dict[str, Any]:
+    """Bots (not the daily check) still in Attendee's post_processing more than an hour after their last event: the bot process died before it reported post_processing_completed, so the recording never reaches the site (21 Dec 2026: Attendee's cleanup watchdog killed a bot waiting on a slow transcript). The age runs from the newest event Attendee lists for the bot (the bot list carries events); a bot without events is skipped, since its join time would flag every long meeting the moment it ends."""
+    rows = []
+    for b in bots:
+        if b.get("state") != "post_processing" or is_canary_bot(b):
+            continue
+        times = [t for t in (_parse(e.get("created_at")) for e in b.get("events") or []) if t]
+        since = max(times) if times else None
+        if since is None or now - since < stuck_after:
+            continue
+        hours = (now - since).total_seconds() / 3600
+        rows.append(f"{(b.get('metadata') or {}).get('title') or b.get('id')} ({b.get('id')}): post-processing for {hours:.1f} h since {_ist(since.isoformat())}")
+    if not rows:
+        return ok("no bot stuck in post-processing")
+    return fail(f"{len(rows)} bot(s) stuck in post-processing for over {stuck_after.total_seconds() / 3600:.0f} h; their recordings will not reach the site by themselves", rows=rows)
+
+
 def run_checks(deps: dict[str, CheckFn], timeout: float = 25.0) -> dict[str, dict[str, Any]]:
     """Runs every check in parallel; a check that raises or hangs becomes a failure with the reason."""
     out: dict[str, dict[str, Any]] = {}
@@ -202,11 +229,12 @@ LABELS = {
     "disk_usage": "VM disk use",
     "canary": "Daily Meet check",
     "last_recording": "Last bot that recorded",
+    "stuck_post_processing": "Bots stuck after the call",
 }
 
 
 # One-phrase names for the verdict line, where the full label's own colon would read as a second label.
-SHORT_LABELS = {"canary": "daily Meet check", "attendee_api": "Attendee API", "attendee_containers": "Attendee containers", "calendar": "calendar connection", "google": "Google (Drive, Docs, YouTube)", "ai_models": "AI models", "disk": "VM disk"}
+SHORT_LABELS = {"canary": "daily Meet check", "attendee_api": "Attendee API", "attendee_containers": "Attendee containers", "calendar": "calendar connection", "google": "Google (Drive, Docs, YouTube)", "ai_models": "AI models", "disk": "VM disk", "stuck_post_processing": "bots stuck after the call"}
 
 RECOVERY = {
     "attendee_api": "On the VM: `docker compose logs attendee-app` and `docker compose up -d attendee-app`.",
@@ -222,6 +250,7 @@ RECOVERY = {
     "disk_usage": "Above 80% the VM is filling up; above 90% recordings and uploads may fail. On the VM: `docker image prune`, `docker builder prune`, and delete MP4s older than three days from the glue's work directory.",
     "canary": "A bot sent into a fresh Meet call did not start recording, so real meetings are probably failing too. Check Attendee upstream (github.com/attendee-labs/attendee, bots/google_meet_bot_adapter) for a Google Meet fix, bump ATTENDEE_COMMIT, make sure patches/ still apply, deploy outside meeting hours, then press Run check now.",
     "last_recording": "Open the Attendee bots for those meetings (state and events) and compare with the Daily Meet check row; if bots join but never record, Google Meet may have changed again.",
+    "stuck_post_processing": "Do NOT restart attendee-worker while a re-run of that bot is alive (its shutdown used to upload an empty file over the recording; patch 0005 now refuses both). Check the bot's transcript is complete (GET /api/v1/bots/<id>/transcript), then finish it in the worker: `docker compose exec -T attendee-worker python manage.py shell -c \"from bots.models import Bot, BotEventManager, BotEventTypes; BotEventManager.create_event(bot=Bot.objects.get(object_id='<id>'), event_type=BotEventTypes.POST_PROCESSING_COMPLETED)\"`. Attendee then sends post_processing_completed and the site builds the recording.",
     "gmail_invites": "Re-run scripts/google_oauth_bootstrap.py and sign in as recorder@ (it asks for gmail.readonly), then `scripts/render-env.sh` and redeploy the glue.",
 }
 
