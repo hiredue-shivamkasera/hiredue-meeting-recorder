@@ -4,11 +4,10 @@ set -euo pipefail
 S=${SECRETS:-.secrets/secrets.json}
 OUT=${OUT:-hiredue-meeting-recorder}
 g() { jq -r ".meeting_recorder.$1 // \"\"" "$S"; }
+NOTES_MODEL=$(g notes_model)
 sed -e "s|^DJANGO_SECRET_KEY=.*|DJANGO_SECRET_KEY=$(g django_secret_key)|" \
     -e "s|^CREDENTIALS_ENCRYPTION_KEY=.*|CREDENTIALS_ENCRYPTION_KEY=$(g credentials_encryption_key)|" \
     -e "s|^POSTGRES_PASSWORD=.*|POSTGRES_PASSWORD=$(g postgres_password)|" \
-    -e "s|^AZURE_ACCOUNT_KEY=.*|AZURE_ACCOUNT_KEY=$(g azure_storage_account_key)|" \
-    -e "s|^AZURE_CONNECTION_STRING=.*|AZURE_CONNECTION_STRING=$(g azure_storage_connection_string)|" \
     "$OUT/.env.attendee.example" > "$OUT/.env.attendee"
 sed -e "s|^ATTENDEE_API_KEY=.*|ATTENDEE_API_KEY=$(g attendee_api_key)|" \
     -e "s|^ATTENDEE_WEBHOOK_SECRET=.*|ATTENDEE_WEBHOOK_SECRET=$(g attendee_webhook_secret)|" \
@@ -19,10 +18,8 @@ sed -e "s|^ATTENDEE_API_KEY=.*|ATTENDEE_API_KEY=$(g attendee_api_key)|" \
     -e "s|^GOOGLE_YOUTUBE_REFRESH_TOKEN=.*|GOOGLE_YOUTUBE_REFRESH_TOKEN=$(g google_youtube_refresh_token)|" \
     -e "s|^YOUTUBE_PLAYLIST_ID=.*|YOUTUBE_PLAYLIST_ID=$(g youtube_playlist_id)|" \
     -e "s|^DRIVE_ROOT_FOLDER_ID=.*|DRIVE_ROOT_FOLDER_ID=$(g drive_root_folder_id)|" \
-    -e "s|^LITELLM_API_KEY=.*|LITELLM_API_KEY=$(g litellm_key)|" \
+    -e "s|^NOTES_MODEL=.*|NOTES_MODEL=${NOTES_MODEL:-deepseek.v3.2}|" \
     -e "s|^DOC_TEMPLATE_ID=.*|DOC_TEMPLATE_ID=$(g doc_template_id)|" \
-    -e "s|^AZURE_STORAGE_ACCOUNT_NAME=.*|AZURE_STORAGE_ACCOUNT_NAME=$(g azure_storage_account_name)|" \
-    -e "s|^AZURE_STORAGE_ACCOUNT_KEY=.*|AZURE_STORAGE_ACCOUNT_KEY=$(g azure_storage_account_key)|" \
     -e "s|^ADMIN_COGNITO_CLIENT_ID=.*|ADMIN_COGNITO_CLIENT_ID=$(g admin_cognito_client_id)|" \
     -e "s|^SESSION_SECRET=.*|SESSION_SECRET=$(g session_secret)|" \
     -e "s|^ATTENDEE_COMMIT=.*|ATTENDEE_COMMIT=$(tr -d '[:space:]' < "$OUT/ATTENDEE_COMMIT")|" \

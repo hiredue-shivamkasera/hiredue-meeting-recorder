@@ -1,4 +1,4 @@
-# Everything for the meeting recorder on one VM. Attendee is built from the upstream commit in ATTENDEE_COMMIT (see scripts/deploy.sh). TLS terminates at Cloudflare; Caddy only speaks plain HTTP on port 80.
+# Everything for the meeting recorder on one EC2 instance. Containers reach S3 and Bedrock with the instance role, so the instance's metadata hop limit must be 2 or more. Attendee is built from the upstream commit in ATTENDEE_COMMIT (see scripts/deploy.sh). TLS terminates at Cloudflare; Caddy only speaks plain HTTP on port 80.
 x-attendee: &attendee
   image: attendee:pinned
   env_file: .env.attendee
@@ -101,6 +101,16 @@ services:
     expose: ["8080"]
     restart: unless-stopped
     depends_on: [attendee-app]
+    networks: [recorder]
+
+  # Turns Attendee's OpenAI transcription calls into Bedrock ones. Apart from recorder-glue so that restarting the website never interrupts a live transcript. Not in the Caddyfile on purpose: it has no sign-in.
+  transcriber:
+    image: recorder-glue:local
+    command: ["uvicorn", "recorder_glue.transcriber:app", "--host", "0.0.0.0", "--port", "8080"]
+    env_file: .env.glue
+    expose: ["8080"]
+    restart: unless-stopped
+    depends_on: [recorder-glue]
     networks: [recorder]
 
   caddy:
