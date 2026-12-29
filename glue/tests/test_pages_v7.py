@@ -1,9 +1,9 @@
-"""v7: Upload video (browser straight to Blob, then transcribed and written up like a recording) and the Health page's resource usage (CPU, memory, disk, Blob storage)."""
+"""v7: Upload video (browser straight to S3, then transcribed and written up like a recording) and the Health page's resource usage (CPU, memory, disk, S3)."""
 import json
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import unquote
 
 import httpx
 import pytest
@@ -13,7 +13,8 @@ from recorder_glue import thumbs as thumbs_mod
 from recorder_glue import uploads as up
 from recorder_glue import usage
 from recorder_glue.attendee import AttendeeClient, NotAnAttendeeBot
-from recorder_glue.blob import RecordingBlobs
+from recorder_glue import signin
+from recorder_glue.blob import RecordingBlobs, UploadIncomplete
 from recorder_glue.config import Settings
 from recorder_glue.jobs import JobStore
 from tests.test_app import as_user
@@ -23,29 +24,8 @@ from tests.test_pipeline import make as make_pipeline
 HTML = {**ME, "Accept": "text/html"}
 JSON = {**ME, "Accept": "application/json"}
 GUEST = as_user("guest@example.com")
-KEY = "a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U="
+HOST = "https://stmeetrec.s3.ap-south-1.amazonaws.com"
 GOOD = {"filename": "Acme call.mp4", "size": 52_428_800, "content_type": "video/mp4", "title": "", "start": "2026-12-18T15:30", "people": "rahul@acme.in, b@hiredue.com", "folder_ids": []}
-
-
-# The write link: one blob, write and create only, a few hours.
-
-def test_the_upload_link_writes_one_blob_and_nothing_else():
-    blobs = RecordingBlobs("stmeetrec", KEY, "recordings")
-    now = datetime(2026, 12, 21, 6, 0, tzinfo=timezone.utc)
-    url = blobs.upload_url("uploads/abc/Acme-call.mp4", now=now)
-    parts = urlsplit(url)
-    q = {k: v[0] for k, v in parse_qs(parts.query).items()}
-    assert parts.scheme == "https" and parts.hostname == "stmeetrec.blob.core.windows.net"
-    assert unquote(parts.path) == "/recordings/uploads/abc/Acme-call.mp4"
-    assert q["sr"] == "b"  # this blob, not the container
-    assert sorted(q["sp"]) == ["c", "w"]  # no read, delete, list or add
-    assert q["spr"] == "https"
-    expiry = datetime.fromisoformat(q["se"].replace("Z", "+00:00"))
-    assert timedelta(hours=2) <= expiry - now <= timedelta(hours=3)
-    with pytest.raises(ValueError):
-        blobs.upload_url("bot_1-rec_1.mp4")  # never a link that could overwrite a recording
-    with pytest.raises(ValueError):
-        blobs.delete_upload("bot_1-rec_1.mp4")
 
 
 # Who may upload.
@@ -93,7 +73,6 @@ def test_accepted_types_and_defaults():
     req = up.check_request({"filename": "Sales call.mp4", "size": 10, "content_type": "video/mp4", "people": "Asha <A@HireDue.com>; a@hiredue.com"}, now)
     assert req["title"] == "Sales call" and req["start_time"] == now.isoformat() and req["people"] == ["a@hiredue.com"]
     assert up.check_request({**req, "content_type": "video/mp4", "start": "2026-12-18T15:30"}, now)["start_time"] == "2026-12-18T10:00:00+00:00"  # 15:30 IST
-    assert up.safe_name("Réunion: équipe / Q4?.MOV") == "Reunion-equipe-Q4.mov"
 
 
 def test_an_unknown_folder_is_refused_before_anything_is_signed(site):
@@ -104,21 +83,30 @@ def test_an_unknown_folder_is_refused_before_anything_is_signed(site):
 # Complete: the blob is checked and becomes a recording.
 
 class Storage:
-    """RecordingBlobs' storage calls, faked: sizes by blob name, copies made by finalize_upload, deletes."""
+    """RecordingBlobs' upload calls, faked: how many bytes arrived by file name, what was joined, what was dropped."""
 
     def __init__(self, monkeypatch, size=None):
-        self.sizes, self.copies, self.deleted = {}, [], []
-        self.default = size
+        self.sizes, self.joined, self.deleted = {}, [], []
         store = self
-        monkeypatch.setattr(RecordingBlobs, "size", lambda self, name: store.sizes.get(name, store.default if name.startswith("uploads/") else None))
 
-        def finalize(self, src, dst, expect):
-            store.copies.append((src, dst))
-            store.sizes[dst] = store.sizes.pop(src, store.default)
-            return store.sizes[dst]
+        def finalize(self, name, ref, expect):
+            arrived = store.sizes.get(name, size or 0)
+            if arrived != expect:
+                raise UploadIncomplete(arrived, expect)
+            store.joined.append((name, ref))
+            return arrived
 
         monkeypatch.setattr(RecordingBlobs, "finalize_upload", finalize)
-        monkeypatch.setattr(RecordingBlobs, "delete_upload", lambda self, name: store.deleted.append(name) or True)
+        monkeypatch.setattr(RecordingBlobs, "delete_upload", lambda self, name, ref: store.deleted.append(name))
+
+
+@pytest.fixture(autouse=True)
+def _uploads_open(monkeypatch):
+    monkeypatch.setattr(RecordingBlobs, "begin_upload", lambda self, name, ctype: "mpu1")
+
+
+def up_name(worker, started):
+    return app_mod.UploadStore(worker.jobs._path).get(started["id"])["blob_name"]
 
 
 def start(client, **change):
@@ -131,7 +119,7 @@ def test_complete_makes_a_recording_from_the_blob(site, monkeypatch):
     client, worker = site
     folder = client.post("/data/folders", json={"name": "Sales"}, headers=JSON).json()
     started = start(client, folder_ids=[folder["id"]])
-    assert started["block_bytes"] == 8 * 1024 * 1024 and started["expires_in_s"] == 3 * 3600
+    assert started["block_bytes"] == 8 * 1024 * 1024
     storage = Storage(monkeypatch)
     sizes = storage.sizes
     r = client.post(f"/data/uploads/{started['id']}/complete", headers=JSON)
@@ -147,7 +135,7 @@ def test_complete_makes_a_recording_from_the_blob(site, monkeypatch):
     assert worker.queued == [("recording", bot_id)]
     st = worker.jobs.state(bot_id)
     assert st["source"] == "upload" and st["uploaded_by"] == "a@hiredue.com" and st["blob_name"] == f"uploaded/{bot_id}.mp4"
-    assert storage.copies == [(record["blob_name"], f"uploaded/{bot_id}.mp4")]  # every later reader uses the copy the write link cannot reach
+    assert storage.joined == [(f"uploaded/{bot_id}.mp4", "mpu1")]
     assert app_mod.UploadStore(worker.jobs._path).get(started["id"])["bot_id"] == bot_id
     assert st["meta"]["title"] == "Acme call" and st["meta"]["date"] == "2026-12-18" and st["meta"]["start_time"] == "2026-12-18T10:00:00+00:00"
     assert [p["email"] for p in st["event"]["people"]] == ["a@hiredue.com", "rahul@acme.in", "b@hiredue.com"]
@@ -173,9 +161,9 @@ def test_cancel_marks_the_upload_and_deletes_what_arrived(site, monkeypatch):
     client, worker = site
     s = start(client)
     deleted = []
-    monkeypatch.setattr(RecordingBlobs, "delete_upload", lambda self, name: deleted.append(name) or True)
+    monkeypatch.setattr(RecordingBlobs, "delete_upload", lambda self, name, ref: deleted.append((name, ref)))
     assert client.post(f"/data/uploads/{s['id']}/cancel", headers=JSON).json() == {"status": "cancelled"}
-    assert deleted and deleted[0].startswith(f"uploads/{s['id']}/")
+    assert deleted == [(up_name(worker, s), "mpu1")]
     assert client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).status_code == 409
 
 
@@ -183,20 +171,19 @@ def test_abandoned_uploads_are_swept_after_a_day(tmp_path):
     store = up.UploadStore(str(tmp_path / "j.sqlite3"))
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     req = up.check_request({"filename": "a.mp4", "size": 1, "content_type": "video/mp4"}, now)
-    old = store.create(req, "a@hiredue.com", now=now - timedelta(hours=25))
-    fresh = store.create(req, "a@hiredue.com", now=now - timedelta(hours=1))
-    done = store.create(req, "a@hiredue.com", now=now - timedelta(hours=30))
+    old = store.create(req, "a@hiredue.com", up.final_blob(up.new_bot_id(), "a.mp4"), "mpu1", now=now - timedelta(hours=25))
+    fresh = store.create(req, "a@hiredue.com", up.final_blob(up.new_bot_id(), "a.mp4"), "mpu1", now=now - timedelta(hours=1))
+    done = store.create(req, "a@hiredue.com", up.final_blob(up.new_bot_id(), "a.mp4"), "mpu1", now=now - timedelta(hours=30))
     store.set_status(done["id"], "complete", "up_x")
 
     class Blobs:
         deleted = []
 
-        def delete_upload(self, name):
-            self.deleted.append(name)
-            return True
+        def delete_upload(self, name, ref):
+            self.deleted.append((name, ref))
 
     assert up.sweep(store, Blobs(), now) == 1
-    assert Blobs.deleted == [old["blob_name"]] and store.get(old["id"])["status"] == "abandoned"
+    assert Blobs.deleted == [(old["blob_name"], "mpu1")] and store.get(old["id"])["status"] == "abandoned"
     assert store.get(fresh["id"])["status"] == "pending" and store.get(done["id"])["status"] == "complete"
 
 
@@ -210,8 +197,8 @@ def test_chunk_offsets_come_from_measured_lengths_and_stitch_in_order():
 
 
 def test_segments_use_timed_answers_and_spread_a_text_only_answer_over_the_chunk():
-    timed = up.segments({"segments": [{"start": 3.2, "end": 5, "text": "  Hello  there "}, {"start": 9, "text": ""}, {"start": 12, "speaker": "B", "text": "Hi"}]}, 600)
-    assert timed == [(3.2, "Speaker", "Hello there"), (12.0, "Speaker B", "Hi")]
+    timed = up.segments({"segments": [{"start": 3.2, "end": 5, "text": "  Hello  there "}, {"start": 9, "text": ""}, {"start": 12, "text": "Hi"}]}, 600)
+    assert timed == [(3.2, "Speaker", "Hello there"), (12.0, "Speaker", "Hi")]
     text = "One. " + "Two " * 70 + "end. Three? Haan, theek hai। Four!"
     spread = up.segments({"text": text}, 600)
     assert spread[0][0] == 0.0 and all(a[0] < b[0] for a, b in zip(spread, spread[1:])) and spread[-1][0] < 600
@@ -229,32 +216,11 @@ def test_lines_match_the_watch_page_format():
     assert (row["t"], row["speaker"], row["text"]) == (4, "Speaker", "ask hire due")
 
 
-def test_the_transcription_call_asks_for_times_and_falls_back_to_text(tmp_path):
-    path = tmp_path / "chunk_0000.mp3"
-    path.write_bytes(b"ID3")
-    sent = []
-
-    def post(url, **kw):
-        sent.append((url, dict(kw["data"])))
-        if kw["data"]["response_format"] == "verbose_json":
-            return httpx.Response(400, json={"error": "unsupported"})
-        return httpx.Response(200, json={"text": "hello"})
-
-    assert up.transcribe_file("http://ai/v1", "k", "whisper-1", str(path), "HireDue team meeting.", post=post, sleep=lambda s: None) == {"text": "hello"}
-    assert sent[0][0] == "http://ai/v1/audio/transcriptions" and sent[0][1]["prompt"] == "HireDue team meeting." and sent[0][1]["timestamp_granularities[]"] == "segment"
-    assert sent[1][1]["response_format"] == "json"
-    assert up.response_format("gpt-4o-mini-transcribe") == "json" and up.response_format("gpt-4o-transcribe-diarize") == "diarized_json"
-    tries = []
-    with pytest.raises(RuntimeError, match="3 tries"):
-        up.transcribe_file("http://ai/v1", "k", "m", str(path), "", post=lambda url, **kw: tries.append(1) or httpx.Response(503, text="busy"), sleep=lambda s: None)
-    assert len(tries) == 3
-
-
 def test_audio_is_cut_mono_16k_low_bitrate_at_nice_10():
-    cmd = up.extract_command("https://x/blob?sig=s", "/w/t")
+    cmd = up.extract_command("https://x/a.mp4?X-Amz-Signature=s", "/w/t")
     assert cmd[:3] == ["nice", "-n", "10"] and cmd[cmd.index("-threads") + 1] == "1"
     assert cmd[cmd.index("-ac") + 1] == "1" and cmd[cmd.index("-ar") + 1] == "16000" and cmd[cmd.index("-b:a") + 1] == "32k"
-    assert cmd[cmd.index("-segment_time") + 1] == "600" and cmd[-1] == "/w/t/chunk_%04d.mp3"
+    assert cmd[cmd.index("-segment_time") + 1] == "120" and cmd[-1] == "/w/t/chunk_%04d.mp3"
     assert up.read_probe('{"streams":[{"codec_type":"video"},{"codec_type":"audio"}],"format":{"duration":"1234.5"}}') == {"duration_s": 1234.5, "video": True, "audio": True}
     assert up.read_probe('{"streams":[{"codec_type":"audio"}],"format":{}}') == {"duration_s": 0.0, "video": False, "audio": True}
 
@@ -290,15 +256,15 @@ class FakeMedia:
 class FakeBlobs:
     configured = True
 
-    def playback_url(self, name, now=None, content_type="video/mp4"):
-        return f"https://stmeetrec.blob.core.windows.net/recordings/{name}?sig=secret&se=x"
+    def playback_url(self, name, content_type="video/mp4"):
+        return f"https://stmeetrec.s3.ap-south-1.amazonaws.com/{name}?X-Amz-Signature=secret"
 
     def size(self, name):
         return 100
 
 
 def seed_upload(jobs, bot_id="up_test1", filename="Acme call.mp4"):
-    up_row = {"id": "u1", "filename": filename, "content_type": "video/mp4", "title": "Acme call", "start_time": "2026-12-18T10:00:00+00:00", "people": [], "blob_name": f"uploads/u1/{up.safe_name(filename)}"}
+    up_row = {"id": "u1", "filename": filename, "content_type": "video/mp4", "title": "Acme call", "start_time": "2026-12-18T10:00:00+00:00", "people": [], "blob_name": up.final_blob(bot_id, filename)}
     jobs.seed(bot_id, **up.job_state({**up_row, "created_by": "a@hiredue.com"}, 100, lambda e: e.split("@")[0].title(), up.final_blob(bot_id, filename)))
     return bot_id
 
@@ -315,7 +281,7 @@ def test_an_upload_is_probed_cut_transcribed_stitched_and_written_up(tmp_path):
     media = FakeMedia()
     calls = []
 
-    def transcribe(path, prompt):
+    def transcribe(path, seconds, prompt):
         calls.append(os.path.basename(path))
         return {"text": f"Words from {os.path.basename(path)}."}
 
@@ -337,7 +303,7 @@ def test_a_failed_chunk_fails_the_job_with_its_error_and_retry_resumes(tmp_path)
     media = FakeMedia(chunks=(600.0, 600.0, 10.0))
     calls = []
 
-    def transcribe(path, prompt):
+    def transcribe(path, seconds, prompt):
         calls.append(os.path.basename(path))
         if os.path.basename(path) == "chunk_0001.mp3" and calls.count("chunk_0001.mp3") == 1:
             raise RuntimeError("transcription answered 500 for https://x?sig=secret")
@@ -356,7 +322,7 @@ def test_a_failed_chunk_fails_the_job_with_its_error_and_retry_resumes(tmp_path)
 
 def test_an_audio_upload_skips_the_video_and_a_bot_in_a_call_pauses_the_cut(tmp_path):
     media = FakeMedia(chunks=(30.0,), video=False)
-    proc, jobs, _, _ = processor(tmp_path, media, lambda path, prompt: {"text": "Hi."})
+    proc, jobs, _, _ = processor(tmp_path, media, lambda path, seconds, prompt: {"text": "Hi."})
     bot = seed_upload(jobs, "up_audio", "memo.m4a")
     assert proc.process(bot) and jobs.state(bot)["video_missing"] is True
     states = iter([False, True])  # idle when it starts, then a bot joins while ffmpeg runs
@@ -374,7 +340,7 @@ def test_an_audio_upload_skips_the_video_and_a_bot_in_a_call_pauses_the_cut(tmp_
 
     slow.popen = lambda cmd, **kw: Slow()
     os.makedirs(tmp_path / "b", exist_ok=True)
-    proc2, jobs2, _, _ = processor(tmp_path / "b", slow, lambda p, q: {"text": "x"}, busy=lambda: next(states, True))
+    proc2, jobs2, _, _ = processor(tmp_path / "b", slow, lambda p, d, q: {"text": "x"}, busy=lambda: next(states, True))
     bot2 = seed_upload(jobs2, "up_busy")
     assert proc2.process(bot2) is False and jobs2.get(bot2)["status"] == "queued"  # back in the queue, no error, no try used up
 
@@ -402,7 +368,7 @@ def test_nothing_with_an_up_id_reaches_attendee(tmp_path, monkeypatch):
     got = []
     p.download = lambda url, path: got.append(url) or open(path, "wb").write(b"mp4")
     p._mp4(bot)
-    assert got[0].startswith("https://stmeetrec.blob.core.windows.net/recordings/uploaded/up_y.mp4") and att.recording_calls == 0
+    assert got[0].startswith("https://stmeetrec.s3.ap-south-1.amazonaws.com/uploaded/up_y.mp4") and att.recording_calls == 0
 
 
 def test_the_worker_routes_uploads_to_their_own_lane(tmp_path, monkeypatch):
@@ -457,7 +423,7 @@ def test_an_upload_thumbnail_is_a_tenth_of_the_way_in_without_asking_attendee(tm
 
     from tests.test_thumbs import PopenShim
 
-    t = thumbs_mod.Thumbnailer(jobs=jobs, blobs=Blobs(), attendee=Att(), bot_name="B", container="recordings", work_dir=str(tmp_path), busy=lambda: False, run=run, popen=lambda cmd, **kw: PopenShim(run, cmd), sleep=lambda s: None)
+    t = thumbs_mod.Thumbnailer(jobs=jobs, blobs=Blobs(), attendee=Att(), bot_name="B", bucket="recordings", work_dir=str(tmp_path), busy=lambda: False, run=run, popen=lambda cmd, **kw: PopenShim(run, cmd), sleep=lambda s: None)
     st = t.process(bot)
     assert st["thumb"] == f"thumbs/{bot}.jpg" and st["thumb_at_s"] == 100.0
 
@@ -477,7 +443,7 @@ def test_an_upload_has_a_tag_on_its_card_and_says_who_uploaded_it(site, monkeypa
     assert "Uploaded by A" in watch and "Speaker" in watch and worker.queued == [("recording", bot)]  # the page did not ask for a video-shift backfill
     r = client.get(f"/r/{bot}/download", headers=ME, follow_redirects=False)
     loc = unquote(r.headers["location"])
-    assert r.status_code == 302 and f"/recordings/uploaded/{bot}.mp4" in loc and "2026-12-18 Acme call.mp4" in loc
+    assert r.status_code == 302 and f"/uploaded/{bot}.mp4" in loc and "2026-12-18 Acme call.mp4" in loc
     # Every on-demand action may run on it, as on a bot's recording.
     for action in ("youtube", "doc", "drive_share", "notes"):
         assert client.post(f"/r/{bot}/actions/{action}", headers=JSON).status_code == 200, action
@@ -491,20 +457,20 @@ def test_a_mov_upload_is_served_as_quicktime_under_its_own_extension(site, monke
     Storage(monkeypatch, GOOD["size"])
     bot = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON).json()["bot_id"]
     loc = unquote(client.get(f"/r/{bot}/download", headers=ME, follow_redirects=False).headers["location"])
-    assert "rsct=video/quicktime" in loc and ".mov" in loc
-    assert "rsct=video/quicktime" in unquote(client.get(f"/r/{bot}/stream", headers=ME, follow_redirects=False).headers["location"])
+    assert "response-content-type=video/quicktime" in loc and ".mov" in loc
+    assert "response-content-type=video/quicktime" in unquote(client.get(f"/r/{bot}/stream", headers=ME, follow_redirects=False).headers["location"])
 
 
 # CSP.
 
-def test_connect_src_allows_only_our_storage_account(site):
+def test_connect_src_allows_only_our_bucket(site):
     client, _ = site
     csp = client.get("/meetings", headers=HTML).headers["content-security-policy"]
     connect = next(d for d in csp.split("; ") if d.startswith("connect-src"))
-    assert connect == "connect-src 'self' https://stmeetrec.blob.core.windows.net"
-    assert "*" not in connect
+    assert connect == "connect-src 'self' https://stmeetrec.s3.ap-south-1.amazonaws.com"
+    assert "*" not in csp
     s = Settings.from_env()
-    assert "connect-src 'self';" in app_mod.csp_for(s.__class__(**{**s.__dict__, "azure_storage_account_name": ""}))
+    assert "connect-src 'self';" in app_mod.csp_for(s.__class__(**{**s.__dict__, "recording_bucket": ""}))
 
 
 # Resource usage.
@@ -656,13 +622,13 @@ def test_the_sweep_never_touches_a_row_with_a_recording(tmp_path):
     store = up.UploadStore(str(tmp_path / "j.sqlite3"))
     now = datetime(2026, 12, 21, tzinfo=timezone.utc)
     req = up.check_request({"filename": "a.mp4", "size": 1, "content_type": "video/mp4"}, now)
-    row = store.create(req, "a@hiredue.com", now=now - timedelta(hours=30))
+    row = store.create(req, "a@hiredue.com", up.final_blob(up.new_bot_id(), "a.mp4"), "mpu1", now=now - timedelta(hours=30))
     store.claim(row["id"])
     assert store.finish(row["id"], "up_x") and not store.finish(row["id"], "up_y")
     store.set_status(row["id"], "completing")  # even if a row were stuck mid-way, its bot_id protects it
 
     class Blobs:
-        def delete_upload(self, name):
+        def delete_upload(self, name, ref):
             raise AssertionError("deleted a recording's blob")
 
     assert up.sweep(store, Blobs(), now) == 0
@@ -681,61 +647,76 @@ def test_an_empty_mime_type_is_fine_for_any_listed_extension():
 def test_a_final_sliver_of_audio_is_not_sent(tmp_path):
     media = FakeMedia(chunks=(600.0, 0.3))
     sent = []
-    proc, jobs, _, _ = processor(tmp_path, media, lambda path, prompt: sent.append(os.path.basename(path)) or {"text": "Hi."})
+    proc, jobs, _, _ = processor(tmp_path, media, lambda path, seconds, prompt: sent.append(os.path.basename(path)) or {"text": "Hi."})
     bot = seed_upload(jobs)
     assert proc.process(bot)
     assert sent == ["chunk_0000.mp3"] and jobs.state(bot)["transcript_lines"] == ["[00:00:00] Speaker: Hi."]
 
 
-def test_finalize_copies_inside_the_account_checks_the_size_and_deletes_the_original(monkeypatch):
-    blobs = RecordingBlobs("stmeetrec", KEY, "recordings")
-    calls = []
-
-    class Client:
-        def __init__(self, name, status=("pending", "success"), size=100):
-            self.name, self.status, self.size = name, list(status), size
-
-        def start_copy_from_url(self, url):
-            calls.append(("copy", self.name, urlsplit(url).path))
-            return {"copy_status": self.status.pop(0), "copy_id": "c1"}
-
-        def get_blob_properties(self):
-            st = self.status.pop(0) if self.status else "success"
-            return type("P", (), {"size": self.size, "copy": type("C", (), {"status": st})()})()
-
-        def abort_copy(self, cid):
-            calls.append(("abort", self.name))
-
-        def delete_blob(self):
-            calls.append(("delete", self.name))
-
-    clients = {"uploaded/up_a.mp4": Client("uploaded/up_a.mp4"), "uploads/u/a.mp4": Client("uploads/u/a.mp4")}
-    monkeypatch.setattr(RecordingBlobs, "_client", lambda self, name: clients[name])
-    assert blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, sleep=lambda s: None) == 100
-    assert calls == [("copy", "uploaded/up_a.mp4", "/recordings/uploads/u/a.mp4"), ("delete", "uploads/u/a.mp4")]
-    calls.clear()
-    clients["uploaded/up_a.mp4"] = Client("uploaded/up_a.mp4", status=["pending"] * 10)
-    with pytest.raises(RuntimeError, match="longer than 3s"):
-        blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, timeout_s=3, sleep=lambda s: None)
-    assert ("abort", "uploaded/up_a.mp4") in calls and ("delete", "uploaded/up_a.mp4") in calls and ("delete", "uploads/u/a.mp4") not in calls
-    calls.clear()
-    clients["uploaded/up_a.mp4"] = Client("uploaded/up_a.mp4", status=["success"], size=99)
-    with pytest.raises(RuntimeError, match="99 bytes"):
-        blobs.finalize_upload("uploads/u/a.mp4", "uploaded/up_a.mp4", 100, sleep=lambda s: None)
-    assert ("delete", "uploads/u/a.mp4") not in calls
-    with pytest.raises(ValueError):
-        blobs.finalize_upload("bot_1-rec.mp4", "uploaded/x.mp4", 1)
-    with pytest.raises(ValueError):
-        blobs.upload_url("uploaded/up_a.mp4")  # the final copy never gets a write link
+def test_the_page_gets_part_links_a_few_at_a_time(site):
+    client, worker = site
+    s = start(client, size=20 * 8 * 1024 * 1024 + 1)  # 21 parts
+    ask = lambda n, **kw: client.post(f"/data/uploads/{s['id']}/parts", json={"from": n}, headers={**JSON, **kw})  # noqa: E731
+    first = ask(1).json()
+    assert first["from"] == 1 and len(first["urls"]) == up.LINKS_PER_CALL
+    last = ask(17).json()
+    assert len(last["urls"]) == 5 and all(u.startswith(f"{HOST}/{up_name(worker, s)}?") for u in last["urls"]) and "partNumber=21&" in last["urls"][-1]
+    assert ask(0).status_code == 400 and ask(22).status_code == 400 and ask("x").status_code == 400
+    assert client.post(f"/data/uploads/{s['id']}/parts", json={"from": 1}, headers={**as_user("other@hiredue.com"), "Accept": "application/json"}).status_code == 404
+    app_mod.UploadStore(worker.jobs._path).set_status(s["id"], "cancelled")
+    assert ask(1).status_code == 409
 
 
-def test_a_failed_copy_leaves_the_upload_pending_and_makes_no_recording(site, monkeypatch):
+def test_a_long_upload_finishes_after_the_session_has_ended(site, monkeypatch):
+    # The session follows the admin token, about an hour; 8 GB at 1 MB/s takes over two.
+    client, worker = site
+    s, other = start(client), start(client)
+    Storage(monkeypatch, GOOD["size"])
+    client.cookies.clear()
+    anon = {"Accept": "application/json"}
+    call = lambda uid, what, token: client.post(f"/data/uploads/{uid}/{what}", json={"from": 1}, headers={**anon, "X-Upload-Token": token})  # noqa: E731
+    assert client.post(f"/data/uploads/{s['id']}/parts", json={"from": 1}, headers=anon).status_code == 401
+    assert call(other["id"], "parts", s["token"]).status_code == 401  # one token, one upload
+    assert call(s["id"], "parts", s["token"][:-2] + "xx").status_code == 401 and call(s["id"], "parts", "junk").status_code == 401
+    assert client.post("/data/uploads", json=GOOD, headers={**anon, "X-Upload-Token": s["token"]}).status_code == 401  # it cannot start another
+    assert call(s["id"], "parts", s["token"]).status_code == 200
+    assert call(s["id"], "complete", s["token"]).status_code == 201
+    assert signin.read_session("test-session-secret", s["token"]) is None  # and it is not a session
+    assert signin.read_upload_token("test-session-secret", s["id"], s["token"], now=datetime.now().timestamp() + 25 * 3600) is None
+
+
+def test_an_upload_started_before_s3_is_closed_without_touching_storage(tmp_path):
+    import sqlite3
+
+    path = str(tmp_path / "j.sqlite3")
+    with sqlite3.connect(path) as c:
+        c.execute("CREATE TABLE uploads (id TEXT PRIMARY KEY, blob_name TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL, content_type TEXT, title TEXT NOT NULL, start_time TEXT NOT NULL, people TEXT NOT NULL, folder_ids TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL, bot_id TEXT)")
+        c.execute("INSERT INTO uploads VALUES ('u1', 'uploads/u1/a.mp4', 'a.mp4', 1, '', 't', '', '[]', '[]', 'a@hiredue.com', '2026-12-01T00:00:00+00:00', 'pending', NULL)")
+    store = up.UploadStore(path)
+
+    class Blobs:
+        def delete_upload(self, name, ref):
+            raise AssertionError("asked S3 about a file that was in Azure")
+
+    assert up.sweep(store, Blobs(), datetime(2026, 12, 21, tzinfo=timezone.utc)) == 1 and store.get("u1")["status"] == "abandoned"
+
+
+def test_chunks_from_an_older_cut_are_not_reused(tmp_path):
+    # Before Voxtral a chunk was 10 minutes; its text under the same number would land in the wrong place.
+    sent = []
+    proc, jobs, _, _ = processor(tmp_path, FakeMedia(chunks=(30.0,)), lambda path, seconds, prompt: sent.append(seconds) or {"text": "New."})
+    bot = seed_upload(jobs)
+    jobs.save_state(bot, upload_parts={"0": [[0.0, "Speaker", "Old."]]})
+    assert proc.process(bot) and sent == [30.0] and jobs.state(bot)["transcript_lines"] == ["[00:00:00] Speaker: New."]
+
+
+def test_a_storage_failure_leaves_the_upload_pending_and_makes_no_recording(site, monkeypatch):
     client, worker = site
     s = start(client)
     Storage(monkeypatch, GOOD["size"])
-    monkeypatch.setattr(RecordingBlobs, "finalize_upload", lambda self, *a: (_ for _ in ()).throw(RuntimeError("copying the upload took longer than 120s")))
+    monkeypatch.setattr(RecordingBlobs, "finalize_upload", lambda self, *a: (_ for _ in ()).throw(RuntimeError("SlowDown")))
     r = client.post(f"/data/uploads/{s['id']}/complete", headers=JSON)
-    assert r.status_code == 502 and "longer than 120s" in r.json()["detail"] and worker.queued == []
+    assert r.status_code == 502 and "SlowDown" in r.json()["detail"] and worker.queued == []
     assert app_mod.UploadStore(worker.jobs._path).get(s["id"])["status"] == "pending"
 
 
@@ -768,12 +749,15 @@ def test_youtube_and_drive_delete_an_uploads_local_copy_and_check_the_disk_first
     assert not os.path.exists(os.path.join(p2.s.work_dir, "bot_1.mp4"))
 
 
-def test_the_container_count_leaves_out_uploads_still_arriving(monkeypatch):
-    from azure.storage.blob import ContainerClient
+def test_the_bucket_count_keeps_uploads_still_arriving_apart():
+    from tests.fake_s3 import FakeS3
 
-    names = [("bot_1-rec.mp4", 100), ("uploaded/up_a.mov", 50), ("thumbs/bot_1.jpg", 5), ("uploads/u9/b.mp4", 70)]
-    monkeypatch.setattr(ContainerClient, "list_blobs", lambda self: [type("B", (), {"name": n, "size": z})() for n, z in names])
-    u = RecordingBlobs("stmeetrec", KEY, "recordings").usage()
+    s3 = FakeS3()
+    for name, size in (("bot_1-rec.mp4", 100), ("uploaded/up_a.mov", 50), ("thumbs/bot_1.jpg", 5)):
+        s3.put(name, b"x" * size)
+    blobs = RecordingBlobs("stmeetrec", "ap-south-1", client=s3)
+    s3.uploads["mpu1"] = ("uploaded/up_b.mp4", {1: 70})
+    u = blobs.usage()
     assert u["recordings"] == 2 and u["recording_bytes"] == 150 and u["thumb_bytes"] == 5 and u["in_progress"] == 1 and u["in_progress_bytes"] == 70 and u["bytes"] == 225
 
 

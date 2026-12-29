@@ -4,7 +4,7 @@
   var $ = function (sel, root) { return (root || document).querySelector(sel); };
   var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
 
-  // A 401 from this site means the session ran out (8 hours) or was signed out from the admin panel: go through the sign-in page, which gets a fresh token from the panel and comes back here. Other sites' answers (Blob storage) are left to their callers.
+  // A 401 from this site means the session ran out (8 hours) or was signed out from the admin panel: go through the sign-in page, which gets a fresh token from the panel and comes back here. Other sites' answers (S3) are left to their callers.
   var nativeFetch = window.fetch.bind(window);
   window.fetch = function (input, init) {
     return nativeFetch(input, init).then(function (r) {
@@ -193,7 +193,28 @@
   var reindexTranscript = null;
   var video = $("[data-player]");
   if (video) {
-    video.addEventListener("error", function () { video.hidden = true; $("[data-player-error]").classList.remove("hidden"); });  // the custom bar hides itself on the same event
+    // The stream address redirects to a signed S3 link, which stops working after four hours or sooner; loading the address again gets a new one. A second failure within a minute is a real fault: the empty state shows and the custom bar, listening for the same event, hides itself.
+    var streamUrl = video.getAttribute("src"), renewedAt = 0, playing = false;
+    // Chrome already reports a failed video as paused, so what the viewer last asked for is kept here.
+    video.addEventListener("play", function () { playing = true; });
+    video.addEventListener("pause", function () { if (!video.error) playing = false; });
+    video.addEventListener("error", function (e) {
+      if (Date.now() - renewedAt > 60000) {
+        e.stopImmediatePropagation();
+        renewedAt = Date.now();
+        var at = video.currentTime, resume = playing, rate = video.playbackRate;
+        video.addEventListener("loadedmetadata", function () {
+          video.currentTime = at;
+          video.playbackRate = rate;
+          if (resume) { var p = video.play(); if (p && p.catch) p.catch(function () { /* the browser wants a click first */ }); }
+        }, { once: true });
+        video.src = streamUrl;
+        video.load();
+        return;
+      }
+      video.hidden = true;
+      $("[data-player-error]").classList.remove("hidden");
+    });
     var lines, times, list, current = null;
     var userScrolledAt = 0;
     reindexTranscript = function () {
@@ -767,14 +788,14 @@
     });
   }
 
-  // Upload video: the file goes from this page straight to Blob storage, never through the site (Cloudflare refuses bodies over 100 MB). The server signs a link that may only write one blob; the file goes up in 8 MB blocks (Put Block), each tried up to four times, then Put Block List commits them in order and /complete turns the blob into a recording.
+  // Upload video: the file goes from this page straight to S3, never through the site (Cloudflare refuses bodies over 100 MB). The file goes up in 8 MB parts, each with its own write-only link and up to four tries, then /complete joins them and makes the recording.
   var upForm = $("[data-upload]");
   if (upForm) {
     var upDialog = upForm.closest("dialog");
     var upEls = { file: $("[data-up-file]", upForm), title: $("[data-up-title]", upForm), start: $("[data-up-start]", upForm), people: $("[data-up-people]", upForm), help: $("[data-up-file-help]", upForm), fields: $("[data-up-fields]", upForm), progress: $("[data-up-progress]", upForm), name: $("[data-up-name]", upForm), pct: $("[data-up-pct]", upForm), bar: $("[data-up-bar]", upForm), fill: $("[data-up-fill]", upForm), status: $("[data-up-status]", upForm), err: $("[data-up-error]", upForm), ok: $("[data-up-ok]", upForm), okText: $("[data-up-ok-text]", upForm), open: $("[data-up-open]", upForm), go: $("[data-up-submit]", upForm), cancel: $("[data-up-cancel]", upForm) };
     var upHelp = upEls.help.textContent, upTitleTyped = false;
-    var up = null;  // the upload in flight: {id, xhr, stopped}
-    var UP_TRIES = 4;  // the first try and three retries per block
+    var up = null;  // the upload in flight: {id, token, xhr, stopped}
+    var UP_TRIES = 4;  // the first try and three retries per part
     function upBytes(n) { var u = ["B", "KB", "MB", "GB"], i = 0; while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; } return (i && n < 100 ? n.toFixed(1) : Math.round(n)) + " " + u[i]; }
     function istInput(ms) { return new Date(ms + 330 * 60000).toISOString().slice(0, 16); }  // the datetime-local value for that moment in India time
     function upError(text) { upEls.err.textContent = text || ""; upEls.err.classList.toggle("hidden", !text); }
@@ -816,14 +837,14 @@
         x.open(method, url);
         Object.keys(headers || {}).forEach(function (k) { x.setRequestHeader(k, headers[k]); });
         if (onProgress) x.upload.onprogress = function (e) { if (!me.stopped) onProgress(e.loaded); };
-        x.onload = function () { if (x.status >= 200 && x.status < 300) resolve(x); else { var err = new Error("Storage answered " + x.status); err.status = x.status; reject(err); } };
+        x.onload = function () { if (x.status >= 200 && x.status < 300) resolve(x); else { var err = new Error("Storage answered " + x.status); err.status = x.status; err.storage = true; reject(err); } };
         x.onerror = function () { reject(new Error("Network error")); };
         x.onabort = function () { reject(new Error("aborted")); };
         x.send(body);
       });
     }
-    // A 4xx means the request itself is wrong (an expired or refused link, a file that does not match), so trying again cannot help; 408 and 429 are the exceptions.
-    function upRetryable(e) { return !e.status || e.status >= 500 || e.status === 408 || e.status === 429; }
+    // A 4xx means the request itself is wrong (a file that does not match, an upload that was cancelled), so trying again cannot help; 408 and 429 are the exceptions, and so is a 403 from S3, whose cure is the new link the next try asks for.
+    function upRetryable(e) { return !e.status || e.status >= 500 || e.status === 408 || e.status === 429 || (e.status === 403 && e.storage); }
     function upRetry(me, work, label) {
       var attempt = 0;
       function go() {
@@ -836,21 +857,34 @@
       }
       return go();
     }
-    function blockId(i) { return btoa("block-" + ("00000" + i).slice(-6)); }  // every id in a blob must be the same length
-    function upBlocks(me, f, url, size) {
-      var ids = [], count = Math.ceil(f.size / size), i = 0;
+    function upParts(me, f, base, size) {
+      var count = Math.ceil(f.size / size), i = 0, links = {};
+      function link(n) {
+        if (links[n]) return Promise.resolve(links[n]);
+        return upJson(base + "/data/uploads/" + me.id + "/parts", { from: n }, me.token).then(function (d) {
+          links = {};
+          d.urls.forEach(function (u, k) { links[d.from + k] = u; });
+          return links[n];
+        });
+      }
       function next() {
         if (me.stopped) return Promise.reject(new Error("aborted"));
-        if (i >= count) return Promise.resolve(ids);
-        var n = i, from = n * size, to = Math.min(f.size, from + size), id = blockId(n);
+        if (i >= count) return Promise.resolve();
+        var n = i + 1, from = i * size, to = Math.min(f.size, from + size);
         return upRetry(me, function () {
-          return upSend(me, "PUT", url + "&comp=block&blockid=" + encodeURIComponent(id), f.slice(from, to), {}, function (loaded) { upProgress(from + loaded, f.size); });
-        }, "Block " + (n + 1) + " of " + count).then(function () { ids.push(id); i += 1; return next(); });
+          return link(n).then(function (url) {
+            if (me.stopped) throw new Error("aborted");
+            return upSend(me, "PUT", url, f.slice(from, to), {}, function (loaded) { upProgress(from + loaded, f.size); });
+          }).catch(function (e) { links = {}; throw e; });  // the link may be what failed, so the next try gets a new one
+        }, "Part " + n + " of " + count).then(function () { i += 1; return next(); });
       }
       return next();
     }
-    function upJson(url, body) {
-      return fetch(url, { method: "POST", headers: { Accept: "application/json", "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify(body || {}) }).then(function (r) {
+    // The token stands in for the session, which can end while a big file uploads.
+    function upJson(url, body, token) {
+      var headers = { Accept: "application/json", "Content-Type": "application/json" };
+      if (token) headers["X-Upload-Token"] = token;
+      return fetch(url, { method: "POST", headers: headers, credentials: "same-origin", body: JSON.stringify(body || {}) }).then(function (r) {
         return r.json().catch(function () { return {}; }).then(function (d) {
           if (!r.ok) { var err = new Error(typeof d.detail === "string" ? d.detail : "The site answered " + r.status + "."); err.status = r.status; throw err; }
           return d;
@@ -865,24 +899,21 @@
       if (!f) { upEls.file.focus(); return upError("Choose a file to upload."); }
       var base = upForm.dataset.base;
       var folders = $$("input[name=folder_ids]:checked", upForm).map(function (c) { return c.value; });
-      var me = up = { id: "", xhr: null, stopped: false };
+      var me = up = { id: "", token: "", xhr: null, stopped: false };
       upBusy(true);
       upEls.progress.classList.remove("hidden");
       upEls.name.textContent = f.name;
-      upProgress(0, f.size, "Asking for an upload link…");
+      upProgress(0, f.size, "Starting the upload…");
       var type = f.type || "";
       upJson(base + "/data/uploads", { filename: f.name, size: f.size, content_type: type, title: upEls.title.value, start: upEls.start.value, people: upEls.people.value, folder_ids: folders }).then(function (d) {
         if (me.stopped) throw new Error("aborted");
         me.id = d.id;
-        return upBlocks(me, f, d.upload_url, d.block_bytes).then(function (ids) {
-          upProgress(f.size, f.size, "Putting the file together in storage…");
-          var xml = '<?xml version="1.0" encoding="utf-8"?><BlockList>' + ids.map(function (id) { return "<Latest>" + id + "</Latest>"; }).join("") + "</BlockList>";
-          return upRetry(me, function () { return upSend(me, "PUT", d.upload_url + "&comp=blocklist", xml, { "Content-Type": "application/xml", "x-ms-blob-content-type": type || "application/octet-stream" }); }, "Finishing");
-        });
+        me.token = d.token;
+        return upParts(me, f, base, d.block_bytes);
       }).then(function () {
         if (me.stopped) throw new Error("aborted");
-        upEls.status.textContent = "Checking the file…";
-        return upRetry(me, function () { return upJson(base + "/data/uploads/" + me.id + "/complete"); }, "Checking");
+        upEls.status.textContent = "Putting the file together…";
+        return upRetry(me, function () { return upJson(base + "/data/uploads/" + me.id + "/complete", {}, me.token); }, "Checking");
       }).then(function (d) {
         if (me.stopped || up !== me) return;  // cancelled meanwhile: the cancel message stays
         upReset();
@@ -904,7 +935,7 @@
       if (!me) return false;
       me.stopped = true;
       if (me.xhr) me.xhr.abort();
-      if (me.id) upJson(upForm.dataset.base + "/data/uploads/" + me.id + "/cancel").catch(function (e) { if (e.status === 409 && up === null) upError("Too late to cancel: the file was already being added. Reload to see it."); });
+      if (me.id) upJson(upForm.dataset.base + "/data/uploads/" + me.id + "/cancel", {}, me.token).catch(function (e) { if (e.status === 409 && up === null) upError("Too late to cancel: the file was already being added. Reload to see it."); });
       upReset();
       upError("Upload cancelled. Nothing was added.");
       return true;

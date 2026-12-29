@@ -1,4 +1,4 @@
-"""A thumbnail and a filmstrip for every recording, made by ffmpeg reading the MP4 straight from Blob storage.
+"""A thumbnail and a filmstrip for every recording, made by ffmpeg reading the MP4 straight from S3.
 
 The thumbnail is one frame from the moment the most people were in the call: Attendee's participant join/leave events give the head count over time, the longest stretch at the highest count wins, and its midpoint is the frame. The filmstrip is one sprite sheet of up to 120 small frames spread over the whole recording, for a scrollable timeline and seek-bar previews. Both go to Blob under thumbs/ and the job state records where (thumb, thumb_at_s, strip).
 
@@ -163,13 +163,13 @@ def strip_blob(bot_id: str) -> str:
 
 Runner = Callable[..., Any]
 
-_SAS_RE = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
-_SIG_RE = re.compile(r"\b(sig|se|st|sp|sv|sr|skoid|sktid)=[^&\s'\"]+")
+_QUERY_RE = re.compile(r"(https?://[^\s?'\"]+)\?[^\s'\"]*")
+_SIG_RE = re.compile(r"\b(X-Amz-[A-Za-z-]+)=[^&\s'\"]+")
 
 
 def scrub(text: str) -> str:
-    """ffmpeg names its input in error messages; the input is a signed Blob link, so the query string (the signature) is cut before the text is logged or stored."""
-    return _SIG_RE.sub(r"\1=[redacted]", _SAS_RE.sub(r"\1?[redacted]", text or ""))
+    """ffmpeg names its input in error messages; the input is a signed S3 link, so the query string (the signature) is cut before the text is logged or stored."""
+    return _SIG_RE.sub(r"\1=[redacted]", _QUERY_RE.sub(r"\1?[redacted]", text or ""))
 
 
 class Interrupted(Exception):
@@ -229,13 +229,13 @@ def _when(job: dict[str, Any]) -> str:
 
 
 class Thumbnailer:
-    def __init__(self, *, jobs: Any, blobs: Any, attendee: Any, bot_name: str, container: str, work_dir: str, busy: Callable[[], bool], run: Runner = subprocess.run, popen: Runner = subprocess.Popen, sleep: Callable[[float], None] = time.sleep):
+    def __init__(self, *, jobs: Any, blobs: Any, attendee: Any, bot_name: str, bucket: str, work_dir: str, busy: Callable[[], bool], run: Runner = subprocess.run, popen: Runner = subprocess.Popen, sleep: Callable[[float], None] = time.sleep):
         """busy says whether any bot is in a call right now; blobs is a RecordingBlobs."""
         self.jobs = jobs
         self.blobs = blobs
         self.attendee = attendee
         self.bot_name = bot_name
-        self.container = container
+        self.bucket = bucket
         self.work_dir = os.path.join(work_dir, "thumbs")
         self.busy = busy
         self.run = run
@@ -257,9 +257,9 @@ class Thumbnailer:
             return st["blob_name"]
         if is_upload_id(bot_id):
             raise RuntimeError("uploaded recording has no blob name")
-        known, name = recording_blob(self.attendee.recording(bot_id), self.container)
+        known, name = recording_blob(self.attendee.recording(bot_id), self.bucket)
         if not known:
-            raise RuntimeError(f"Attendee's recording URL is outside container {self.container}")
+            raise RuntimeError(f"Attendee's recording URL is outside bucket {self.bucket}")
         self.jobs.save_state(bot_id, touch=False, blob_name=name)
         return name
 
@@ -365,7 +365,7 @@ class Thumbnailer:
 
     def loop(self) -> None:
         if not self.blobs.configured:
-            log.warning("thumbnails off: AZURE_STORAGE_ACCOUNT_NAME and AZURE_STORAGE_ACCOUNT_KEY are not set")
+            log.warning("thumbnails off: RECORDING_BUCKET is not set")
             return
         while True:
             try:

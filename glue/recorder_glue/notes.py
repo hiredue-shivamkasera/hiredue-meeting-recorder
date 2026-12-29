@@ -1,13 +1,13 @@
-"""Summary, decisions, action items and open questions from the transcript, via any OpenAI-compatible chat endpoint (ai.hiredue.com)."""
+"""Summary, decisions, action items and open questions from the transcript, written by a chat model on Amazon Bedrock (DeepSeek V3.2)."""
 from __future__ import annotations
 
 import html
 import re
 import unicodedata
-
-import httpx
+from typing import Any
 
 from . import glossary as glossary_mod
+from .bedrock import converse, strip_fence
 
 SYSTEM_PROMPT = (
     "You write meeting notes for a small startup team in India. Meetings mix Hindi and English. "
@@ -31,6 +31,7 @@ Write Markdown with exactly these headings, in this order, each followed by plai
 Action items are one per bullet in the form 'Owner: what, by when' with the owner's name from the transcript, or 'Unassigned' if nobody took it."""
 
 NOTES_VERSION = "2026-12-21.1"  # v6: the prompt carries the Vocabulary list
+NOTES_MAX_TOKENS = 8000  # about 6,000 words; the model reads 164K tokens, and 180,000 characters of Hindi transcript is about 117K
 
 
 def build_messages(title: str, date: str, transcript_lines: list[str], max_chars: int = 180_000, glossary: glossary_mod.Glossary | None = None) -> list[dict[str, str]]:
@@ -45,15 +46,14 @@ def build_messages(title: str, date: str, transcript_lines: list[str], max_chars
     ]
 
 
-def generate(base_url: str, api_key: str, model: str, title: str, date: str, transcript_lines: list[str], glossary: glossary_mod.Glossary | None = None) -> str:
-    r = httpx.post(
-        f"{base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}"},
-        json={"model": model, "messages": build_messages(title, date, transcript_lines, glossary=glossary), "temperature": 0.2},
-        timeout=300,
-    )
-    r.raise_for_status()
-    return r.json()["choices"][0]["message"]["content"].strip()
+def generate(bedrock: Any, model: str, title: str, date: str, transcript_lines: list[str], glossary: glossary_mod.Glossary | None = None) -> str:
+    """The notes as Markdown. model is the application inference profile ARN from NOTES_MODEL. Raises when the answer is empty or cut off, so half a set of notes is never saved as the whole."""
+    system, user = (m["content"] for m in build_messages(title, date, transcript_lines, glossary=glossary))
+    answer, cut = converse(bedrock, model, [{"text": user}], NOTES_MAX_TOKENS, system=system, temperature=0.2)
+    notes = strip_fence(answer)
+    if cut or not notes:
+        raise RuntimeError(f"the notes model's answer was cut off at {NOTES_MAX_TOKENS} tokens" if cut else "the notes model gave an empty answer")
+    return notes
 
 
 def summary_section(markdown_notes: str) -> str:

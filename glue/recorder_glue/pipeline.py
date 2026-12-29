@@ -1,6 +1,6 @@
 """What happens to a recording after its bot leaves the call.
 
-The automatic run (RecordingPipeline.run) only builds what the website shows: meeting details, who was invited and who joined, the recurring series, where the MP4 sits in Blob storage, the transcript and the notes. A job is 'done' when its notes are ready.
+The automatic run (RecordingPipeline.run) only builds what the website shows: meeting details, who was invited and who joined, the recurring series, where the MP4 sits in S3, the transcript and the notes. A job is 'done' when its notes are ready.
 
 Everything that copies the recording out of the website is an on-demand action someone starts from the watch page (RecordingPipeline.run_action): 'youtube' uploads the video, 'doc' makes the Google Doc from the template and shares it with the invitees, 'drive_share' puts the MP4 in Drive behind an anyone-with-the-link URL, 'notes' rewrites the notes and the transcript fixes with the current Vocabulary list. Each step of each action writes its output to the job state and is skipped on rerun, so a crash mid-upload resumes instead of producing two videos, and recordings from before this split (which already carry video_id and doc) need no new work.
 """
@@ -19,6 +19,7 @@ from typing import Any, Callable, Protocol
 
 import httpx
 
+from . import bedrock
 from . import glossary as glossary_mod
 from . import notes as notes_mod
 from .attendee import AttendeeClient, is_upload_id
@@ -277,7 +278,7 @@ class RecordingPipeline:
         self.jobs = jobs
         # The default generator puts the list _write_notes read into the prompt, so the transcript fixes and the prompt always come from the same version of it.
         self._notes_glossary: glossary_mod.Glossary | None = None
-        self.notes = notes or (lambda title, date, lines: notes_mod.generate(settings.litellm_base_url, settings.litellm_api_key, settings.notes_model, title, date, lines, glossary=self._notes_glossary if self._notes_glossary is not None else self.glossary()))
+        self.notes = notes or (lambda title, date, lines: notes_mod.generate(bedrock.client(settings.aws_region), settings.notes_model, title, date, lines, glossary=self._notes_glossary if self._notes_glossary is not None else self.glossary()))
         self.download = download or _download
         self.blobs = blobs
         self.confirm_poll_seconds = 30
@@ -343,7 +344,7 @@ class RecordingPipeline:
 
         if "blob_name" not in st and "duration_s" not in st:
             rec = self.attendee.recording(bot_id)
-            known, blob_name = recording_blob(rec, self.s.azure_recording_container)
+            known, blob_name = recording_blob(rec, self.s.recording_bucket)
             started_ms = (rec or {}).get("start_timestamp_ms")
             updates: dict[str, Any] = {"duration_s": call_seconds(self.attendee.get_bot(bot_id).get("events") or []), "recording_started_ms": started_ms}
             if not st["meta"].get("event_id") and started_ms:
@@ -352,7 +353,7 @@ class RecordingPipeline:
                 updates["blob_name"] = blob_name
                 updates |= self._video_check(bot_id, blob_name)
             else:
-                log.warning("bot %s: Attendee's recording URL is not in container %s; leaving blob_name unset so the website asks again", bot_id, self.s.azure_recording_container)
+                log.warning("bot %s: Attendee's recording URL is not in bucket %s; leaving blob_name unset so the website asks again", bot_id, self.s.recording_bucket)
             st = self.jobs.save_state(bot_id, **updates)
 
         if "transcript_lines" not in st:
@@ -555,7 +556,7 @@ class RecordingPipeline:
 
     @contextmanager
     def _local_video(self, bot_id: str):
-        """The video on local disk for one YouTube or Drive upload. When the last action using it finishes, an upload's copy or any file over BIG_LOCAL_BYTES is deleted straight away: those can be several GB, and Blob storage keeps the original. A bot's ordinary MP4 stays for keep_mp4_days so the next action reuses it."""
+        """The video on local disk for one YouTube or Drive upload. When the last action using it finishes, an upload's copy or any file over BIG_LOCAL_BYTES is deleted straight away: those can be several GB, and S3 keeps the original. A bot's ordinary MP4 stays for keep_mp4_days so the next action reuses it."""
         path = self._local_path(bot_id)
         with _users_lock:
             _users[path] = _users.get(path, 0) + 1
@@ -716,12 +717,12 @@ def backfill_all_times(jobs: JobStore, pipeline: "RecordingPipeline", sleep: Cal
     return done
 
 
-def recording_blob(rec: dict[str, Any], container: str) -> tuple[bool, str | None]:
-    """(known, blob_name) from Attendee's recording object. A recording with no URL is known to have no file: (True, None). A URL outside our container is a misconfiguration, not a missing file: (False, None), so nothing gets cached."""
+def recording_blob(rec: dict[str, Any], bucket: str) -> tuple[bool, str | None]:
+    """(known, blob_name) from Attendee's recording object. A recording with no URL is known to have no file: (True, None). A URL outside our bucket is a misconfiguration, not a missing file: (False, None), so nothing gets cached."""
     url = (rec or {}).get("url")
     if not url:
         return True, None
-    name = blob_name_from_url(url, container)
+    name = blob_name_from_url(url, bucket)
     return (name is not None), name
 
 

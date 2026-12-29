@@ -74,12 +74,12 @@ def test_skip_reason_names_each_rule():
 
 def test_bot_request_shape():
     # NOW pins the clock: without it the fixture's start time (October 2026) is in the past and the request switches to meeting_url, which is a different test.
-    req = build_bot_request(event(), bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe", now=NOW)
+    req = build_bot_request(event(), bot_name="HireDue Recorder", transcription_model="mistral.voxtral-small-24b-2507", now=NOW)
     assert "meeting_url" not in req  # Attendee returns 400 if it is sent alongside calendar_event_id
     assert req["calendar_event_id"] == "evt_1"
     assert req["deduplication_key"] == "event:evt_1"
     assert req["recording_settings"] == {"format": "mp4", "view": "speaker_view"}
-    assert req["transcription_settings"] == {"openai": {"model": "gpt-4o-mini-transcribe"}}
+    assert req["transcription_settings"] == {"openai": {"model": "mistral.voxtral-small-24b-2507"}}
     assert req["google_meet_settings"]["use_login"] is True
     assert req["metadata"]["title"] == "Weekly standup"
 

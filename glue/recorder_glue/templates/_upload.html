@@ -1,5 +1,5 @@
 {% from "_icons.html" import icon %}
-{# Upload video (v7): HireDue people and founders add a recording made elsewhere. The file goes from the browser straight to Blob storage in 8 MB blocks (app.js), never through the site, so it can be several GB. Import with context so the macros read staff. #}
+{# Upload video (v7): HireDue people and founders add a recording made elsewhere. The file goes from the browser straight to S3 in 8 MB parts (app.js), never through the site, so it can be several GB. Import with context so the macros read staff. #}
 {% macro upload_button(base, cls='btn btn-outline', label_cls='') -%}
 {%- if staff %}<a class="{{ cls }}" href="#upload-video" data-dialog title="Upload a video or audio recording made outside the recorder" aria-label="Upload video">{{ icon('cloud-upload', 'h-4 w-4') }}<span class="{{ label_cls }}">Upload video</span></a>{% endif -%}
 {%- endmacro %}

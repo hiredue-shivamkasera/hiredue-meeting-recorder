@@ -1,11 +1,11 @@
-"""How much of the VM the recorder is using, for the Health page: CPU, memory, the disk that holds the data, and the recordings container in Blob storage.
+"""How much of the VM the recorder is using, for the Health page: CPU, memory, the disk that holds the data, and the recordings bucket in S3.
 
 Read from inside the glue container, without the Docker socket:
 - /proc/stat and /proc/loadavg are not namespaced, so they are the VM's: every core, every process (Attendee's Chrome bots included).
 - /proc/meminfo is the VM's too, unless the container runs under LXCFS, which mounts a per-container copy over it. lxcfs_meminfo() looks for that mount in /proc/self/mountinfo and the page says which one it shows.
 - The disk is os.statvfs on /data, the glue's named volume. Docker keeps named volumes under /var/lib/docker/volumes on the VM, so this is the VM filesystem that holds Docker's data (the OS disk unless Docker's data-root was moved); mountinfo names its device and type.
 
-UsageSampler runs on its own thread: CPU % is the busy share of the jiffies between two readings of /proc/stat, taken every SAMPLE_EVERY_S, and the last hour stays in memory for the sparklines. Listing the container is slow on thousands of blobs, so that runs on a second thread every BLOB_EVERY_S. The Health page reads snapshot() and does none of this work itself. Anything that cannot be read is None and the page says so.
+UsageSampler runs on its own thread: CPU % is the busy share of the jiffies between two readings of /proc/stat, taken every SAMPLE_EVERY_S, and the last hour stays in memory for the sparklines. Listing the bucket is slow on thousands of files, so that runs on a second thread every BLOB_EVERY_S. The Health page reads snapshot() and does none of this work itself. Anything that cannot be read is None and the page says so.
 """
 from __future__ import annotations
 

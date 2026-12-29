@@ -1,10 +1,10 @@
 """Recordings uploaded from the website instead of made by an Attendee bot.
 
-The file never passes through the glue: Cloudflare caps a request body at 100 MB, and a call recording is often several GB. POST /data/uploads checks the request and signs a write-only link for one blob under uploads/ in the recordings container (blob.RecordingBlobs.upload_url); the browser sends the file there in 8 MB blocks (Put Block, then Put Block List) and calls /data/uploads/<id>/complete. That checks the blob and creates a job like a recording's, with state source='upload' and an id starting up_ (attendee.UPLOAD_ID_PREFIX), which the Attendee client refuses.
+The file never passes through the glue: Cloudflare caps a request body at 100 MB, and a call recording is often several GB. POST /data/uploads checks the request and opens an S3 multipart upload for one file under uploaded/ (blob.RecordingBlobs.begin_upload); the browser sends it in 8 MB parts, asking /data/uploads/<id>/parts for a few write links at a time, and then calls /data/uploads/<id>/complete. That joins the parts, checks the size and creates a job like a recording's, with state source='upload' and an id starting up_ (attendee.UPLOAD_ID_PREFIX), which the Attendee client refuses.
 
-UploadProcessor then does on its own thread what Attendee and the pipeline do for a bot: ffprobe for the length and whether there is a picture, ffmpeg (nice 10, one thread, paused while any bot is in a call, like thumbs.py) for a mono 16 kHz 32 kbps MP3 cut into 10-minute chunks, the AI host's /audio/transcriptions per chunk with the Vocabulary prompt, the chunks stitched into the '[hh:mm:ss] Speaker: text' lines the watch page reads, then the pipeline's notes. The thumbnailer makes the frame and filmstrip afterwards. An audio file is a transcript-only recording (video_missing).
+UploadProcessor then does on its own thread what Attendee and the pipeline do for a bot: ffprobe for the length and whether there is a picture, ffmpeg (nice 10, one thread, paused while any bot is in a call, like thumbs.py) for a mono 16 kHz 32 kbps MP3 cut into 2-minute chunks, Voxtral on Bedrock per chunk with the Vocabulary prompt (speech.py), the chunks stitched into the '[hh:mm:ss] Speaker: text' lines the watch page reads, then the pipeline's notes. The thumbnailer makes the frame and filmstrip afterwards. An audio file is a transcript-only recording (video_missing).
 
-Upload records that never complete are deleted after ABANDON_AFTER with their blob (sweep), so a closed tab does not leave gigabytes behind.
+Upload records that never complete are dropped after ABANDON_AFTER with whatever arrived (sweep), so a closed tab does not leave gigabytes behind.
 """
 from __future__ import annotations
 
@@ -21,15 +21,13 @@ import subprocess
 import tempfile
 import threading
 import time
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-import httpx
-
+from . import bedrock, speech
 from . import glossary as glossary_mod
 from .attendee import UPLOAD_ID_PREFIX, is_upload_id
-from .blob import FINAL_PREFIX, UPLOAD_PREFIX
+from .blob import FINAL_PREFIX
 from .thumbs import NICE, Interrupted, _run, _run_interruptible, scrub, serve_type
 from .transcript import _hms
 
@@ -37,8 +35,9 @@ log = logging.getLogger(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_BYTES = 8 * 1024**3  # 8 GB: a three-hour screen recording at a high bitrate fits; anything bigger is better trimmed first
-BLOCK_BYTES = 8 * 1024 * 1024  # the browser's Put Block size; 8 GB is 1,024 blocks, well under Azure's 50,000
-ABANDON_AFTER = timedelta(hours=24)
+BLOCK_BYTES = 8 * 1024 * 1024  # one part; S3 wants at least 5 MB, and 8 GB is 1,024 parts, well under its 10,000
+LINKS_PER_CALL = 16  # 128 MB of parts, a minute or two of uploading, so a page asks for links rarely and none waits long enough to expire
+ABANDON_AFTER = timedelta(hours=24)  # also how long the page's upload token works
 SWEEP_EVERY_S = 3600
 MAX_TITLE = 200
 MAX_PEOPLE = 50
@@ -52,14 +51,11 @@ SERVE_TYPE = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
-# Audio for transcription: one channel at 16 kHz is what speech models resample to anyway, and 32 kbps MP3 is 2.4 MB per 10 minutes, a tenth of OpenAI's 25 MB file limit. MP3, not Opus, because every OpenAI-compatible host takes it.
-CHUNK_S = 600
+# Audio for transcription: one channel at 16 kHz is what speech models resample to anyway.
+CHUNK_S = speech.MAX_CLIP_S
 AUDIO_ARGS = ["-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k"]
-API_FILE_LIMIT = 25 * 1024 * 1024
-TRANSCRIBE_TIMEOUT_S = 600
-TRANSCRIBE_TRIES = 3
 SPEAKER = "Speaker"
-MIN_LAST_CHUNK_S = 0.5  # the segment muxer can leave a sliver at the end; the API refuses audio that short
+MIN_LAST_CHUNK_S = 0.5  # the segment muxer can leave a sliver at the end, too short to hold a word
 LINE_CHARS = 240  # a text-only answer is cut into lines about this long, roughly one spoken turn
 BUSY_WAIT_S = 60
 
@@ -77,13 +73,6 @@ def extension(filename: str) -> str:
 
 def is_audio(filename: str) -> bool:
     return extension(filename) in AUDIO_TYPES
-
-
-def safe_name(filename: str) -> str:
-    """The file's name as a blob name: ASCII letters, digits, dot, dash and underscore, at most 80 characters, extension kept."""
-    stem, ext = os.path.splitext(unicodedata.normalize("NFKD", filename or "").encode("ascii", "ignore").decode("ascii"))
-    stem = re.sub(r"[^A-Za-z0-9._-]+", "-", stem).strip("-.") or "recording"
-    return stem[: 80 - len(ext)] + re.sub(r"[^A-Za-z0-9.]", "", ext.lower())
 
 
 def _start_iso(value: Any, now: datetime) -> str:
@@ -151,16 +140,19 @@ class UploadStore:
         self._path = path
         self._lock = threading.Lock()
         with self._conn() as c:
-            c.execute("CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, blob_name TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL, content_type TEXT, title TEXT NOT NULL, start_time TEXT NOT NULL, people TEXT NOT NULL, folder_ids TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL, bot_id TEXT)")
+            c.execute("CREATE TABLE IF NOT EXISTS uploads (id TEXT PRIMARY KEY, blob_name TEXT NOT NULL, filename TEXT NOT NULL, size INTEGER NOT NULL, content_type TEXT, title TEXT NOT NULL, start_time TEXT NOT NULL, people TEXT NOT NULL, folder_ids TEXT NOT NULL, created_by TEXT NOT NULL, created_at TEXT NOT NULL, status TEXT NOT NULL, bot_id TEXT, upload_ref TEXT)")
+            if "upload_ref" not in {r["name"] for r in c.execute("PRAGMA table_info(uploads)")}:
+                c.execute("ALTER TABLE uploads ADD COLUMN upload_ref TEXT")  # a database made before S3
 
     def _conn(self) -> sqlite3.Connection:
         c = sqlite3.connect(self._path, timeout=30, check_same_thread=False)
         c.row_factory = sqlite3.Row
         return c
 
-    def create(self, req: dict[str, Any], by: str, now: datetime | None = None) -> dict[str, Any]:
+    def create(self, req: dict[str, Any], by: str, blob_name: str, upload_ref: str, now: datetime | None = None) -> dict[str, Any]:
+        """upload_ref is the id S3 gave the multipart upload (blob.begin_upload)."""
         uid = secrets.token_hex(8)
-        row = {"id": uid, "blob_name": f"{UPLOAD_PREFIX}{uid}/{safe_name(req['filename'])}", "filename": req["filename"], "size": req["size"], "content_type": req["content_type"], "title": req["title"], "start_time": req["start_time"], "people": json.dumps(req["people"]), "folder_ids": json.dumps(req["folder_ids"]), "created_by": by, "created_at": (now or datetime.now(timezone.utc)).isoformat(), "status": "pending", "bot_id": None}
+        row = {"id": uid, "blob_name": blob_name, "filename": req["filename"], "size": req["size"], "content_type": req["content_type"], "title": req["title"], "start_time": req["start_time"], "people": json.dumps(req["people"]), "folder_ids": json.dumps(req["folder_ids"]), "created_by": by, "created_at": (now or datetime.now(timezone.utc)).isoformat(), "status": "pending", "bot_id": None, "upload_ref": upload_ref}
         with self._lock, self._conn() as c:
             c.execute(f"INSERT INTO uploads ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})", tuple(row.values()))
         return self.get(uid)  # type: ignore[return-value]
@@ -206,14 +198,15 @@ class UploadStore:
 
 
 def sweep(store: UploadStore, blobs: Any, now: datetime | None = None) -> int:
-    """Deletes the blob of every upload left unfinished for ABANDON_AFTER and marks it abandoned. Azure drops uncommitted blocks by itself after 7 days; a committed blob nobody completed would stay for ever. Returns how many it cleared."""
+    """Drops what arrived of every upload left unfinished for ABANDON_AFTER and marks it abandoned. Returns how many it cleared."""
     now = now or datetime.now(timezone.utc)
     done = 0
     for u in store.stale(now - ABANDON_AFTER):
         try:
-            blobs.delete_upload(u["blob_name"])
+            if u["upload_ref"]:  # without one it was started before the move to S3, and nothing of it is in this bucket
+                blobs.delete_upload(u["blob_name"], u["upload_ref"])
         except Exception as e:  # noqa: BLE001
-            log.warning("upload %s: could not delete abandoned blob: %s", u["id"], e)
+            log.warning("upload %s: could not drop what arrived: %s", u["id"], e)
             continue
         store.abandon(u["id"])
         done += 1
@@ -221,12 +214,17 @@ def sweep(store: UploadStore, blobs: Any, now: datetime | None = None) -> int:
 
 
 def final_blob(bot_id: str, filename: str) -> str:
-    """Where /complete copies the file: uploaded/<bot id><ext>, a name no write link was ever signed for."""
+    """Where an upload lives in the bucket: uploaded/<bot id><ext>."""
     return f"{FINAL_PREFIX}{bot_id}{re.sub(r'[^a-z0-9.]', '', extension(filename))}"
 
 
+def bot_id_of(up: dict[str, Any]) -> str:
+    """The recording id an upload was given when it started, read back from its file name."""
+    return os.path.splitext(os.path.basename(up["blob_name"]))[0]
+
+
 def job_state(up: dict[str, Any], size: int, pretty: Callable[[str], str], blob_name: str) -> dict[str, Any]:
-    """The job state an upload starts with: the same keys the pipeline writes for a bot, so every page and action reads it the same way. The uploader is whoever started the upload (created_by), not whoever finished it; they and the people named get access as invitees do (event.people). blob_name is the final copy (final_blob)."""
+    """The job state an upload starts with: the same keys the pipeline writes for a bot, so every page and action reads it the same way. The uploader is whoever started the upload (created_by), not whoever finished it; they and the people named get access as invitees do (event.people). blob_name is final_blob."""
     user = up["created_by"]
     start = datetime.fromisoformat(up["start_time"]).astimezone(IST)
     people = [{"email": e, "name": pretty(e)} for e in [user, *up["people"]]]
@@ -268,57 +266,12 @@ def read_probe(out: str) -> dict[str, Any]:
 
 
 def extract_command(url: str, out_dir: str) -> list[str]:
-    """The first audio track as 10-minute MP3 chunks in one pass (the segment muxer). Chunk lengths land on packet boundaries, so the stitch uses each chunk's measured length, not CHUNK_S."""
+    """The first audio track as 2-minute MP3 chunks in one pass (the segment muxer). Chunk lengths land on packet boundaries, so the stitch uses each chunk's measured length, not CHUNK_S."""
     return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-i", url, "-map", "0:a:0", "-vn", "-sn", "-dn", *AUDIO_ARGS, "-f", "segment", "-segment_time", str(CHUNK_S), "-reset_timestamps", "1", os.path.join(out_dir, "chunk_%04d.mp3")]
 
 
 def chunk_duration_command(path: str) -> list[str]:
     return ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", path]
-
-
-def response_format(model: str) -> str:
-    """whisper-1 gives timed segments (verbose_json); gpt-4o-transcribe-diarize gives segments with speakers; the other gpt-4o transcription models only give text (json)."""
-    m = model.lower()
-    if "diarize" in m:
-        return "diarized_json"
-    return "verbose_json" if m.startswith("whisper") else "json"
-
-
-def transcribe_file(base_url: str, api_key: str, model: str, path: str, prompt: str, post: Callable[..., Any] = httpx.post, sleep: Callable[[float], None] = time.sleep) -> dict[str, Any]:
-    """One chunk through POST /audio/transcriptions. Timeouts, 429 and 5xx are tried TRANSCRIBE_TRIES times; a 400 to a timed format is asked again as plain json, since not every model behind the AI host takes verbose_json."""
-    fmt = response_format(model)
-    last: Exception | None = None
-    for attempt in range(TRANSCRIBE_TRIES):
-        data = {"model": model, "response_format": fmt}
-        if prompt and fmt != "diarized_json":
-            data["prompt"] = prompt
-        if fmt == "verbose_json":
-            data["timestamp_granularities[]"] = "segment"
-        if fmt == "diarized_json":
-            data["chunking_strategy"] = "auto"
-        try:
-            with open(path, "rb") as f:
-                r = post(f"{base_url}/audio/transcriptions", headers={"Authorization": f"Bearer {api_key}"}, data=data, files={"file": (os.path.basename(path), f, "audio/mpeg")}, timeout=TRANSCRIBE_TIMEOUT_S)
-        except httpx.HTTPError as e:
-            last = e
-        else:
-            if r.status_code == 400 and fmt != "json":
-                fmt = "json"
-                continue
-            if r.status_code < 400:
-                return r.json()
-            last = RuntimeError(f"transcription answered {r.status_code}: {r.text[:300]}")
-            if r.status_code < 500 and r.status_code != 429:
-                raise last
-        sleep(5 * 4**attempt)
-    raise RuntimeError(f"transcription failed after {TRANSCRIBE_TRIES} tries: {last}")
-
-
-def _speaker(seg: dict[str, Any]) -> str:
-    s = str(seg.get("speaker") or "").strip()
-    if not s:
-        return SPEAKER
-    return f"{SPEAKER} {s}" if len(s) <= 2 else s  # diarized_json labels speakers A, B, C
 
 
 def _sentences(text: str) -> list[str]:
@@ -334,14 +287,14 @@ def _sentences(text: str) -> list[str]:
 
 
 def segments(response: dict[str, Any], duration_s: float) -> list[tuple[float, str, str]]:
-    """(seconds into the chunk, speaker, text) from a transcription answer. Timed segments are used as they are. A text-only answer has no times, so each line gets the time its first character would have if the words were spread evenly over the chunk: right to within a minute or so on a 10-minute chunk."""
+    """(seconds into the chunk, speaker, text) from a transcription answer. Timed segments are used as they are. A text-only answer has no times, so each line gets the time its first character would have if the words were spread evenly over the chunk: right to within half a minute or so on a 2-minute chunk."""
     segs = response.get("segments")
     if isinstance(segs, list) and segs:
         out = []
         for s in segs:
             text = " ".join(str(s.get("text") or "").split())
             if text:
-                out.append((max(0.0, float(s.get("start") or 0)), _speaker(s), text))
+                out.append((max(0.0, float(s.get("start") or 0)), SPEAKER, text))
         return out
     lines = _sentences(str(response.get("text") or ""))
     total = sum(len(x) for x in lines) or 1
@@ -383,7 +336,7 @@ class UploadProcessor:
         self.on_done = on_done
         self.run = run
         self.popen = popen
-        self.transcribe = transcribe or (lambda path, prompt: transcribe_file(settings.litellm_base_url, settings.litellm_api_key, settings.transcription_model, path, prompt))
+        self.transcribe = transcribe or (lambda path, duration_s, prompt: speech.transcribe(bedrock.client(settings.aws_region), settings.transcription_model, path, duration_s, prompt))
         self.sleep = sleep
         self.q: queue.Queue[str] = queue.Queue()
         self.work_dir = os.path.join(settings.work_dir, "uploads")
@@ -455,17 +408,15 @@ class UploadProcessor:
             if not chunks:
                 raise RuntimeError("ffmpeg produced no audio")
             prompt = glossary_mod.transcription_prompt(glossary_mod.load(self.jobs))
-            done: dict[str, Any] = dict(st.get("upload_parts") or {})  # chunks already transcribed by an earlier try; the cut is the same every time
+            done: dict[str, Any] = dict(st.get("upload_parts") or {}) if st.get("upload_chunk_s") == CHUNK_S else {}  # chunks already transcribed by an earlier try that cut the file the same way
             durations, parts = [], []
             for i, path in enumerate(chunks):
-                if os.path.getsize(path) > API_FILE_LIMIT:
-                    raise RuntimeError(f"audio chunk {i} is {os.path.getsize(path) // 1024**2} MB, over the 25 MB the API takes")
                 d = float(_run(self.run, chunk_duration_command(path)).strip() or 0) or CHUNK_S
                 durations.append(d)
                 key = str(i)
                 if key not in done:
-                    done[key] = [list(x) for x in segments(self.transcribe(path, prompt), d)]
-                    self.jobs.save_state(bot_id, touch=False, upload_parts=done)
+                    done[key] = [list(x) for x in segments(self.transcribe(path, d, prompt), d)]
+                    self.jobs.save_state(bot_id, touch=False, upload_parts=done, upload_chunk_s=CHUNK_S)
                 parts.append([tuple(x) for x in done[key]])
             lines = stitch(parts, durations)
             st = self.jobs.save_state(bot_id, touch=False, transcript_lines=lines, duration_s=st.get("duration_s") or math.ceil(sum(durations)))

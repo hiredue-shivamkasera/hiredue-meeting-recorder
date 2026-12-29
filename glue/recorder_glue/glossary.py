@@ -1,4 +1,4 @@
-"""HireDue's own words (product names, people, jargon) that transcription and notes keep getting wrong. Staff edit one list on the Vocabulary page; it is stored in the jobs database (JobStore.glossary). Pure functions here turn it into the OpenAI transcription prompt, a block for the notes prompt, and exact find-and-replace fixes for stored transcripts.
+"""HireDue's own words (product names, people, jargon) that transcription and notes keep getting wrong. Staff edit one list on the Vocabulary page; it is stored in the jobs database (JobStore.glossary). Pure functions here turn it into the speech model's transcription prompt, a block for the notes prompt, and exact find-and-replace fixes for stored transcripts.
 
 The list is one entry per line. A plain line is a term spelled the right way ("HireDue", "Sanglap"). A line with an arrow is a fix: what the transcript wrongly says on the left, the right spelling on the right ("hire due -> HireDue"); several wrong spellings may share one line, separated by commas ("hire due, hyredue -> HireDue"). Lines starting with # are comments.
 """
@@ -14,9 +14,9 @@ MAX_LINES = 500
 MAX_TERM = 100  # characters in one term or one wrong spelling; longer is a pasted sentence, not a word
 # Characters that continue a word beyond \w: combining accents, Devanagari and the other Indic scripts (their vowel signs and viramas are combining marks, which \w does not match), and zero-width joiners. Without them 'कम' would match inside 'कमी'.
 _WORDISH = r"\w\u0300-\u036F\u0900-\u0963\u0966-\u0DFF\u200C\u200D"  # U+0964 and U+0965 (। and ॥, the Devanagari full stops) end a word
-# OpenAI's transcription models read only the last 224 tokens of a prompt (their speech-to-text guide). Terms are short proper nouns that split into 3 or 4 characters a token, so about 700 characters keeps the whole prompt inside that window.
+# Set for OpenAI's 224-token prompt window and kept for Voxtral, which takes more: a longer list gives it more words to read back when nobody is speaking.
 PROMPT_CHARS = 700
-PROMPT_LEAD = "HireDue team meeting. Names and terms: "
+PROMPT_LEAD = "These names may occur, spelled like this: "  # Voxtral treats a sentence about the meeting as something it heard
 NOTES_CHARS = 6_000  # the glossary block in the notes prompt; the transcript can be 180,000 characters, so this is small beside it
 
 _ARROW = re.compile(r"\s*(?:→|->|=>)\s*")
@@ -103,7 +103,7 @@ def _prompt(terms: list[str] | tuple[str, ...], limit: int = PROMPT_CHARS) -> st
 
 
 def transcription_prompt(g: Glossary, limit: int = PROMPT_CHARS) -> str:
-    """The prompt Attendee passes to OpenAI's transcription (transcription_settings.openai.prompt): a short lead sentence and as many terms, in the order written, as fit in limit characters. '' when there are none, so no prompt is sent."""
+    """The prompt for the speech model, which Attendee passes on as transcription_settings.openai.prompt: a short lead sentence and as many terms, in the order written, as fit in limit characters. '' when there are none, so no prompt is sent."""
     return _prompt(g.terms, limit)
 
 

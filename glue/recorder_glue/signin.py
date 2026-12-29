@@ -150,6 +150,28 @@ def read_session(secret: str, value: str | None, now: float | None = None) -> Pe
     return person
 
 
+def upload_token(secret: str, upload_id: str, email: str, expires_at: int) -> str:
+    """Lets the page finish the one upload it names after the session has ended. Its payload has no issue time, so read_session refuses it as a session."""
+    payload = _b64(json.dumps({"u": upload_id, "e": email, "x": expires_at}, separators=(",", ":")).encode())
+    return f"{payload}.{_sign(secret, payload)}"
+
+
+def read_upload_token(secret: str, upload_id: str, value: str | None, now: float | None = None) -> Person | None:
+    """Who started this upload, or None when the token is missing, altered, over, or for another upload."""
+    if not secret or not value or "." not in value:
+        return None
+    payload, sig = value.rsplit(".", 1)
+    if not hmac.compare_digest(sig.encode(), _sign(secret, payload).encode()):
+        return None
+    try:
+        data = json.loads(_unb64(payload))
+        email, expires_at, named = str(data["e"]), int(data["x"]), str(data["u"])
+    except (ValueError, KeyError, TypeError):
+        return None
+    now = time.time() if now is None else now
+    return Person(email=email, groups=frozenset(), issued_at=int(now), expires_at=expires_at) if named == upload_id and now < expires_at else None
+
+
 def safe_next(value: str | None, default: str = "/meetings") -> str:
     """Where the sign-in page goes once the session exists: a path on this site only. Browsers drop tabs and newlines and read a backslash as a slash, so '/\\t/evil.com' and '/\\\\evil.com' become '//evil.com'; any whitespace, control character or backslash is refused outright, and /auth/ pages would loop."""
     if not value or not value.startswith("/") or any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c == "\\" for c in value):

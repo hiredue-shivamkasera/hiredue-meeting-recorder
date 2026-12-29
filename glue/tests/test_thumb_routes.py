@@ -78,5 +78,7 @@ def test_a_recording_without_a_playable_mp4_says_so_everywhere(tmp_path):
     assert not dashboard.has_video_file({"blob_name": "x.mp4", "video_missing": True})
 
 
-def test_csp_keeps_images_on_this_site_and_video_on_blob():
-    assert "img-src 'self' data:;" in app_mod.CSP + ";" and "media-src 'self' https://*.blob.core.windows.net" in app_mod.CSP
+def test_csp_keeps_images_on_this_site_and_video_on_our_bucket(tmp_path):
+    seeded(tmp_path)
+    csp = app_mod.csp_for(app_mod.app.state.settings)
+    assert "img-src 'self' data:;" in csp + ";" and "media-src 'self' https://stmeetrec.s3.ap-south-1.amazonaws.com;" in csp

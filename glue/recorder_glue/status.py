@@ -4,6 +4,7 @@ from __future__ import annotations
 import concurrent.futures
 import html
 import shutil
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -14,7 +15,7 @@ from .canary import is_canary_bot, is_canary_event
 CheckFn = Callable[[], dict[str, Any]]
 IST = timezone(timedelta(hours=5, minutes=30))
 CRITICAL = ("attendee_api", "attendee_containers", "calendar", "google", "ai_models", "disk", "canary", "stuck_post_processing")
-EXPECTED_CONTAINERS = ("attendee-app", "attendee-worker", "attendee-scheduler", "postgres", "redis", "caddy")
+EXPECTED_CONTAINERS = ("attendee-app", "attendee-worker", "attendee-scheduler", "transcriber", "postgres", "redis", "caddy")
 
 
 def ok(detail: str, **extra: Any) -> dict[str, Any]:
@@ -90,11 +91,23 @@ def check_upcoming(events: list[dict[str, Any]], recorder_email: str, now: datet
     return (fail if problems else ok)(f"{len(rows)} meeting(s); {problems} without a bot", rows=rows)
 
 
-def check_models(models: list[str], transcription_model: str, notes_model: str) -> dict[str, Any]:
-    missing = [m for m in (transcription_model, notes_model) if m not in models]
-    if missing:
-        return fail(f"ai.hiredue.com does not offer {', '.join(missing)} to this key")
-    return ok(f"{transcription_model} and {notes_model} available")
+MODELS_ASKED_EVERY_S = 600  # the page checks every minute; a real question to each model that often would only add cost
+_models_ok: dict[tuple[str, ...], float] = {}
+
+
+def check_models(ask: Callable[[str], Any], *models: str, clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """Puts a one-token question to each model, the only test that proves the instance role may use it. A good answer is remembered for MODELS_ASKED_EVERY_S; a failure is asked again every time."""
+    names = " and ".join(m.rsplit("/", 1)[-1] for m in models)
+    asked = _models_ok.get(models)
+    if asked is None or clock() - asked >= MODELS_ASKED_EVERY_S:
+        for m in models:
+            try:
+                ask(m)
+            except Exception as e:  # noqa: BLE001
+                _models_ok.pop(models, None)
+                return fail(f"Bedrock refused {m.rsplit('/', 1)[-1]}: {str(e)[:200]}")
+        _models_ok[models] = clock()
+    return ok(f"{names} answer")
 
 
 def check_disk(path: str, min_free_gb: float = 5.0) -> dict[str, Any]:
@@ -242,7 +255,7 @@ RECOVERY = {
     "calendar": "Reconnect recorder@'s calendar: run `scripts/connect_calendar.py` from hiredue-dev, then redeploy the glue.",
     "needs_bot": "Usually clears at the next calendar sync. If it stays, check the Attendee API row and `docker compose logs attendee-app`, then switch the meeting off and on again on the Upcoming tab to force a fresh sync.",
     "google": "Mint the account token again: `scripts/google_oauth_bootstrap.py` signed in as recorder@, then `scripts/render-env.sh` and redeploy the glue.",
-    "ai_models": "Check ai.hiredue.com and the `meeting-recorder` key in LiteLLM; the models must be on that key.",
+    "ai_models": "Check that the EC2 instance role may call bedrock:InvokeModel on NOTES_MODEL and TRANSCRIPTION_MODEL (.env.glue), and that both ids exist in AWS_REGION.",
     "disk": "On the VM: `docker image prune` and delete MP4s older than three days from the glue's work directory.",
     "upcoming": "Open the invite: add recorder@hiredue.com, make sure it has a Google Meet link, and switch recording on in the Meetings page.",
     "recent_jobs": "Open Meetings, find the failed row and press Retry; it reruns from the failed step.",

@@ -85,7 +85,7 @@ class FakeBlobs:
         return self.sizes.get(name)
 
     def playback_url(self, name):
-        return f"https://acct.blob.core.windows.net/recordings/{name}?sig"
+        return f"https://acct.s3.ap-south-1.amazonaws.com/{name}?sig"
 
     def upload(self, name, path, content_type):
         with open(path, "rb") as f:
@@ -97,7 +97,7 @@ class FakeAttendee:
         return [ev(BOT, "join", 0), ev("A", "join", 10), ev("B", "join", 600), ev("B", "leave", 800)]
 
     def recording(self, bot_id):
-        return {"url": f"https://acct.blob.core.windows.net/recordings/{bot_id}.mp4?sig"}
+        return {"url": f"https://acct.s3.ap-south-1.amazonaws.com/{bot_id}.mp4?sig"}
 
 
 class FakeFfmpeg:
@@ -137,7 +137,7 @@ class PopenShim:
 
 
 def thumbnailer(tmp_path, jobs, blobs, run, busy=lambda: False, popen=None):
-    return Thumbnailer(jobs=jobs, blobs=blobs, attendee=FakeAttendee(), bot_name=BOT, container="recordings", work_dir=str(tmp_path), busy=busy, run=run, popen=popen or (lambda cmd, **kw: PopenShim(run, cmd)), sleep=lambda s: None)
+    return Thumbnailer(jobs=jobs, blobs=blobs, attendee=FakeAttendee(), bot_name=BOT, bucket="acct", work_dir=str(tmp_path), busy=busy, run=run, popen=popen or (lambda cmd, **kw: PopenShim(run, cmd)), sleep=lambda s: None)
 
 
 def test_thumbnail_and_filmstrip_are_made_newest_first_and_stored(tmp_path):
@@ -246,9 +246,9 @@ def test_a_filmstrip_running_when_a_bot_joins_is_killed_and_requeued_without_usi
 
 
 def test_signed_links_never_reach_the_log_or_the_state(tmp_path, caplog):
-    url = "https://acct.blob.core.windows.net/recordings/bot_1.mp4?st=2026&se=2026&sp=r&sig=SECRETSIG%3D"
+    url = "https://acct.s3.ap-south-1.amazonaws.com/bot_1.mp4?X-Amz-Credential=ASIA&X-Amz-Security-Token=SECRETSIG&X-Amz-Signature=SECRETSIG"
     assert "SECRETSIG" not in thumbs.scrub(f"{url}: Invalid data found") and "bot_1.mp4?[redacted]" in thumbs.scrub(url)
-    assert thumbs.scrub("sig=SECRETSIG&x=1 first=2") == "sig=[redacted]&x=1 first=2"
+    assert thumbs.scrub("X-Amz-Signature=SECRETSIG&x=1 first=2") == "X-Amz-Signature=[redacted]&x=1 first=2"
     jobs = JobStore(str(tmp_path / "j.sqlite3"))
     done_job(jobs, "bot_1", "2026-12-01T10:00:00Z", blob_name="bot_1.mp4")
 

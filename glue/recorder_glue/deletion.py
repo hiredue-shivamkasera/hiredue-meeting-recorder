@@ -1,6 +1,6 @@
 """Deleting recordings (founders only). Delete hides a recording at once (JobStore.soft_delete); for RETENTION it sits in Recently deleted, where a founder can restore it. After that, or straight away with Delete now, purge removes what the site holds for it and leaves a tombstone row.
 
-What purge removes: the video (Attendee's MP4, or the uploaded file under uploaded/), the thumbnail and the filmstrip sprite in Blob storage; local copies in the work directory; Attendee's own data for the bot (delete_data: its recording, transcript and debug files); folder memberships, colour picks and Access grants; and every field of the job row except bot id, title, meeting (event id), who deleted it and when it was purged.
+What purge removes: the video (Attendee's MP4, or the uploaded file under uploaded/), the thumbnail and the filmstrip sprite in S3; local copies in the work directory; Attendee's own data for the bot (delete_data: its recording, transcript and debug files); folder memberships, colour picks and Access grants; and every field of the job row except bot id, title, meeting (event id), who deleted it and when it was purged.
 
 If Attendee refuses to delete a bot's data, the rest still goes and the tombstone says so (attendee_data_left).
 

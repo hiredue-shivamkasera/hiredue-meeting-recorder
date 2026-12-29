@@ -33,7 +33,7 @@ PASS_STATES = ("joined_recording", "joined_recording_paused")
 RECORDING_EVENT = "recording_permission_granted"
 IN_CALL_STATES = ("joining", "waiting_room", "joined_not_recording", "joined_recording", "joined_recording_paused", "leaving")
 DONE_STATES = ("ended", "fatal_error", "data_deleted")
-# Attendee's BotDebugScreenshot files at our pin: bot_controller.py saves them as debug_screenshot_<object_id>.png, object_id being shot_ plus 16 random letters and digits, through the bot_debug_screenshots storage, whose container falls back to AZURE_RECORDING_STORAGE_CONTAINER_NAME (recordings; we do not set the screenshot one) at its root. The name does not carry the bot id; the link to the bot lives only in Attendee's database, which its API does not expose.
+# Attendee's BotDebugScreenshot files at our pin: bot_controller.py saves them as debug_screenshot_<object_id>.png, object_id being shot_ plus 16 random letters and digits, through the bot_debug_screenshots storage, whose bucket falls back to AWS_RECORDING_STORAGE_BUCKET_NAME (we do not set the screenshot one), at its root. The name does not carry the bot id; the link to the bot lives only in Attendee's database, which its API does not expose.
 SCREENSHOT_PREFIX = "debug_screenshot_shot_"
 MANUAL_EVERY = timedelta(minutes=10)  # Run check now: at most one manual check this often
 EMAIL_SUBJECT = "Meeting recorder: daily Meet check failed"

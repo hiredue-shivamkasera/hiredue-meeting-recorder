@@ -25,7 +25,7 @@ def _service_account_token(key_file: str) -> str:
     import google.auth
     from google.auth.transport.requests import Request
 
-    # The organisation blocks service-account keys, so in production this file is a Workload Identity Federation config (the VM's Azure managed identity acting as the service account); a key file still works locally.
+    # The organisation blocks service-account keys, so in production this file is a Workload Identity Federation config (the EC2 instance role acting as the service account); a key file still works locally.
     creds, _ = google.auth.load_credentials_from_file(key_file, scopes=[SCOPE])
     creds.refresh(Request())
     return creds.token

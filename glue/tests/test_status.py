@@ -39,8 +39,18 @@ def test_summary_and_html():
 
 
 def test_models_check():
-    assert status.check_models(["gpt-4o-mini-transcribe", "deepseek-v4-flash"], "gpt-4o-mini-transcribe", "deepseek-v4-flash")["ok"]
-    assert "deepseek-v4-flash" in status.check_models(["gpt-4o-mini-transcribe"], "gpt-4o-mini-transcribe", "deepseek-v4-flash")["detail"]
+    asked, clock = [], [0.0]
+    check = lambda ask: status.check_models(ask, "vox", "arn:aws:bedrock:x:1:application-inference-profile/abc", clock=lambda: clock[0])  # noqa: E731
+    assert check(asked.append) == {"ok": True, "detail": "vox and abc answer"} and len(asked) == 2
+    clock[0] = 60.0
+    assert check(asked.append)["ok"] and len(asked) == 2  # the page checks every minute; the models are asked every ten
+
+    def refuse(model):
+        raise RuntimeError("AccessDeniedException")
+
+    clock[0] = 700.0
+    assert not check(refuse)["ok"] and "AccessDenied" in check(refuse)["detail"]
+    assert check(asked.append)["ok"] and len(asked) == 4  # a failure is not remembered
 
 
 def _pp_bot(bot_id, last_event_at, state="post_processing", title="LinkedIn Operations Connect", metadata=None):

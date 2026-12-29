@@ -5,18 +5,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
+# Presigning needs credentials but no network; these stand in for the instance role's temporary ones, and the developer's own ~/.aws profile must never be used by a test.
+os.environ.update({"AWS_ACCESS_KEY_ID": "ASIATEST", "AWS_SECRET_ACCESS_KEY": "test", "AWS_SESSION_TOKEN": "test-session-token", "AWS_EC2_METADATA_DISABLED": "true", "AWS_CONFIG_FILE": os.devnull, "AWS_SHARED_CREDENTIALS_FILE": os.devnull})
+os.environ.pop("AWS_PROFILE", None)
+
 
 @pytest.fixture(autouse=True)
-def _no_azure_network(monkeypatch):
-    """Tests use a dummy storage key, but a code path that forgets a fake would still send a request to the real account name; fail fast instead."""
-    from azure.storage.blob import BlobClient, ContainerClient
+def _no_aws_network(monkeypatch):
+    """A code path that forgets a fake would send a request to the real bucket or model; fail fast instead."""
+    from botocore.httpsession import URLLib3Session
 
-    def blocked(*a, **k):
-        raise RuntimeError("Azure Blob calls are blocked in tests; fake RecordingBlobs instead")
+    def blocked(self, request):
+        raise RuntimeError(f"AWS calls are blocked in tests: {request.method} {request.url.split('?')[0]}")
 
-    for name in ("start_copy_from_url", "abort_copy", "get_blob_properties", "delete_blob", "upload_blob", "download_blob"):
-        monkeypatch.setattr(BlobClient, name, blocked)
-    monkeypatch.setattr(ContainerClient, "list_blobs", blocked)
+    monkeypatch.setattr(URLLib3Session, "send", blocked)
 
 
 @pytest.fixture(autouse=True)

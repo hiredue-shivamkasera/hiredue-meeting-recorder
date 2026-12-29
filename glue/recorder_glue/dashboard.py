@@ -296,7 +296,7 @@ MEET_RE = re.compile(r"https://meet\.google\.com/[a-z]{3}-[a-z]{4}-[a-z]{3}")
 
 
 def record_now_request(meeting_url: str, user: str, bot_name: str, transcription_model: str, transcription_prompt: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
-    """The bot request for an ad-hoc recording and the state the job starts with, so the Doc is shared with whoever pressed the button. transcription_prompt is glossary.transcription_prompt, sent to OpenAI when not empty."""
+    """The bot request for an ad-hoc recording and the state the job starts with, so the Doc is shared with whoever pressed the button. transcription_prompt is glossary.transcription_prompt, sent to the speech model when not empty."""
     m = MEET_RE.search(meeting_url or "")
     if not m:
         raise ValueError("That is not a Google Meet link (expected https://meet.google.com/xxx-xxxx-xxx)")
