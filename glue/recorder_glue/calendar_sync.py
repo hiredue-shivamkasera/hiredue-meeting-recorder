@@ -99,7 +99,7 @@ def _parse_time(value: str | None) -> datetime | None:
 
 
 def transcription_openai(model: str, prompt: str = "") -> dict[str, str]:
-    """Attendee's transcription_settings.openai: the model, plus the Vocabulary prompt when there is one (Attendee passes it to OpenAI as the 'prompt' form field)."""
+    """Attendee's transcription_settings.openai: the model, plus the Vocabulary prompt when there is one (Attendee sends it to our transcriber service as the 'prompt' form field)."""
     return {"model": model, **({"prompt": prompt} if prompt else {})}
 
 
@@ -111,7 +111,7 @@ def glossary_tag(prompt: str) -> str:
 
 
 def build_bot_request(event: dict[str, Any], *, bot_name: str, transcription_model: str, initial_wait_seconds: int = 1200, now: datetime | None = None, transcription_prompt: str = "") -> dict[str, Any]:
-    """A meeting that has not started is handed to Attendee by calendar_event_id, so it joins at the event's start. One that has already started is handed over by meeting_url instead: Attendee derives join_at from the event and rejects any join_at in the past, even by seconds, and it refuses meeting_url alongside calendar_event_id. transcription_prompt (the Vocabulary list) goes to OpenAI, and its hash into metadata so reconcile can tell a bot made with an older list."""
+    """A meeting that has not started is handed to Attendee by calendar_event_id, so it joins at the event's start. One that has already started is handed over by meeting_url instead: Attendee derives join_at from the event and rejects any join_at in the past, even by seconds, and it refuses meeting_url alongside calendar_event_id. transcription_prompt (the Vocabulary list) goes to the speech model, and its hash into metadata so reconcile can tell a bot made with an older list."""
     title = (event.get("name") or "Meeting")[:200]
     now = now or datetime.now(timezone.utc)
     start = _parse_time(event.get("start_time"))

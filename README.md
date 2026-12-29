@@ -1,6 +1,6 @@
 # hiredue-meeting-recorder
 
-Records HireDue's Google Meet calls with a self-hosted [Attendee](https://github.com/attendee-labs/attendee) bot and writes a transcript and notes for each one. The team watches the recording and reads the notes on meetings.hiredue.com; the MP4 plays straight from the Azure Blob container Attendee writes to. Uploading to YouTube, making a Google Doc and sharing the MP4 through a Drive link happen only when someone presses the button on the recording's page.
+Records HireDue's Google Meet calls with a self-hosted [Attendee](https://github.com/attendee-labs/attendee) bot and writes a transcript and notes for each one. The team watches the recording and reads the notes on meetings.hiredue.com; the MP4 plays straight from the S3 bucket Attendee writes to. Uploading to YouTube, making a Google Doc and sharing the MP4 through a Drive link happen only when someone presses the button on the recording's page.
 
 The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-recorder/IMPLEMENTATION-PLAN.md` (wiki page "Meeting recorder implementation plan").
 
@@ -8,15 +8,16 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 
 | Path | What |
 |---|---|
-| `docker-compose.yml` | Attendee (app, worker, scheduler), Postgres, Redis, Caddy and the glue service on one VM |
-| `caddy/Caddyfile` | Port 80 reverse proxy. TLS terminates at Cloudflare |
+| `docker-compose.yml` | Attendee (app, worker, scheduler), Postgres, Redis, Caddy, the glue service and the transcriber on one EC2 instance |
+| `caddy/Caddyfile` | HTTPS from Cloudflare only, which has to show our certificate |
 | `glue/` | `recorder-glue`, the FastAPI service behind meetings.hiredue.com: turns Attendee webhooks into notes, serves the recordings, and runs the YouTube, Doc and Drive actions on request |
 | `scripts/render-env.sh` | Builds the three `.env` files and `.pg_password` from `.secrets/secrets.json`. Never commit the output |
 | `telemetry/` | Alloy config that ships every container's logs and the VM's CPU, memory, disk and load to `obs.hiredue.com`, plus the script that keeps its Cognito token fresh. In Grafana: Loki `{service_name="recorder-glue"}` (or any other Compose service name with the `recorder-` prefix) and Mimir `{service_name="meeting-recorder-vm"}`. Alert rules live in `hiredue-platform/stack/grafana/provisioning/alerting/alerts.yaml`, group `meeting-recorder` |
 | `scripts/google_oauth_bootstrap.py` | One-time: mints the account token for recorder@hiredue.com, and with `--youtube` the second, upload-only token for the channel that receives the videos (Shivam's channel since 2026-10-17; recorder@'s own channel was capped at 2 to 3 uploads a day while new). The Gmail invite watcher (`GMAIL_INVITE_WATCH=true`) has been live since 2026-12-21: recorder@ was re-consented with `gmail.readonly`, and a meet.new "Add people" invite sent a bot within about a minute. Meet's invite email has no Reply-To, so the watcher reads the inviter from the subject and the From display name, and acts only when both name the same address (PR #12) |
 | `scripts/connect_calendar.py` | One-time, after the bootstrap: registers recorder@'s calendar with Attendee and stores the calendar id |
 | `scripts/google_setup.py` | One-time, after the bootstrap: creates the YouTube playlist and the Drive folder and stores their ids |
-| `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
+| `scripts/release.sh <commit>` | From a laptop: puts that commit and the settings on the server and starts them. Outside meeting hours, because a restart ends a running recording |
+| `scripts/deploy.sh` | The part of it that runs on the server |
 | `ATTENDEE_COMMIT` | The upstream commit the image is built from |
 | `scripts/attendee-upstream.sh` | Lists Attendee upstream commits that touch Google Meet code since `ATTENDEE_COMMIT` and keeps one GitHub issue (label `attendee-upstream`) up to date. Runs every Monday from `.github/workflows/attendee-upstream.yml`; `--dry-run` prints the issue locally and writes nothing |
 
@@ -33,22 +34,76 @@ Google Meet changes its page without notice, and a pinned Attendee that does not
 cd glue && python3 -m venv .venv && .venv/bin/pip install -e '.[test]' && .venv/bin/pytest
 ```
 
-## Deploying: storage CORS for Upload video
+## AWS: storage and models
 
-Upload video sends the file from the browser straight to the `recordings` container, so the storage account must accept cross-origin block uploads from the site. Run once per storage account, with the key read from `.secrets/secrets.json` into `$KEY`:
+Everything runs on the EC2 instance role. There is no AWS key in any `.env` file. The containers get the role's credentials from the instance metadata service, which is one network hop further away for a container, so set the instance's `HttpPutResponseHopLimit` to 2.
 
-```bash
-az storage cors add --services b \
-  --account-name <AZURE_STORAGE_ACCOUNT_NAME> --account-key "$KEY" \
-  --origins https://meetings.hiredue.com \
-  --methods PUT GET HEAD OPTIONS \
-  --allowed-headers "content-type,content-length,x-ms-blob-content-type,x-ms-blob-type,x-ms-version,x-ms-date,x-ms-client-request-id" \
-  --exposed-headers "etag,x-ms-request-id,x-ms-version,content-length,date" \
-  --max-age 3600
-az storage cors list --services b --account-name <AZURE_STORAGE_ACCOUNT_NAME> --account-key "$KEY"
+### The recordings bucket
+
+`prd-hiredue-meeting-recordings` in `ap-south-1` is private. Attendee writes `bot_<id>-rec_<id>.mp4` and `debug_screenshot_shot_*.png` at the top level. The glue writes `thumbs/`, `canary/` and `uploaded/`.
+
+Upload video sends the file from the browser straight to the bucket, so the bucket needs this CORS rule:
+
+```json
+[{"AllowedOrigins": ["https://meetings.hiredue.com"], "AllowedMethods": ["PUT"], "AllowedHeaders": ["content-type"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600}]
 ```
 
-The browser gets a write link for one blob under `uploads/`, valid three hours. `/data/uploads/<id>/complete` copies the finished file to `uploaded/<recording id><ext>` inside the account and deletes the original, so the link can no longer change anything the site reads. Unfinished uploads are deleted after 24 hours.
+An upload is one S3 multipart upload. The browser asks `/data/uploads/<id>/parts` for 16 links at a time. Each link may write one 8 MB part of `uploaded/<recording id><ext>`. `/data/uploads/<id>/complete` checks that the parts add up to the size the browser declared and joins them. Joining ends the upload id that every link carries, so no link can change the file afterwards. S3 joins the parts in place, so its 5 GB limit on copying a file does not come up.
+
+The glue drops unfinished uploads after 24 hours. Their parts cost money but do not show in a bucket listing, so add a lifecycle rule that aborts incomplete multipart uploads after 2 days in case the glue is down.
+
+### How long links last
+
+A link signed with role credentials dies when those credentials do, whatever lifetime it was given. Credentials last about six hours. `blob.py` builds a new S3 client every 15 minutes so that links start with the newest ones.
+
+| Link | Asked for | When it ends early |
+|---|---|---|
+| Playback | 4 hours | The player loads `/r/<id>/stream` again, gets a new link and carries on from the same second |
+| Download | 15 minutes | A download that has started keeps going. One that was paused has to start again |
+| One upload part | 1 hour | The page asks for a new link and sends the part again |
+
+An upload can outlast the sign-in session, which ends about an hour after the admin token was issued. `POST /data/uploads` therefore returns a token that works for that one upload for 24 hours, sent back as `X-Upload-Token`.
+
+### Models on Amazon Bedrock
+
+| Job | Setting | Model |
+|---|---|---|
+| Notes | `NOTES_MODEL`: the ARN of an application inference profile | DeepSeek V3.2, `deepseek.v3.2` |
+| Speech to text | `TRANSCRIPTION_MODEL` in `.env.glue`, and the same value as `OPENAI_MODEL_NAME` in `.env.attendee` | Voxtral Small, `mistral.voxtral-small-24b-2507` |
+
+Attendee cuts a call into one clip per speaker's turn and sends each to an OpenAI-style address. The `transcriber` container answers there and asks Voxtral. Uploaded files go through the same code, `speech.py`, in 2-minute pieces.
+
+```mermaid
+flowchart LR
+    W[attendee-worker] -- "one speaker's turn, MP3" --> T[transcriber]
+    G["recorder-glue (uploads)"] -- "2-minute piece, MP3" --> S[speech.py]
+    T --> S
+    S -- Converse --> V[Voxtral Small on Bedrock]
+    G -- "transcript, Converse" --> D[DeepSeek V3.2 on Bedrock]
+```
+
+Voxtral is a chat model that listens. It sometimes invents or repeats sentences, mostly on silence and after the last word. The top of `speech.py` lists what we saw and how the code catches it. When neither of two answers can be believed the transcript says `[unclear audio]`. Voxtral does not tell speakers apart, so an uploaded recording has one "Speaker"; in a recorded meeting the names come from Google Meet.
+
+### Google groups from AWS
+
+`/data/google-groups-reader.json` tells Google to accept the instance role in place of a key. It holds no secret. Set it up once, with `ROLE` as the instance role's name:
+
+```bash
+PROJECT=hiredue-admin-auth
+SA=admin-groups-reader@$PROJECT.iam.gserviceaccount.com
+NUM=$(gcloud projects describe $PROJECT --format='value(projectNumber)')
+gcloud services enable iam.googleapis.com sts.googleapis.com iamcredentials.googleapis.com --project=$PROJECT
+gcloud iam workload-identity-pools create aws-recorder --project=$PROJECT --location=global --display-name="Meeting recorder on AWS"
+gcloud iam workload-identity-pools providers create-aws ec2 --project=$PROJECT --location=global --workload-identity-pool=aws-recorder --account-id=079059455419 \
+  --attribute-mapping="google.subject=assertion.arn,attribute.aws_role=assertion.arn.extract('assumed-role/{role}/')" \
+  --attribute-condition="assertion.arn.startsWith('arn:aws:sts::079059455419:assumed-role/$ROLE/')"
+gcloud iam service-accounts add-iam-policy-binding $SA --project=$PROJECT --role=roles/iam.workloadIdentityUser \
+  --member="principalSet://iam.googleapis.com/projects/$NUM/locations/global/workloadIdentityPools/aws-recorder/attribute.aws_role/$ROLE"
+gcloud iam workload-identity-pools create-cred-config projects/$NUM/locations/global/workloadIdentityPools/aws-recorder/providers/ec2 \
+  --service-account=$SA --aws --enable-imdsv2 --output-file=google-groups-reader.json
+```
+
+Then copy the file into the glue's `/data` volume, readable by uid 10001. If creating the provider is refused, the organisation policy `iam.workloadIdentityPoolAwsAccounts` has to allow account 079059455419 first.
 
 ## Inside the admin panel
 
@@ -86,7 +141,7 @@ sequenceDiagram
 
 ### Sharing with a Google group
 
-The watch page's Access dialog has "Share with a group". The list comes live from the Admin SDK Directory API (`GET /data/groups`, cached ten minutes), read as the service account `admin-groups-reader@hiredue-admin-auth`, which holds the Workspace "Groups Reader" admin role. The VM reaches it through Workload Identity Federation with its Azure managed identity, because the organisation blocks service-account keys. A refresh never holds up a page: the cached list is served while a background thread fetches a new one, and only the first load after a restart waits, for up to 3 seconds. A group grant is stored in `recording_access` as `group:<group email>`, and a person can open the recording when that group is in their `cognito:groups` at sign-in. If the credential file is missing or Google refuses, the picker says so and the rest of the dialog works.
+The watch page's Access dialog has "Share with a group". The list comes live from the Admin SDK Directory API (`GET /data/groups`, cached ten minutes), read as the service account `admin-groups-reader@hiredue-admin-auth`, which holds the Workspace "Groups Reader" admin role. The instance reaches it through Workload Identity Federation with its EC2 role, because the organisation blocks service-account keys. A refresh never holds up a page: the cached list is served while a background thread fetches a new one, and only the first load after a restart waits, for up to 3 seconds. A group grant is stored in `recording_access` as `group:<group email>`, and a person can open the recording when that group is in their `cognito:groups` at sign-in. If the credential file is missing or Google refuses, the picker says so and the rest of the dialog works.
 
 ### Settings
 
@@ -97,7 +152,7 @@ The watch page's Access dialog has "Share with a group". The list comes live fro
 | `ADMIN_COGNITO_POOL_ID` | `ap-south-1_LRq66WSxj` (default) |
 | `ADMIN_COGNITO_CLIENT_ID` | The admin web app's client id in that pool. Empty refuses every sign-in |
 | `SESSION_SECRET` | A long random string (`openssl rand -hex 32`), from `.secrets/secrets.json` → `meeting_recorder.session_secret`. Empty refuses every sign-in; changing it signs everyone out |
-| `GOOGLE_GROUPS_SA_KEY_FILE` | `/data/google-groups-reader.json`, the Workload Identity Federation config for the VM's Azure managed identity (not a key), copied into the glue's volume |
+| `GOOGLE_GROUPS_SA_KEY_FILE` | `/data/google-groups-reader.json`, the Workload Identity Federation config for the EC2 instance role (not a key), copied into the glue's volume |
 | `EMBED_ORIGINS` | `https://admin.hiredue.com` (default) |
 
 `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` are gone.

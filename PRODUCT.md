@@ -20,7 +20,7 @@ A recorder that is a member of the Workspace, not an app on anyone's machine: it
 
 ## Operating Context
 
-Google Workspace (Calendar, Meet, Drive, Docs), YouTube channel "HireDue Recorder", Attendee (self-hosted bot platform) on an Azure VM, Cloudflare Access in front of everything with email-code sign-in for hiredue.com addresses. The dashboard lives at meetings.hiredue.com/glue/ and is used right before a meeting (30-second check), right after one (find the Doc), and occasionally to manage meetings. Mixed Hindi and English transcripts. Times are India Standard Time.
+Google Workspace (Calendar, Meet, Drive, Docs), YouTube channel "HireDue Recorder", Attendee (self-hosted bot platform) on an AWS EC2 instance, S3 for the files, Amazon Bedrock for notes and speech to text, Cloudflare Access in front of everything with email-code sign-in for hiredue.com addresses. The dashboard lives at meetings.hiredue.com/glue/ and is used right before a meeting (30-second check), right after one (find the Doc), and occasionally to manage meetings. Mixed Hindi and English transcripts. Times are India Standard Time.
 
 ## Capabilities and Constraints
 
@@ -29,7 +29,7 @@ Google Workspace (Calendar, Meet, Drive, Docs), YouTube channel "HireDue Recorde
 - Outputs per meeting: Google Doc (Notes tab in the team template, Transcript tab), unlisted YouTube video with the Doc link in its description, Drive folder Meeting Recordings/YYYY-MM.
 - Access: each person sees only meetings they were invited to; admins see all. Docs are shared with invitees (colleagues edit, guests read). The video link is written into the Doc only when every invitee is a colleague; otherwise the Doc points staff to the dashboard.
 - Dashboard actions: record a running Meet link now; schedule a meeting on recorder@'s calendar (recorded or not); switch recording off/on per upcoming meeting; email a recording's notes as plain text to the invitees (plus the sender); retry a failed delivery.
-- Health: Attendee API and containers, calendar connection, Google tokens, AI models, disk, bots lined up for the next 24 hours, recent recordings. Since v7 it also shows the VM's CPU, memory and disk use and the size of the recordings container, read in the background.
+- Health: Attendee API and containers, calendar connection, Google tokens, AI models, disk, bots lined up for the next 24 hours, recent recordings. Since v7 it also shows the VM's CPU, memory and disk use and the size of the recordings bucket, read in the background.
 - Daily Meet check (v8): every morning the recorder sends a bot into a Meet call of its own and checks it starts recording within 10 minutes; Health shows the result and the last 14 runs, and a failure emails the founders.
 - Upload video (v7): HireDue people add a recording made elsewhere (video or audio, up to 8 GB). The file goes from the browser straight to Blob storage; the glue transcribes it in 10-minute chunks through the AI host, writes notes, and makes a thumbnail. After that it is a recording like any other.
 - No notes email is sent automatically (decided 2026-10-16); a person sends it from the Recorded table when wanted. Every Doc's header table carries the Meet link. Recordings are kept until a founder deletes one (v8): it is hidden at once, restorable for 30 days from Directories, Recently deleted, then its video, images, transcript and notes on the site are removed; YouTube, Drive and Doc copies stay.

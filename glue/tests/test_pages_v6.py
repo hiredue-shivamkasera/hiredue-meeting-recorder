@@ -111,9 +111,9 @@ NOW = datetime(2026, 12, 21, 5, 0, tzinfo=timezone.utc)
 
 
 def test_bot_requests_carry_the_prompt_and_its_tag():
-    req = build_bot_request(EVENT, bot_name="B", transcription_model="gpt-4o-mini-transcribe", now=NOW, transcription_prompt="HireDue team meeting. Names and terms: HireDue.")
-    assert req["transcription_settings"] == {"openai": {"model": "gpt-4o-mini-transcribe", "prompt": "HireDue team meeting. Names and terms: HireDue."}}
-    assert req["metadata"]["glossary"] == glossary_tag("HireDue team meeting. Names and terms: HireDue.")
+    req = build_bot_request(EVENT, bot_name="B", transcription_model="mistral.voxtral-small-24b-2507", now=NOW, transcription_prompt="These names may occur, spelled like this: HireDue.")
+    assert req["transcription_settings"] == {"openai": {"model": "mistral.voxtral-small-24b-2507", "prompt": "These names may occur, spelled like this: HireDue."}}
+    assert req["metadata"]["glossary"] == glossary_tag("These names may occur, spelled like this: HireDue.")
     plain = build_bot_request(EVENT, bot_name="B", transcription_model="m", now=NOW)
     assert plain["transcription_settings"] == {"openai": {"model": "m"}} and "glossary" not in plain["metadata"]
     adhoc, _ = dashboard.record_now_request("https://meet.google.com/abc-defg-hij", "a@hiredue.com", "B", "m", "P.")

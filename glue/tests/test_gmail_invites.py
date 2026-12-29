@@ -61,7 +61,7 @@ class FakeAttendee:
 
 def watcher(tmp_path, google, attendee, off=frozenset(), lock=None):
     jobs = JobStore(str(tmp_path / "j.sqlite3"))
-    return GmailInviteWatcher(google=lambda: google, attendee=attendee, jobs=jobs, email_domain="hiredue.com", bot_name="HireDue Recorder", transcription_model="gpt-4o-mini-transcribe", switched_off=lambda now: set(off), bot_lock=lock or threading.Lock()), jobs
+    return GmailInviteWatcher(google=lambda: google, attendee=attendee, jobs=jobs, email_domain="hiredue.com", bot_name="HireDue Recorder", transcription_model="mistral.voxtral-small-24b-2507", switched_off=lambda now: set(off), bot_lock=lock or threading.Lock()), jobs
 
 
 def test_a_hiredue_persons_meet_invite_sends_the_recorder_into_that_call(tmp_path):

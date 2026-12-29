@@ -34,7 +34,7 @@ class StubWorker:
 
 
 def make_client(tmp_path):
-    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path), "AZURE_STORAGE_ACCOUNT_NAME": "stmeetrec", "AZURE_STORAGE_ACCOUNT_KEY": "a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2V5a2U=", "ADMIN_EMAILS": "shivam.kasera@hiredue.com", "SESSION_SECRET": SESSION_SECRET})
+    os.environ.update({"ATTENDEE_WEBHOOK_SECRET": SECRET, "DB_PATH": str(tmp_path / "j.sqlite3"), "WORK_DIR": str(tmp_path), "RECORDING_BUCKET": "stmeetrec", "ADMIN_EMAILS": "shivam.kasera@hiredue.com", "SESSION_SECRET": SESSION_SECRET})
     app = app_mod.app
     from recorder_glue.config import Settings
 
@@ -176,7 +176,7 @@ class RecordingAttendee:
 
     def recording(self, bot_id):
         self.calls += 1
-        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_9.mp4?sig=x"}
+        return {"url": f"https://stmeetrec.s3.ap-south-1.amazonaws.com/{bot_id}-rec_9.mp4?sig=x"}
 
 
 def seeded(tmp_path):
@@ -204,7 +204,7 @@ def test_every_recording_route_answers_404_to_someone_without_access(tmp_path):
 def test_stream_and_download_redirect_to_signed_blob_links(tmp_path):
     client, worker = seeded(tmp_path)
     r = client.get("/r/bot_1/stream", headers=as_user("a@hiredue.com"), follow_redirects=False)
-    assert r.status_code == 302 and r.headers["location"].startswith("https://stmeetrec.blob.core.windows.net/recordings/bot_1-rec_1.mp4?") and "rscd" not in r.headers["location"]
+    assert r.status_code == 302 and r.headers["location"].startswith("https://stmeetrec.s3.ap-south-1.amazonaws.com/bot_1-rec_1.mp4?") and "response-content-disposition" not in r.headers["location"]
     r = client.get("/r/bot_1/download", headers=as_user("shivam.kasera@hiredue.com"), follow_redirects=False)
     assert r.status_code == 302 and "2026-12-18%20Weekly%20sync.mp4" in r.headers["location"]
 
@@ -214,7 +214,7 @@ def test_old_recording_learns_its_blob_name_from_attendee_once(tmp_path):
     worker.jobs.seed("bot_old", meta={"title": "Old", "date": "2026-10-01"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
     for _ in range(2):
         r = client.get("/r/bot_old/stream", headers=as_user("a@hiredue.com"), follow_redirects=False)
-        assert r.status_code == 302 and "/recordings/bot_old-rec_9.mp4?" in r.headers["location"]
+        assert r.status_code == 302 and "/bot_old-rec_9.mp4?" in r.headers["location"]
     assert worker.attendee.calls == 1 and worker.jobs.state("bot_old")["blob_name"] == "bot_old-rec_9.mp4"
 
 
@@ -308,7 +308,7 @@ def test_signed_redirects_are_not_cached(tmp_path):
 def test_blob_name_not_cached_when_attendee_url_is_elsewhere(tmp_path):
     client, worker = seeded(tmp_path)
     worker.jobs.seed("bot_old", meta={"title": "Old", "date": "2026-10-01"}, event={"people": [{"email": "a@hiredue.com"}]}, attended=["A"])
-    worker.attendee.recording = lambda bot_id: {"url": "https://x.blob.core.windows.net/other/a.mp4?sig=1"}
+    worker.attendee.recording = lambda bot_id: {"url": "https://other.s3.ap-south-1.amazonaws.com/a.mp4?X-Amz-Signature=1"}
     assert client.get("/r/bot_old/stream", headers=as_user("a@hiredue.com"), follow_redirects=False).status_code == 404
     assert "blob_name" not in worker.jobs.state("bot_old")
     worker.attendee.recording = lambda bot_id: {"url": None}

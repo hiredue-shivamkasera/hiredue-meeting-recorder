@@ -15,3 +15,5 @@ __pycache__/
 .impeccable/detect.json
 !.impeccable/review/v3/
 !.impeccable/review/v4/
+.certs/
+.env

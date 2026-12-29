@@ -400,7 +400,7 @@ def test_the_screenshot_link_is_founders_only_and_signed(site):
     store.update(rid, screenshot="canary/bot_x.png")
     assert client.get(f"/status/canary/{rid}/screenshot", headers=ME, follow_redirects=False).status_code == 403
     r = client.get(f"/status/canary/{rid}/screenshot", headers=BOSS, follow_redirects=False)
-    assert r.status_code == 302 and "/recordings/canary/bot_x.png?" in r.headers["location"] and "sp=r" in r.headers["location"] and r.headers["cache-control"] == "no-store"
+    assert r.status_code == 302 and "/canary/bot_x.png?" in r.headers["location"] and "X-Amz-Signature=" in r.headers["location"] and r.headers["cache-control"] == "no-store"
     assert client.get(f"/status/canary/{rid + 1}/screenshot", headers=BOSS, follow_redirects=False).status_code == 404
 
 

@@ -1,4 +1,4 @@
-"""Thumbnail and sprite bytes kept in memory, least recently used first out, so a grid page's 24 images do not each make a trip from India to the Blob container in East US 2. Thumbnails are 4 to 27 KB and sprites 20 to 250 KB, so the 64 MB default holds every image of a few thousand recordings."""
+"""Thumbnail and sprite bytes kept in memory, least recently used first out, so a grid page's 24 images do not each make a trip to S3. Thumbnails are 4 to 27 KB and sprites 20 to 250 KB, so the 64 MB default holds every image of a few thousand recordings."""
 from __future__ import annotations
 
 import threading

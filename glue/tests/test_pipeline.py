@@ -12,7 +12,7 @@ def settings(tmp):
         attendee_base_url="http://a", attendee_api_key="k", attendee_webhook_secret="", attendee_calendar_id="cal_1",
         recorder_email="recorder@hiredue.com", bot_name="B", no_rec_tag="[no-rec]", transcription_model="m",
         google_client_id="", google_client_secret="", google_refresh_token="", youtube_playlist_id="PL1",
-        drive_root_folder_id="root", litellm_base_url="http://l", litellm_api_key="", notes_model="n",
+        drive_root_folder_id="root", notes_model="n", recording_bucket="stmeetrec",
         email_from="recorder@hiredue.com", db_path=os.path.join(tmp, "j.sqlite3"), work_dir=os.path.join(tmp, "work"),
         doc_template_id="tpl1",
     )
@@ -29,7 +29,7 @@ class FakeAttendee:
 
     def recording(self, bot_id):
         self.recording_calls += 1
-        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1}
+        return {"url": f"https://stmeetrec.s3.ap-south-1.amazonaws.com/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1}
 
     def transcript(self, bot_id):
         return [{"speaker_name": "Shivam", "timestamp_ms": 0, "duration_ms": 1, "transcription": {"transcript": "hello"}}]
@@ -349,7 +349,7 @@ def test_request_action_is_atomic_across_threads(tmp_path):
 def test_blob_name_is_left_unset_when_attendee_points_outside_our_container(tmp_path):
     # A URL into another container is a misconfiguration, not a missing file; caching None would hide the video for good once it is fixed.
     att = FakeAttendee()
-    att.recording = lambda bot_id: {"url": "https://other.blob.core.windows.net/elsewhere/x.mp4?sig=1"}
+    att.recording = lambda bot_id: {"url": "https://other.s3.ap-south-1.amazonaws.com/x.mp4?X-Amz-Signature=1"}
     p, att, g, jobs = make(tmp_path, att=att)
     st = p.run("bot_1")
     assert "blob_name" not in st and st["notes_md"]
@@ -371,7 +371,7 @@ class EpochAttendee(FakeAttendee):
 
     def recording(self, bot_id):
         self.recording_calls += 1
-        return {"url": f"https://stmeetrec.blob.core.windows.net/recordings/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1792164590856}
+        return {"url": f"https://stmeetrec.s3.ap-south-1.amazonaws.com/{bot_id}-rec_1.mp4?sig=x", "start_timestamp_ms": 1792164590856}
 
     def transcript(self, bot_id):
         self.transcript_calls += 1

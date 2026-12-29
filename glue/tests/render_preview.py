@@ -237,7 +237,7 @@ w.jobs.save_glossary("# Product and people\nHireDue\nLinkedIn Apply\nInstahyre\n
 checks_ok = {
     "attendee_api": status_mod.ok("HTTP 200"), "attendee_containers": status_mod.ok("all 6 containers running, worker up 3 hours"),
     "calendar": status_mod.check_calendar({"state": "connected", "last_successful_sync_at": NOW.isoformat()}), "upcoming": status_mod.ok("2 meeting(s); 0 without a bot", rows=["Mon 10:00 GTM standup: bot scheduled", "Mon 11:30 Weekly product sync: bot scheduled"]),
-    "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("gpt-4o-mini-transcribe and deepseek-v4-flash available"),
+    "google": status_mod.ok("Drive folder 'Meeting Recordings', template '_Meeting notes template', channel 'HireDue Recorder'"), "ai_models": status_mod.ok("mistral.voxtral-small-24b-2507 and deepseek.v3.2 available"),
     "disk": status_mod.ok("45.4 GB free of 65 GB"), "recent_jobs": status_mod.fail("1 failed among the last 5", rows=["done: GTM standup", "failed: Hiring pipeline review (transcription timed out)"]), "recording_now": status_mod.ok("0 bot(s) in a call", rows=[])}
 # v8: the daily Meet check (13 passes, one busy skip, today's pass) and the last bot that recorded; the not-ready page shows a failed check.
 from recorder_glue import canary as canary_mod  # noqa: E402
