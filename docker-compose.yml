@@ -1,4 +1,4 @@
-# Everything for the meeting recorder on one EC2 instance. Containers reach S3 and Bedrock with the instance role, so the instance's metadata hop limit must be 2 or more. Attendee is built from the upstream commit in ATTENDEE_COMMIT (see scripts/deploy.sh). TLS terminates at Cloudflare; Caddy only speaks plain HTTP on port 80.
+# Everything for the meeting recorder on one EC2 instance. Containers reach S3 and Bedrock with the instance role, so the instance's metadata hop limit must be 2 or more. Attendee is built from the upstream commit in ATTENDEE_COMMIT (see scripts/deploy.sh). Caddy takes HTTPS from Cloudflare only.
 x-attendee: &attendee
   image: attendee:pinned
   env_file: .env.attendee
@@ -93,8 +93,8 @@ services:
       DB_PATH: /data/glue.sqlite3
       WORK_DIR: /data/work
       DOCKER_SOCKET: /var/run/docker.sock
-    # Read-only Docker socket so /status can report whether Attendee's containers are running. The gid is the VM's docker group (getent group docker).
-    group_add: ["${DOCKER_GID:-988}"]
+    # Read-only Docker socket so /status can report whether Attendee's containers are running. The gid is the server's docker group, which scripts/deploy.sh writes to .env.
+    group_add: ["${DOCKER_GID:?scripts/deploy.sh sets it}"]
     volumes:
       - glue:/data
       - /var/run/docker.sock:/var/run/docker.sock:ro
@@ -115,8 +115,8 @@ services:
 
   caddy:
     image: caddy:2-alpine
-    ports: ["80:80"]
-    volumes: [./caddy/Caddyfile:/etc/caddy/Caddyfile:ro]
+    ports: ["443:443"]
+    volumes: ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "./.certs:/run/certs:ro"]
     restart: unless-stopped
     depends_on: [attendee-app, recorder-glue]
     networks: [recorder]

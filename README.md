@@ -9,14 +9,15 @@ The plan, decisions, test plan and runbook live in the docs repo: `docs/meeting-
 | Path | What |
 |---|---|
 | `docker-compose.yml` | Attendee (app, worker, scheduler), Postgres, Redis, Caddy, the glue service and the transcriber on one EC2 instance |
-| `caddy/Caddyfile` | Port 80 reverse proxy. TLS terminates at Cloudflare |
+| `caddy/Caddyfile` | HTTPS from Cloudflare only, which has to show our certificate |
 | `glue/` | `recorder-glue`, the FastAPI service behind meetings.hiredue.com: turns Attendee webhooks into notes, serves the recordings, and runs the YouTube, Doc and Drive actions on request |
 | `scripts/render-env.sh` | Builds the three `.env` files and `.pg_password` from `.secrets/secrets.json`. Never commit the output |
 | `telemetry/` | Alloy config that ships every container's logs and the VM's CPU, memory, disk and load to `obs.hiredue.com`, plus the script that keeps its Cognito token fresh. In Grafana: Loki `{service_name="recorder-glue"}` (or any other Compose service name with the `recorder-` prefix) and Mimir `{service_name="meeting-recorder-vm"}`. Alert rules live in `hiredue-platform/stack/grafana/provisioning/alerting/alerts.yaml`, group `meeting-recorder` |
 | `scripts/google_oauth_bootstrap.py` | One-time: mints the account token for recorder@hiredue.com, and with `--youtube` the second, upload-only token for the channel that receives the videos (Shivam's channel since 2026-10-17; recorder@'s own channel was capped at 2 to 3 uploads a day while new). The Gmail invite watcher (`GMAIL_INVITE_WATCH=true`) has been live since 2026-12-21: recorder@ was re-consented with `gmail.readonly`, and a meet.new "Add people" invite sent a bot within about a minute. Meet's invite email has no Reply-To, so the watcher reads the inviter from the subject and the From display name, and acts only when both name the same address (PR #12) |
 | `scripts/connect_calendar.py` | One-time, after the bootstrap: registers recorder@'s calendar with Attendee and stores the calendar id |
 | `scripts/google_setup.py` | One-time, after the bootstrap: creates the YouTube playlist and the Drive folder and stores their ids |
-| `scripts/deploy.sh` | Pulls, builds and restarts outside meeting hours |
+| `scripts/release.sh <commit>` | From a laptop: puts that commit and the settings on the server and starts them. Outside meeting hours, because a restart ends a running recording |
+| `scripts/deploy.sh` | The part of it that runs on the server |
 | `ATTENDEE_COMMIT` | The upstream commit the image is built from |
 | `scripts/attendee-upstream.sh` | Lists Attendee upstream commits that touch Google Meet code since `ATTENDEE_COMMIT` and keeps one GitHub issue (label `attendee-upstream`) up to date. Runs every Monday from `.github/workflows/attendee-upstream.yml`; `--dry-run` prints the issue locally and writes nothing |
 
