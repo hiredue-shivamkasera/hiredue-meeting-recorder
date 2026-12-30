@@ -1,7 +1,8 @@
 """Speech to text with Mistral's Voxtral on Amazon Bedrock, for audio of two minutes or less.
 
 Voxtral is a chat model that listens, not a transcription API, so this module carries what about 300 real calls showed on 2026-12-29:
-- The wording decides the language. Asked plainly it translates Hinglish into English; told to write Hindi in Devanagari it can turn a short English turn into Hindi. Asking for the time of each sentence as well stopped both.
+- The wording decides the language. Asked plainly it translates Hinglish into English; told to write Hindi in Devanagari it can turn a short English turn into Hindi. Asking for the time of each sentence as well stopped both in most clips.
+- Told that speakers mix Hindi and English, it wrote two minutes of a purely English video in Hindi (2026-12-30). The prompt says what to do if Hindi is spoken, never that it is.
 - Offered an answer such as [no speech], it gives it for clear speech too, and for whole chunks. It is never offered.
 - After the last word it can go on inventing sentences, timed past the end of the audio, or repeat one line until it runs out of tokens.
 - On silence it invents speech when asked for times, but asked plainly it reads the name list in the prompt back. That is how silence is recognised, so there is always a name list.
@@ -21,7 +22,7 @@ log = logging.getLogger(__name__)
 
 MAX_CLIP_S = 120  # sentence times stayed within a second at this length; at four minutes they drifted by two
 UNCLEAR = "[unclear audio]"
-_WORDS = "Transcribe this audio word for word in the language spoken. Speakers mix Hindi and English. Write Hindi words in Devanagari and English words in Latin letters. Do not translate. "
+_WORDS = "Transcribe this audio word for word in the language spoken. Do not translate. If a sentence is spoken in English, write it in English. If Hindi words are spoken, write those words in Devanagari. "
 _TIMED = "Start each sentence on a new line with its start and end time, like [ 0m1s210ms - 0m8s730ms ]. "
 _ONLY = "Reply with the transcript only. "
 _FALLBACK_NAMES = "HireDue, Sheryians, Instahyre."

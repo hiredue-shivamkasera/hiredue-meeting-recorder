@@ -78,6 +78,12 @@ def test_timed_lines_become_segments(clip):
     assert "no speech" not in asked(call).lower()  # offered that answer, the model gives it for clear speech too
 
 
+def test_neither_question_tells_the_model_that_hindi_is_spoken(clip):
+    _, calls = hear(clip, 120.0, ("x", "end_turn"), ("a", "end_turn"))
+    for call in calls:
+        assert "mix Hindi" not in asked(call) and "If a sentence is spoken in English, write it in English." in asked(call)  # said as a fact, it turned an English video into Hindi
+
+
 def test_sentences_timed_past_the_end_of_the_audio_are_invented_and_dropped(clip):
     out, _ = hear(clip, 2.0, ("[ 0m0s696ms - 0m1s816ms ] Can you share your screen?\n[ 0m2s156ms - 0m2s416ms ] Yes.\n[ 0m2s416ms - 0m2s676ms ] Sure.", "max_tokens"), ("क्या आप स्क्रीन शेयर कर सकते हैं?", "end_turn"))
     assert out == {"segments": [{"start": 0.696, "text": "Can you share your screen?"}]}  # the timed answer keeps the language; the plain one may translate
