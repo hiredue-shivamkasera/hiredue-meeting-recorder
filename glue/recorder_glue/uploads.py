@@ -51,9 +51,7 @@ SERVE_TYPE = {".mp4": "video/mp4", ".m4v": "video/mp4", ".mov": "video/quicktime
 
 EMAIL_RE = re.compile(r"[A-Za-z0-9._%+'-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 
-# Audio for transcription: one channel at 16 kHz is what speech models resample to anyway.
 CHUNK_S = speech.MAX_CLIP_S
-AUDIO_ARGS = ["-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-b:a", "32k"]
 SPEAKER = "Speaker"
 MIN_LAST_CHUNK_S = 0.5  # the segment muxer can leave a sliver at the end, too short to hold a word
 LINE_CHARS = 240  # a text-only answer is cut into lines about this long, roughly one spoken turn
@@ -267,7 +265,7 @@ def read_probe(out: str) -> dict[str, Any]:
 
 def extract_command(url: str, out_dir: str) -> list[str]:
     """The first audio track as 2-minute MP3 chunks in one pass (the segment muxer). Chunk lengths land on packet boundaries, so the stitch uses each chunk's measured length, not CHUNK_S."""
-    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-i", url, "-map", "0:a:0", "-vn", "-sn", "-dn", *AUDIO_ARGS, "-f", "segment", "-segment_time", str(CHUNK_S), "-reset_timestamps", "1", os.path.join(out_dir, "chunk_%04d.mp3")]
+    return [*NICE, "ffmpeg", "-nostdin", "-v", "error", "-y", "-threads", "1", "-i", url, "-map", "0:a:0", "-vn", "-sn", "-dn", *speech.AUDIO_ARGS, "-f", "segment", "-segment_time", str(CHUNK_S), "-reset_timestamps", "1", os.path.join(out_dir, "chunk_%04d.mp3")]
 
 
 def chunk_duration_command(path: str) -> list[str]:
@@ -305,6 +303,18 @@ def segments(response: dict[str, Any], duration_s: float) -> list[tuple[float, s
     return out
 
 
+def _hindi(part: list[tuple[float, str, str]]) -> float:
+    return speech.hindi_share(" ".join(text for _, _, text in part))
+
+
+def suddenly_hindi(parts: list[list[tuple[float, str, str]]]) -> list[int]:
+    """The chunks that are mostly Hindi in a recording that is otherwise English. The model sometimes translates a whole English chunk, so these are asked about again; Hindi that was really spoken comes back as Hindi."""
+    shares = [_hindi(p) for p in parts]
+    odd = [i for i, x in enumerate(shares) if x > 0.3]
+    rest = [x for i, x in enumerate(shares) if i not in odd and parts[i]]
+    return odd if len(odd) <= len(rest) and rest and max(rest) < 0.05 else []
+
+
 def offsets(durations: list[float]) -> list[float]:
     """Where each chunk starts in the whole file: the sum of the measured lengths before it."""
     out, at = [], 0.0
@@ -336,7 +346,7 @@ class UploadProcessor:
         self.on_done = on_done
         self.run = run
         self.popen = popen
-        self.transcribe = transcribe or (lambda path, duration_s, prompt: speech.transcribe(bedrock.client(settings.aws_region), settings.transcription_model, path, duration_s, prompt))
+        self.transcribe = transcribe or (lambda path, duration_s, prompt, **how: speech.transcribe(bedrock.client(settings.aws_region), settings.transcription_model, path, duration_s, prompt, **how))
         self.sleep = sleep
         self.q: queue.Queue[str] = queue.Queue()
         self.work_dir = os.path.join(settings.work_dir, "uploads")
@@ -418,6 +428,10 @@ class UploadProcessor:
                     done[key] = [list(x) for x in segments(self.transcribe(path, d, prompt), d)]
                     self.jobs.save_state(bot_id, touch=False, upload_parts=done, upload_chunk_s=CHUNK_S)
                 parts.append([tuple(x) for x in done[key]])
+            for i in suddenly_hindi(parts):
+                again = segments(self.transcribe(chunks[i], durations[i], prompt, pieces=True), durations[i])
+                if again and _hindi(again) < _hindi(parts[i]):
+                    parts[i] = again
             lines = stitch(parts, durations)
             st = self.jobs.save_state(bot_id, touch=False, transcript_lines=lines, duration_s=st.get("duration_s") or math.ceil(sum(durations)))
             return self.jobs.drop_state(bot_id, "upload_parts", touch=False)
