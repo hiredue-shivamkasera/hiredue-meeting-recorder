@@ -10,12 +10,15 @@ from tests.fake_s3 import error
 
 
 class Bedrock:
-    """converse answered from a list of (text, stop reason)."""
+    """converse answered from a list of (text, stop reason). The question about the language always gets language, and is counted apart."""
 
-    def __init__(self, *answers):
-        self.answers, self.calls = list(answers), []
+    def __init__(self, *answers, language="Both"):
+        self.answers, self.calls, self.language, self.checks = list(answers), [], language, 0
 
     def converse(self, **kw):
+        if asked(kw) == speech._LANGUAGE:
+            self.checks += 1
+            return {"output": {"message": {"content": [{"text": self.language}]}}, "stopReason": "end_turn"}
         self.calls.append(kw)
         text, stop = self.answers.pop(0)
         return {"output": {"message": {"content": [{"reasoningContent": {}}, {"text": text}] if text else []}}, "stopReason": stop}
@@ -79,9 +82,9 @@ class Ffmpeg:
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
 
-def hear(clip, seconds, *answers, prompt=NAMES, quiet=None, **how):
+def hear(clip, seconds, *answers, prompt=NAMES, quiet=None, language="Both", **how):
     """quiet left out: nothing is heard after the last sentence, so the answer is never short."""
-    b = Bedrock(*answers)
+    b = Bedrock(*answers, language=language)
     ends = [int(m) * 60 + int(s) + 1 for m, s in re.findall(r"- (\d+)m(\d+)s", answers[0][0])] if answers else []
     ff = how.pop("ffmpeg", None) or Ffmpeg(*(quiet if quiet is not None else [(min(max(ends), seconds), seconds)] if ends else []))
     return speech.transcribe(b, "vox", clip, seconds, prompt, run=ff, **how), b.calls
@@ -181,6 +184,14 @@ def test_a_phrase_repeated_inside_one_sentence_is_kept_once(clip):
     assert out == {"segments": [{"start": 1.0, "text": "अच्छा बाहर। यह है,"}]}
     said, _ = hear(clip, 60.0, ("[ 0m1s0ms - 0m58s0ms ] Yeah, yeah, yeah, makes sense.", "end_turn"))
     assert said["segments"][0]["text"] == "Yeah, yeah, yeah, makes sense."
+
+
+def test_hindi_for_audio_the_model_calls_english_is_asked_for_again(clip):
+    hindi, english = ("यह फिल्म दिखाती है।", "end_turn"), ("[ 0m0s0ms - 0m11s0ms ] This film shows it.", "end_turn")
+    out, calls = hear(clip, 12.0, ("x", "max_tokens"), hindi, english, quiet=[], language="The audio is in English.")
+    assert speech.words(out) == "This film shows it." and "English audio" in asked(calls[2]) and "Instahyre" in asked(calls[2])
+    for heard in ("Both", "Hindi", "Hindi and English."):
+        assert speech.words(hear(clip, 12.0, ("x", "max_tokens"), hindi, quiet=[], language=heard)[0]) == hindi[0]
 
 
 def test_a_second_opinion_starts_with_the_pieces(clip):
