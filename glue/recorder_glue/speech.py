@@ -3,6 +3,7 @@
 Voxtral is a chat model that listens, not a transcription API, so this module carries what about 300 real calls showed on 2026-12-29:
 - The wording decides the language. Asked plainly it translates Hinglish into English; told to write Hindi in Devanagari it can turn a short English turn into Hindi. Asking for the time of each sentence as well stopped both in most clips.
 - Told that speakers mix Hindi and English, it wrote two minutes of a purely English video in Hindi (2026-12-30). The prompt says what to do if Hindi is spoken, never that it is.
+- The plain question turned 5 or 6 of 15 short English clips into Hindi. Asked which language it hears, it said English for every one of those, so a Hindi answer is checked with that question. It also said English for 1 clip where people mixed both, which then loses its Hindi.
 - Offered an answer such as [no speech], it gives it for clear speech too, and for whole chunks. It is never offered.
 - After the last word it can go on inventing sentences, timed past the end of the audio, or repeat one line until it runs out of tokens.
 - On silence it invents speech when asked for times, up to 157 words in two silent minutes, so ffmpeg measures the sound first and silence is never sent. On faint noise, asked plainly, it reads the name list in the prompt back, so there is always a name list.
@@ -27,6 +28,8 @@ log = logging.getLogger(__name__)
 MAX_CLIP_S = 120  # sentence times stayed within a second at this length; at four minutes they drifted by two
 UNCLEAR = "[unclear audio]"
 _WORDS = "Transcribe this audio word for word in the language spoken. Do not translate. If a sentence is spoken in English, write it in English. If Hindi words are spoken, write those words in Devanagari. "
+_ENGLISH = "Transcribe this English audio word for word. "
+_LANGUAGE = "Which languages are spoken in this audio? Answer with one word: English, Hindi or both."
 _TIMED = "Start each sentence on a new line with its start and end time, like [ 0m1s210ms - 0m8s730ms ]. "
 _ONLY = "Reply with the transcript only. "
 _FALLBACK_NAMES = "HireDue, Sheryians, Instahyre."
@@ -113,18 +116,30 @@ def _timed_lines(answer: str, duration_s: float, cut: bool = False) -> list[Line
 
 
 def _ask(bedrock: Any, model: str, path: str, duration_s: float, prompt: str) -> tuple[dict[str, Any], float]:
-    """(the answer, how far into the clip it can be believed). The answer is as transcribe describes."""
+    """(the answer, how far into the clip it can be believed). The answer is as transcribe describes. A Hindi answer for audio that the model itself calls English is asked for again as English."""
     names = _with_names(prompt)
     with open(path, "rb") as f:
         audio = {"audio": {"format": "mp3", "source": {"bytes": f.read()}}}
-    answer, cut = converse(bedrock, model, [audio, {"text": _WORDS + _TIMED + _ONLY + names}], int(200 + TIMED_TOKENS_PER_S * duration_s))
+    answer, heard = _two_questions(bedrock, model, audio, duration_s, names, _WORDS)
+    if hindi_share(words(answer)) > 0.3:
+        language = converse(bedrock, model, [audio, {"text": _LANGUAGE}], 20)[0].casefold()
+        if "english" in language and "hindi" not in language and "both" not in language:
+            again, reached = _two_questions(bedrock, model, audio, duration_s, names, _ENGLISH)
+            if words(again) not in ("", UNCLEAR):
+                return again, reached
+    return answer, heard
+
+
+def _two_questions(bedrock: Any, model: str, audio: dict[str, Any], duration_s: float, names: str, wording: str) -> tuple[dict[str, Any], float]:
+    """The timed question, and the plain one when the timed answer was cut off or has no usable times."""
+    answer, cut = converse(bedrock, model, [audio, {"text": wording + _TIMED + _ONLY + names}], int(200 + TIMED_TOKENS_PER_S * duration_s))
     lines = _timed_lines(answer, duration_s, cut)
     if _is_name_list(" ".join(x[2] for x in lines), names):
         return {"text": ""}, duration_s
     timed = {"segments": [{"start": start, "text": text} for start, _, text in lines]}
     if lines and not cut:
         return timed, lines[-1][1]
-    text, cut = converse(bedrock, model, [audio, {"text": _WORDS + _ONLY + names}], int(60 + PLAIN_TOKENS_PER_S * duration_s))
+    text, cut = converse(bedrock, model, [audio, {"text": wording + _ONLY + names}], int(60 + PLAIN_TOKENS_PER_S * duration_s))
     if _is_name_list(text, names):
         return {"text": ""}, duration_s
     if lines:  # the timed answer keeps the language; the plain one may translate
