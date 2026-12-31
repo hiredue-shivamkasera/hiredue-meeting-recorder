@@ -1,4 +1,5 @@
 """The two Bedrock models: DeepSeek for notes, Voxtral for speech. The awkward answers below were all seen in real calls on 2026-12-29."""
+import re
 import subprocess
 
 import pytest
@@ -63,9 +64,27 @@ def clip(tmp_path):
 NAMES = "These names may occur, spelled like this: HireDue, Sheryians, Instahyre."
 
 
-def hear(clip, seconds, *answers, prompt=NAMES):
+class Ffmpeg:
+    """silencedetect with the given silent stretches, and a cutter that writes the times it was asked for into the piece."""
+
+    def __init__(self, *quiet):
+        self.quiet, self.cuts = quiet, []
+
+    def __call__(self, cmd, **kw):
+        if "-af" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, "", "".join(f"[silencedetect @ 0x1] silence_start: {a}\n[silencedetect @ 0x1] silence_end: {b} | silence_duration: {b - a}\n" for a, b in self.quiet))
+        cut = (float(cmd[cmd.index("-ss") + 1]), float(cmd[cmd.index("-t") + 1]))
+        self.cuts.append(cut)
+        open(cmd[-1], "wb").write(b"piece")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+
+def hear(clip, seconds, *answers, prompt=NAMES, quiet=None, **how):
+    """quiet left out: nothing is heard after the last sentence, so the answer is never short."""
     b = Bedrock(*answers)
-    return speech.transcribe(b, "vox", clip, seconds, prompt), b.calls
+    ends = [int(m) * 60 + int(s) + 1 for m, s in re.findall(r"- (\d+)m(\d+)s", answers[0][0])] if answers else []
+    ff = how.pop("ffmpeg", None) or Ffmpeg(*(quiet if quiet is not None else [(min(max(ends), seconds), seconds)] if ends else []))
+    return speech.transcribe(b, "vox", clip, seconds, prompt, run=ff, **how), b.calls
 
 
 def test_timed_lines_become_segments(clip):
@@ -96,7 +115,7 @@ def test_a_one_word_turn_timed_just_past_its_end_is_kept(clip):
 
 
 def test_the_same_line_over_and_over_is_kept_once(clip):
-    out, _ = hear(clip, 60.0, ("\n".join(f"[ 0m{s}s0ms - 0m{s}s900ms ] तो," for s in range(1, 58)), "end_turn"))
+    out, _ = hear(clip, 60.0, ("\n".join(f"[ 0m{s}s0ms - 0m{s}s900ms ] तो," for s in range(1, 58)), "end_turn"), quiet=[(2.0, 60.0)])
     assert out == {"segments": [{"start": 1.0, "text": "तो,"}]}
     twice, _ = hear(clip, 60.0, ("[ 0m1s0ms - 0m2s0ms ] Yes.\n[ 0m2s0ms - 0m3s0ms ] Yes.", "end_turn"))
     assert len(twice["segments"]) == 2  # people do repeat themselves
@@ -117,13 +136,58 @@ def test_an_empty_vocabulary_still_gives_silence_names_to_read_back(clip):
     assert "Acme, HireDue, Sheryians, Instahyre." in asked(calls[0])
 
 
-def test_a_loop_that_hides_the_rest_of_the_chunk_falls_back_to_plain_text(clip):
+def test_what_a_loop_hides_is_asked_for_on_its_own(clip):
     loop = "\n".join(f"[ 0m5s{i}ms - 0m5s{i + 1}ms ] haan" for i in range(300))
-    assert hear(clip, 120.0, (loop, "max_tokens"), ("The whole chunk.", "end_turn"))[0] == {"text": "The whole chunk."}
+    ff = Ffmpeg()
+    out, _ = hear(clip, 45.0, (loop, "max_tokens"), ("यह सब।", "end_turn"), ("[ 0m0s0ms - 0m39s0ms ] The rest.", "end_turn"), ffmpeg=ff)
+    assert [s["text"] for s in out["segments"]] == ["haan", "The rest."] and ff.cuts[0][0] < 6
 
 
 def test_two_runaway_answers_are_marked_unclear_not_silent(clip):
-    assert hear(clip, 60.0, ("x", "max_tokens"), ("x", "max_tokens"))[0] == {"text": speech.UNCLEAR}
+    assert hear(clip, 12.0, ("x", "max_tokens"), ("x", "max_tokens"))[0] == {"text": speech.UNCLEAR}
+
+
+RUNAWAY = [("x", "max_tokens"), ("x", "max_tokens")]
+
+
+def test_a_clip_that_cannot_be_believed_is_asked_about_in_pieces_cut_at_pauses(clip):
+    ff = Ffmpeg((41.0, 42.0), (79.0, 79.6))
+    line = "[ 0m1s0ms - 0m38s0ms ] "
+    out, _ = hear(clip, 120.0, *RUNAWAY, (line + "One.", "end_turn"), (line + "दो।", "end_turn"), (line + "Three.", "end_turn"), ffmpeg=ff)
+    assert [(round(a, 1), round(n, 1)) for a, n in ff.cuts] == [(0.0, 41.5), (41.5, 37.8), (79.3, 40.7)]
+    assert out == {"segments": [{"start": 1.0, "text": "One."}, {"start": 42.5, "text": "दो।"}, {"start": 80.3, "text": "Three."}]}
+
+
+def test_pieces_that_all_fail_stop_asking_and_say_unclear(clip):
+    out, calls = hear(clip, 120.0, *RUNAWAY * 20)
+    assert out == {"text": speech.UNCLEAR} and len(calls) <= 2 * (speech.MAX_REPEATS + 3)
+
+
+def test_an_answer_that_stops_while_people_talk_is_continued(clip):
+    ff = Ffmpeg((30.0, 31.0))
+    out, _ = hear(clip, 50.0, ("[ 0m0s0ms - 0m30s0ms ] First half.", "end_turn"), ("[ 0m1s0ms - 0m19s0ms ] Second half.", "end_turn"), ffmpeg=ff)
+    assert ff.cuts == [(30.5, 19.5)] and [s["text"] for s in out["segments"]] == ["First half.", "Second half."] and out["segments"][1]["start"] == 31.5
+
+
+def test_silence_is_never_sent(clip):
+    assert hear(clip, 120.0, quiet=[(0.0, 120.0)]) == ({"text": ""}, [])
+    ff = Ffmpeg((30.0, 50.0))
+    out, calls = hear(clip, 50.0, ("[ 0m0s0ms - 0m30s0ms ] All of it.", "end_turn"), ffmpeg=ff)
+    assert len(calls) == 1 and ff.cuts == [] and len(out["segments"]) == 1  # a silent end is not a missing one
+
+
+def test_a_phrase_repeated_inside_one_sentence_is_kept_once(clip):
+    out, _ = hear(clip, 60.0, ("[ 0m1s0ms - 0m58s0ms ] अच्छा बाहर। " + "यह है, " * 400 + "[ 0m34s", "max_tokens"), ("यह है, " * 400, "max_tokens"), quiet=[(4.0, 60.0)])
+    assert out == {"segments": [{"start": 1.0, "text": "अच्छा बाहर। यह है,"}]}
+    said, _ = hear(clip, 60.0, ("[ 0m1s0ms - 0m58s0ms ] Yeah, yeah, yeah, makes sense.", "end_turn"))
+    assert said["segments"][0]["text"] == "Yeah, yeah, yeah, makes sense."
+
+
+def test_a_second_opinion_starts_with_the_pieces(clip):
+    ff = Ffmpeg()
+    line = "[ 0m1s0ms - 0m39s0ms ] "
+    out, calls = hear(clip, 120.0, *[(line + "In English.", "end_turn")] * 3, ffmpeg=ff, pieces=True)
+    assert len(calls) == 3 and len(ff.cuts) == 3 and speech.hindi_share(speech.words(out)) == 0
 
 
 def test_more_words_than_anyone_can_say_in_the_time_are_unclear(clip):
@@ -143,6 +207,8 @@ def service(monkeypatch, bedrock_client, seconds, pieces=()):
     lengths = iter([seconds, *pieces])
 
     def run(cmd, **kw):
+        if "silencedetect" in " ".join(cmd):
+            return subprocess.CompletedProcess(cmd, 0, "", "silence_start: 2\nsilence_end: 300\n")
         if cmd[0] == "ffprobe":
             return subprocess.CompletedProcess(cmd, 0, f"{next(lengths)}\n", "")
         for i in range(len(pieces)):

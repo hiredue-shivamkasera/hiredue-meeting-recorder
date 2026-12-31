@@ -299,6 +299,29 @@ def test_an_upload_is_probed_cut_transcribed_stitched_and_written_up(tmp_path):
     assert not os.listdir(os.path.join(str(tmp_path), "work", "uploads"))  # the chunks are gone
 
 
+def test_one_hindi_chunk_in_an_english_recording_is_asked_about_again(tmp_path):
+    media = FakeMedia(chunks=(120.0, 120.0, 120.0))
+    second = {"chunk_0000.mp3": "यह फिल्म दिखाती है।", "chunk_0001.mp3": "Fine.", "chunk_0002.mp3": "Fine."}
+    again = []
+
+    def transcribe(path, seconds, prompt, pieces=False):
+        name = os.path.basename(path)
+        if pieces:
+            again.append(name)
+        return {"text": "This film shows it." if pieces else second[name]}
+
+    proc, jobs, _, _ = processor(tmp_path, media, transcribe)
+    bot = seed_upload(jobs)
+    assert proc.process(bot) is True and again == ["chunk_0000.mp3"]
+    assert jobs.state(bot)["transcript_lines"][0].endswith("This film shows it.")
+
+
+def test_recordings_with_real_hindi_are_not_asked_about_again():
+    hindi, english, both = [(0.0, "S", "यह हिंदी है।")], [(0.0, "S", "This is English.")], [(0.0, "S", "Okay so meeting is tomorrow कल है ना")]
+    assert up.suddenly_hindi([hindi, english, english]) == [0]
+    assert up.suddenly_hindi([hindi, both, english]) == [] == up.suddenly_hindi([hindi, hindi, english]) == up.suddenly_hindi([hindi]) == up.suddenly_hindi([english, []])
+
+
 def test_a_failed_chunk_fails_the_job_with_its_error_and_retry_resumes(tmp_path):
     media = FakeMedia(chunks=(600.0, 600.0, 10.0))
     calls = []

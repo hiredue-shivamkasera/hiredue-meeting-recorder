@@ -50,7 +50,7 @@ def transcribe(file: UploadFile = File(...), prompt: str = Form("")) -> dict[str
             if seconds > speech.MAX_CLIP_S:  # Attendee lets one person's turn run to five minutes
                 _run(subprocess.run, extract_command(path, tmp))
                 clips = [(p, _seconds(p)) for p in sorted(os.path.join(tmp, n) for n in os.listdir(tmp) if n.startswith("chunk_"))]
-            texts = [speech.words(speech.transcribe(client(), settings.transcription_model, p, d, prompt)) for p, d in clips]
+            texts = [speech.words(speech.transcribe(client(), settings.transcription_model, p, d, prompt, run=subprocess.run)) for p, d in clips]
         except (ClientError, BotoCoreError, RuntimeError) as e:
             log.warning("transcription failed: %s", e)
             raise HTTPException(status_code=502, detail=str(e)[:300]) from e

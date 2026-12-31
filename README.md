@@ -82,7 +82,7 @@ flowchart LR
     G -- "transcript, Converse" --> D[DeepSeek V3.2 on Bedrock]
 ```
 
-Voxtral is a chat model that listens. It sometimes invents or repeats sentences, mostly on silence and after the last word. The top of `speech.py` lists what we saw and how the code catches it. When neither of two answers can be believed the transcript says `[unclear audio]`. Voxtral does not tell speakers apart, so an uploaded recording has one "Speaker"; in a recorded meeting the names come from Google Meet.
+Voxtral is a chat model that listens. It sometimes invents or repeats sentences, or stops early. ffmpeg measures the sound first, so silence is never sent. When an answer stops while people are still talking, or cannot be believed, the code asks again in pieces of about 40 seconds. If that fails too, that part of the transcript says `[unclear audio]`. One Hindi piece in an English upload gets a second look, because the model sometimes translates. It can still turn a Hindi conversation into English. The top of `speech.py` lists what we saw.
 
 ### Google groups from AWS
 
